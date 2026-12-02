@@ -182,6 +182,61 @@ export const updateDisplayName = (name: string): Promise<Principal> =>
     body: JSON.stringify({ name }),
   }).then(toPrincipal)
 
+// ------------------------------------------------------------------- oauth (google)
+
+export type OAuthProvider = 'google'
+
+export const getOAuthProviders = (): Promise<Record<OAuthProvider, boolean>> =>
+  apiFetch<Record<OAuthProvider, boolean>>('/api/v1/auth/oauth/providers')
+
+/** Full-page navigation target; the backend 302s on to Supabase -> Google. */
+export const oauthStartUrl = (provider: OAuthProvider): string =>
+  `${API_BASE}/api/v1/auth/oauth/${provider}/start`
+
+/** Swaps the Supabase access token from the redirect fragment for our own
+ * HttpOnly session cookie. Throws ApiError('PRECONDITION_FAILED','2FA_REQUIRED'). */
+export const exchangeOAuthToken = (accessToken: string, totpCode?: string): Promise<Principal> =>
+  apiFetch<PrincipalWire>('/api/v1/auth/oauth/session', {
+    method: 'POST',
+    body: JSON.stringify({ access_token: accessToken, totp_code: totpCode }),
+  }).then(toPrincipal)
+
+// ------------------------------------------------------------------- onboarding
+
+export interface OnboardingStatus {
+  completed: boolean
+  full_name: string | null
+  email: string
+  organization_name: string | null
+}
+
+export interface OnboardingPayload {
+  full_name: string
+  job_title?: string
+  organization_name?: string
+  organization_type: string
+  team_size: string
+  country_code: string
+  timezone: string
+  asset_classes: string[]
+  regions: string[]
+  use_cases: string[]
+  starter_tickers: string[]
+  default_model: 'talvrin-go' | 'talvrin-pro'
+  alert_email_opt_in: boolean
+  product_updates_opt_in: boolean
+  acknowledged_not_advice: boolean
+}
+
+export const getOnboardingStatus = (): Promise<OnboardingStatus> =>
+  apiFetch<OnboardingStatus>('/api/v1/onboarding')
+
+export const completeOnboarding = (body: OnboardingPayload): Promise<OnboardingStatus> =>
+  apiFetch<OnboardingStatus>('/api/v1/onboarding', {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  })
+
 // ------------------------------------------------------------------- chats
 
 interface ChatWire {

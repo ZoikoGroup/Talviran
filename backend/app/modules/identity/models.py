@@ -8,6 +8,7 @@ import datetime as dt
 import uuid
 
 from sqlalchemy import ForeignKey, String, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -37,6 +38,10 @@ class Account(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     stripe_customer_id: Mapped[str | None] = mapped_column(
         String(255), default=None, nullable=True
     )
+    # Onboarding (migration 0043).
+    organization_type: Mapped[str | None] = mapped_column(String(64), default=None, nullable=True)
+    country_code: Mapped[str | None] = mapped_column(String(2), default=None, nullable=True)
+    team_size: Mapped[str | None] = mapped_column(String(16), default=None, nullable=True)
     stripe_subscription_id: Mapped[str | None] = mapped_column(
         String(255), default=None, nullable=True
     )
@@ -65,6 +70,14 @@ class Principal(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     # email in that case, rather than every existing principal needing a
     # backfilled value.
     display_name: Mapped[str | None] = mapped_column(String(120), default=None, nullable=True)
+    # Onboarding profile (migration 0043).
+    job_title: Mapped[str | None] = mapped_column(String(120), default=None, nullable=True)
+    preferences: Mapped[dict[str, object]] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb")
+    )
+    onboarding_completed_at: Mapped[dt.datetime | None] = mapped_column(
+        default=None, nullable=True
+    )
 
 
 class OrganizationInvitation(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
