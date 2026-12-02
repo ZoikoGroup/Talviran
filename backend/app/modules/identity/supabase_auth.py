@@ -79,6 +79,8 @@ class SupabaseUnavailable(SupabaseAuthError):
 class SupabaseUser:
     id: uuid.UUID
     email: str
+    #: Name from the OAuth provider's profile (user_metadata), if any.
+    name: str | None = None
 
 
 def _headers(settings: Settings) -> dict[str, str]:
@@ -291,6 +293,72 @@ async def request_password_reset(
         )
     except httpx.HTTPError as exc:
         raise SupabaseUnavailable(f"password reset request failed: {exc}") from exc
+
+
+#: Our public provider names -> GoTrue's provider ids. Google only for now;
+#: adding one is a new entry here plus enabling it in the Supabase dashboard.
+OAUTH_PROVIDERS: dict[str, str] = {
+    "google": "google",
+}
+
+
+async def enabled_oauth_providers(
+    client: httpx.AsyncClient, *, settings: Settings
+) -> dict[str, bool]:
+    """Which of OAUTH_PROVIDERS are switched on in the Supabase project.
+
+    Read from GoTrue's public `/auth/v1/settings` rather than assumed, so the
+    login page can say "not enabled" honestly instead of redirecting the user
+    into a Supabase error page."""
+    try:
+        resp = await client.get(
+            f"{settings.supabase_url}/auth/v1/settings", headers=_headers(settings)
+        )
+        external = resp.json().get("external", {}) if resp.status_code < 400 else {}
+    except (httpx.HTTPError, ValueError) as exc:
+        raise SupabaseUnavailable(f"settings request failed: {exc}") from exc
+    return {ours: bool(external.get(theirs)) for ours, theirs in OAUTH_PROVIDERS.items()}
+
+
+def oauth_authorize_url(*, provider: str, redirect_to: str, settings: Settings) -> str:
+    """GoTrue's browser-facing authorize URL. After the provider round-trip,
+    GoTrue redirects to `redirect_to` with `#access_token=...` in the fragment
+    (implicit flow) — the frontend callback page posts that to our backend."""
+    from urllib.parse import urlencode
+
+    query = urlencode({"provider": OAUTH_PROVIDERS[provider], "redirect_to": redirect_to})
+    return f"{settings.supabase_url}/auth/v1/authorize?{query}"
+
+
+async def get_user(
+    client: httpx.AsyncClient, *, access_token: str, settings: Settings
+) -> SupabaseUser:
+    """Verifies a Supabase access token by asking GoTrue who it belongs to.
+
+    The token arrives from the browser, so it is never trusted on its own —
+    GoTrue checks the signature and expiry. Raises InvalidCredentials for any
+    4xx."""
+    try:
+        resp = await client.get(
+            f"{settings.supabase_url}/auth/v1/user",
+            headers={
+                "apikey": settings.supabase_anon_key,
+                "Authorization": f"Bearer {access_token}",
+            },
+        )
+    except httpx.HTTPError as exc:
+        raise SupabaseUnavailable(f"user lookup failed: {exc}") from exc
+    if resp.status_code >= 400:
+        raise InvalidCredentials
+    body = resp.json() if resp.content else {}
+    if not isinstance(body, dict) or "id" not in body or not body.get("email"):
+        raise SupabaseUnavailable("user lookup returned no id/email")
+    meta = body.get("user_metadata")
+    name = None
+    if isinstance(meta, dict):
+        raw = meta.get("full_name") or meta.get("name")
+        name = str(raw).strip()[:120] or None if raw else None
+    return SupabaseUser(id=uuid.UUID(str(body["id"])), email=str(body["email"]), name=name)
 
 
 async def delete_user(

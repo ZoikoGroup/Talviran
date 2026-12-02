@@ -311,3 +311,81 @@ async def test_change_password_rejects_a_weak_new_password() -> None:
                 new_password="short",
                 settings=SETTINGS,
             )
+
+
+# ------------------------------------------------------- google oauth 2.0
+
+
+async def test_get_user_returns_the_user_and_google_profile_name() -> None:
+    """`/auth/v1/user` with the access token from the Google redirect: the
+    provider's display name lives in user_metadata.full_name."""
+    user_id = str(uuid.uuid4())
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "id": user_id,
+                "email": "a@example.com",
+                "user_metadata": {"full_name": "  Ada Lovelace  "},
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        user = await supabase_auth.get_user(client, access_token="tok", settings=SETTINGS)
+    assert str(user.id) == user_id
+    assert user.email == "a@example.com"
+    assert user.name == "Ada Lovelace"
+    assert seen[0].url.path == "/auth/v1/user"
+    assert seen[0].headers["authorization"] == "Bearer tok"
+
+
+async def test_get_user_without_profile_name() -> None:
+    async with _client(
+        httpx.Response(200, json={"id": str(uuid.uuid4()), "email": "a@example.com"})
+    ) as client:
+        user = await supabase_auth.get_user(client, access_token="tok", settings=SETTINGS)
+    assert user.name is None
+
+
+async def test_get_user_rejects_an_invalid_token() -> None:
+    """A forged/expired token from the browser must never become a session."""
+    async with _client(
+        httpx.Response(403, json={"code": 403, "error_code": "bad_jwt", "msg": "invalid JWT"})
+    ) as client:
+        with pytest.raises(supabase_auth.InvalidCredentials):
+            await supabase_auth.get_user(client, access_token="forged", settings=SETTINGS)
+
+
+async def test_get_user_raises_unavailable_when_email_missing() -> None:
+    async with _client(httpx.Response(200, json={"id": str(uuid.uuid4())})) as client:
+        with pytest.raises(supabase_auth.SupabaseUnavailable):
+            await supabase_auth.get_user(client, access_token="tok", settings=SETTINGS)
+
+
+async def test_enabled_oauth_providers_reads_google_flag() -> None:
+    async with _client(
+        httpx.Response(200, json={"external": {"google": True, "github": True}})
+    ) as client:
+        enabled = await supabase_auth.enabled_oauth_providers(client, settings=SETTINGS)
+    assert enabled == {"google": True}
+
+
+async def test_enabled_oauth_providers_defaults_to_disabled_on_error() -> None:
+    async with _client(httpx.Response(500, json={})) as client:
+        enabled = await supabase_auth.enabled_oauth_providers(client, settings=SETTINGS)
+    assert enabled == {"google": False}
+
+
+def test_oauth_authorize_url_points_at_supabase_with_return_address() -> None:
+    url = supabase_auth.oauth_authorize_url(
+        provider="google",
+        redirect_to="http://localhost:5173/auth/callback",
+        settings=SETTINGS,
+    )
+    assert url == (
+        "https://example.supabase.co/auth/v1/authorize?provider=google"
+        "&redirect_to=http%3A%2F%2Flocalhost%3A5173%2Fauth%2Fcallback"
+    )

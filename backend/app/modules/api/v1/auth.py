@@ -11,6 +11,7 @@ from typing import Annotated
 
 import httpx
 from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, EmailStr, Field
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,7 +22,7 @@ from app.core.errors import ErrorCode, TalvrinAPIError
 from app.core.http_client import get_http_client
 from app.core.redis_client import get_redis
 from app.modules.api.v1.deps import IdentityDep
-from app.modules.identity import rate_limit, reset_tokens, service
+from app.modules.identity import rate_limit, reset_tokens, service, supabase_auth
 from app.modules.identity.cookies import (
     SESSION_COOKIE_NAME,
     CookiePolicy,
@@ -344,6 +345,73 @@ async def update_display_name(
     )
     await db.commit()
     return _principal_out(updated)
+
+
+class OAuthProvidersOut(BaseModel):
+    google: bool
+
+
+@router.get("/oauth/providers")
+async def oauth_providers(http: HttpDep) -> OAuthProvidersOut:
+    """Whether Google sign-in is enabled in Supabase, so the login page can
+    explain an unconfigured one instead of redirecting into an error."""
+    try:
+        enabled = await supabase_auth.enabled_oauth_providers(http, settings=get_settings())
+    except supabase_auth.SupabaseUnavailable:
+        enabled = {name: False for name in supabase_auth.OAUTH_PROVIDERS}
+    return OAuthProvidersOut(**enabled)
+
+
+@router.get("/oauth/{provider}/start", response_model=None)
+async def oauth_start(provider: str) -> RedirectResponse:
+    """Browser navigates here; we 302 to Supabase's authorize endpoint so the
+    Supabase URL/config stays server-side."""
+    if provider not in supabase_auth.OAUTH_PROVIDERS:
+        raise TalvrinAPIError(code=ErrorCode.NOT_FOUND, message="Unknown sign-in provider.")
+    settings = get_settings()
+    url = supabase_auth.oauth_authorize_url(
+        provider=provider,
+        redirect_to=f"{settings.frontend_url}/auth/callback",
+        settings=settings,
+    )
+    return RedirectResponse(url, status_code=status.HTTP_302_FOUND)
+
+
+class OAuthSessionIn(BaseModel):
+    access_token: str = Field(min_length=1, max_length=8192)
+    totp_code: str | None = Field(default=None, max_length=16)
+
+
+@router.post("/oauth/session")
+async def oauth_session(
+    body: OAuthSessionIn, response: Response, db: SessionDep, http: HttpDep
+) -> PrincipalOut:
+    """Exchanges the Supabase access token from the Google OAuth redirect for
+    this app's own HttpOnly session cookie. The Supabase token itself is
+    discarded — it is never stored or set as a cookie."""
+    try:
+        issued = await service.authenticate_oauth(
+            db, access_token=body.access_token, totp_code=body.totp_code, http=http
+        )
+    except service.TwoFactorRequired as exc:
+        await db.rollback()
+        raise TalvrinAPIError(
+            code=ErrorCode.PRECONDITION_FAILED, message="2FA_REQUIRED"
+        ) from exc
+    except (service.InvalidTotp, service.InvalidCredentials) as exc:
+        await db.rollback()
+        raise TalvrinAPIError(
+            code=ErrorCode.UNAUTHENTICATED,
+            message="Sign-in could not be verified. Please try again.",
+        ) from exc
+    await db.commit()
+    set_session_cookie(
+        response,
+        token=issued.token,
+        expires_at=issued.absolute_expiry,
+        policy=_cookie_policy(),
+    )
+    return _principal_out(issued.identity)
 
 
 @router.get("/me")
