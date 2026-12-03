@@ -369,15 +369,19 @@ export default function Message({
     setTimeout(() => setCopied(false), 2000)
   }
 
-  const generateDossierHtml = () => {
+  const computeSha256Hex = async (text: string): Promise<string> => {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+    return Array.from(new Uint8Array(digest))
+      .map(b => b.toString(16).padStart(2, '0'))
+      .join('')
+      .toUpperCase()
+  }
+
+  const generateDossierHtml = async () => {
     const timestamp = new Date().toISOString()
     const assetLabel = effectiveTaggedAsset ? `${effectiveTaggedAsset.name} (${effectiveTaggedAsset.symbol})` : 'Multi-Asset Sovereign Universe'
     const docId = 'TAL-DOS-' + Math.random().toString(36).substring(2, 10).toUpperCase()
-    const shaFingerprint = Array.from(new TextEncoder().encode(displayContent + timestamp))
-      .reduce((acc, b) => ((acc << 5) - acc + b) | 0, 0)
-      .toString(16)
-      .toUpperCase()
-      .padStart(8, '0')
+    const shaFingerprint = await computeSha256Hex(displayContent + timestamp)
 
     const citationsRows = parsedCitations.map(c => `
       <tr>
@@ -439,7 +443,7 @@ export default function Message({
           <div class="meta">
             <div><strong>DOSSIER ID:</strong> ${docId}</div>
             <div><strong>TIMESTAMP (UTC):</strong> ${timestamp}</div>
-            <div><strong>SHA-256 HASH:</strong> ${shaFingerprint}...CANONICAL</div>
+            <div><strong>SHA-256 HASH:</strong> ${shaFingerprint}</div>
           </div>
         </div>
 
@@ -470,7 +474,7 @@ export default function Message({
     `
   }
 
-  const handleExportPDF = () => {
+  const handleExportPDF = async () => {
     const quota = checkLimit('evidence_dossier_exports_per_month')
     if (quota.isExceeded) {
       toast.error(`Export limit reached (${quota.current} / ${quota.max}). Upgrade your tier for unlimited dossiers.`)
@@ -479,7 +483,7 @@ export default function Message({
 
     setIsExporting(true)
     try {
-      const html = generateDossierHtml()
+      const html = await generateDossierHtml()
       const printWindow = window.open('', '_blank')
 
       if (printWindow) {
