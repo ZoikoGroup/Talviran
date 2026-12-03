@@ -5,8 +5,10 @@ correction has always created a new accepted_fact row and linked the old
 one to it via superseded_by_id. This module is the second half: record
 the correction as a durable, queryable event, and - only when the value
 change is material - find every saved research message and delivered
-alert whose evidence bundle cited the now-superseded fact, and flag each
-one.
+alert whose evidence bundle cited the now-superseded fact (directly as a
+FACT member, or indirectly as a CALCULATION member whose result was
+computed from that fact - G07's "complete impact list", 2026-12-03),
+and flag each one.
 
 Called once, synchronously, from reconcile.py's own correction branch,
 in the same transaction as the correction itself - a correction is never
@@ -29,6 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.uuid7 import new_uuid7
+from app.modules.calculation.models import CalculationInput
 from app.modules.evidence.models import EvidenceBundle, EvidenceMember
 from app.modules.market.materiality import DEFAULT_MATERIALITY_RULES, classify_materiality
 from app.modules.market.models import AcceptedFact, CorrectionEvent
@@ -45,27 +48,68 @@ from app.modules.market.models import AcceptedFact, CorrectionEvent
 async def _affected_evidence_bundles(
     session: AsyncSession, *, old_fact_id: uuid.UUID
 ) -> list[EvidenceBundle]:
-    """Every evidence bundle that cited `old_fact_id` as a FACT member -
-    the universe of saved answers/alerts a correction to that fact could
-    possibly have touched. A bundle with no research_message_id and no
-    alert referencing it is simply not propagated anywhere (e.g. one built
-    for a since-deleted conversation, or a monitoring alert's bundle that
-    was superseded before delivery) - not an error.
+    """Every evidence bundle that could possibly need reassessment because
+    it cited `old_fact_id` - either directly as a FACT member, or
+    indirectly as a CALCULATION member whose calculation_result was
+    computed FROM `old_fact_id` (calculation.calculation_input - a result
+    is only ever traceable to reconciled facts, never raw observations,
+    per DATA-002). Without the second half, a corrected reference term
+    that fed e.g. a gilt price/yield calculation would leave every saved
+    answer citing that *calculation* unflagged, even though its number is
+    now stale - the "impact list" G07 asks for must follow the fact all
+    the way to what was derived from it, not stop at direct citations.
+
+    A bundle with no research_message_id and no alert referencing it is
+    simply not propagated anywhere (e.g. one built for a since-deleted
+    conversation, or a monitoring alert's bundle that was superseded
+    before delivery) - not an error.
     """
-    bundle_ids = (
-        await session.execute(
-            select(EvidenceMember.evidence_bundle_id).where(
-                EvidenceMember.kind == "FACT",
-                EvidenceMember.accepted_fact_id == old_fact_id,
+    direct_bundle_ids = set(
+        (
+            await session.execute(
+                select(EvidenceMember.evidence_bundle_id).where(
+                    EvidenceMember.kind == "FACT",
+                    EvidenceMember.accepted_fact_id == old_fact_id,
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
+
+    derived_result_ids = set(
+        (
+            await session.execute(
+                select(CalculationInput.calculation_result_id).where(
+                    CalculationInput.accepted_fact_id == old_fact_id
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    derived_bundle_ids: set[uuid.UUID] = set()
+    if derived_result_ids:
+        derived_bundle_ids = set(
+            (
+                await session.execute(
+                    select(EvidenceMember.evidence_bundle_id).where(
+                        EvidenceMember.kind == "CALCULATION",
+                        EvidenceMember.calculation_result_id.in_(derived_result_ids),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    bundle_ids = direct_bundle_ids | derived_bundle_ids
     if not bundle_ids:
         return []
     return list(
         (
             await session.execute(
-                select(EvidenceBundle).where(EvidenceBundle.id.in_(set(bundle_ids)))
+                select(EvidenceBundle).where(EvidenceBundle.id.in_(bundle_ids))
             )
         )
         .scalars()
