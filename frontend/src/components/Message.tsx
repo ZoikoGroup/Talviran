@@ -383,6 +383,13 @@ export default function Message({
     const docId = 'TAL-DOS-' + Math.random().toString(36).substring(2, 10).toUpperCase()
     const shaFingerprint = await computeSha256Hex(displayContent + timestamp)
 
+    // Column order must match the live in-app Evidence component's own
+    // field semantics (c.pill = freshness/verification status badge,
+    // c.meta = descriptive reference detail) - this table used to put
+    // c.pill under "Classification" and c.meta under "Verification State",
+    // so a source whose freshness was genuinely UNAVAILABLE showed that
+    // fact under the wrong header entirely, with the licence/publish-date
+    // text mislabeled as the "verification state" instead.
     const citationsRows = parsedCitations.map(c => `
       <tr>
         <td><strong>${c.label}</strong></td>
@@ -399,8 +406,8 @@ export default function Message({
           <thead>
             <tr>
               <th>Primary Source Authority</th>
-              <th>Classification</th>
               <th>Verification State</th>
+              <th>Reference Detail</th>
               <th>Registry URL / Access</th>
             </tr>
           </thead>
