@@ -12,20 +12,19 @@ Two kinds of check here:
      guards, and frontend/src/data/globalAssets.ts's VERIFIED_LIVE_SYMBOLS
      set.
 
-The frontend cross-check surfaces a real, pre-existing mismatch between the
-two layers' equity ticker conventions (backend NASDAQ/NYSE ADR aliases vs
+The frontend cross-check used to surface a real mismatch between the two
+layers' equity ticker conventions (backend NASDAQ/NYSE ADR aliases vs
 frontend LSE-style tickers, and Vodafone missing from the frontend list
-entirely) - see test_equity_symbols_partially_cross_reference_frontend
-below, which asserts the known-good overlap AND names the known gaps
-explicitly rather than silently ignoring them.
+entirely) - fixed 2026-12-03 by moving the frontend catalog's AZN/BP/VOD
+entries onto the same ADR listing the backend actually ingests (see
+globalAssets.ts). test_all_pilot_equities_cross_reference_frontend below
+now asserts full agreement, not a partial, gap-documented one.
 """
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
-
-import pytest
 
 from app.core.capability_manifest import (
     CAPABILITY_MANIFEST,
@@ -141,18 +140,14 @@ def test_unsupported_entries_match_evidence_service_guards() -> None:
 _KNOWN_EQUITY_NOTATION_MAP = {
     "NASDAQ:AAPL": "AAPL",
     "NASDAQ:MSFT": "MSFT",
-}
-_KNOWN_FRONTEND_GAPS_FOR_PILOT_EQUITIES = {
-    # backend alias -> why it has no clean frontend counterpart today
-    "NASDAQ:VOD": "Vodafone isn't in VERIFIED_LIVE_SYMBOLS under any spelling.",
-    "NYSE:BP": (
-        "frontend lists 'BP.L' (LSE), an ADR ticker, not the NYSE ADR alias "
-        "the backend's PILOT_EQUITIES/equity_ingest.py actually ingest."
-    ),
-    "NASDAQ:AZN": (
-        "frontend lists 'AZN.L' (LSE), not the NASDAQ ADR alias the "
-        "backend's PILOT_EQUITIES/equity_ingest.py actually ingest."
-    ),
+    # 2026-12-03: the frontend catalog used to list these three under their
+    # LSE ordinary-share spelling ('BP.L', 'AZN.L') or not at all ('VOD'),
+    # a different security from the NYSE/NASDAQ ADR line this platform
+    # actually ingests and prices - see globalAssets.ts's AZN/BP/VOD
+    # entries and globalAssets.test.ts for the frontend side of this fix.
+    "NYSE:BP": "BP",
+    "NASDAQ:AZN": "AZN",
+    "NASDAQ:VOD": "VOD",
 }
 
 
@@ -176,39 +171,22 @@ def test_fx_symbol_is_in_frontend_verified_live_set() -> None:
     assert "GBP/USD" in all_supported_symbols()
 
 
-def test_equity_symbols_partially_cross_reference_frontend() -> None:
+def test_all_pilot_equities_cross_reference_frontend() -> None:
+    """Every one of the five PILOT_EQUITIES aliases must resolve to the
+    same listing on both sides - no more partial overlap, no documented
+    gaps left open (2026-12-03: the last three, BP/AZN/VOD, were fixed by
+    moving the frontend catalog onto the ADR line the backend ingests)."""
     frontend_symbols = _read_frontend_verified_live_symbols()
     equities_entry = get_capability("US equities (pilot list)")
     assert equities_entry is not None
 
+    assert set(_KNOWN_EQUITY_NOTATION_MAP) == set(equities_entry.symbols), (
+        "a PILOT_EQUITIES alias was added/removed without updating this "
+        "test's notation map"
+    )
     for backend_alias, frontend_ticker in _KNOWN_EQUITY_NOTATION_MAP.items():
-        assert backend_alias in equities_entry.symbols
         assert frontend_ticker in frontend_symbols, (
             f"{backend_alias} should map to {frontend_ticker!r} in "
             "VERIFIED_LIVE_SYMBOLS, but it's missing - either the frontend "
             "list changed or this mapping is stale"
         )
-
-    # The known gaps: assert they're STILL gaps, so this test fails loudly
-    # (telling someone to update it) the day the frontend list is fixed to
-    # cover Vodafone/BP/AstraZeneca under a reconcilable spelling.
-    for backend_alias in _KNOWN_FRONTEND_GAPS_FOR_PILOT_EQUITIES:
-        assert backend_alias in equities_entry.symbols
-        bare_ticker = backend_alias.split(":", 1)[1]
-        # Neither the bare backend ticker nor its ".L" (LSE) spelling is an
-        # exact match for what the backend actually ingests under this
-        # alias: VOD isn't in the frontend list under any spelling; BP/AZN
-        # ARE present as 'BP.L'/'AZN.L', but that's a *different* listing
-        # (LSE ordinary shares) from the NYSE/NASDAQ ADR alias the backend
-        # ingestion pipeline resolves identity against - a real symbol-
-        # format mismatch, not the same instrument spelled two ways.
-        assert bare_ticker not in frontend_symbols
-
-
-@pytest.mark.parametrize(
-    "backend_alias,reason", sorted(_KNOWN_FRONTEND_GAPS_FOR_PILOT_EQUITIES.items())
-)
-def test_known_equity_frontend_gap_is_explained(backend_alias: str, reason: str) -> None:
-    """One assertion per documented gap so a test report lists each by name
-    instead of one opaque combined failure."""
-    assert reason  # non-empty - this is a documentation test, not a logic one
