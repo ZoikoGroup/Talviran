@@ -80,6 +80,15 @@ def _render_item(index: int, item: EvidenceItem) -> str:
 class GroundedPrompt:
     text: str
     evidence_item_count: int
+    # Positional, 1:1 with the rendered [N] citation indices (item_values[0]
+    # is what [1] may cite, etc.) - the same per-item value dict already
+    # built for _render_item's value_text, kept around so validation.py can
+    # check that a numeric claim near citation [N] actually matches a value
+    # evidence item N contains, not just that N is a valid index (G06: a
+    # citation-index-in-range check alone can't catch a real number next to
+    # a correctly-in-range citation). A DOCUMENT_SPAN item (no .value) is an
+    # empty dict here, never None, so callers can iterate unconditionally.
+    item_values: tuple[dict[str, object], ...]
 
 
 async def render_grounded_prompt(
@@ -103,4 +112,5 @@ async def render_grounded_prompt(
             f"bundle {bundle_id} rendered to {len(text)} chars, over the "
             f"{_MAX_PROMPT_CHARS}-char bounded-context limit"
         )
-    return GroundedPrompt(text=text, evidence_item_count=len(items))
+    item_values = tuple(item.value or {} for item in items)
+    return GroundedPrompt(text=text, evidence_item_count=len(items), item_values=item_values)

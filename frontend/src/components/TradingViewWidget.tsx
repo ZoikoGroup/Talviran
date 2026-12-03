@@ -84,9 +84,16 @@ export function mapToTradingViewSymbol(symbol: string): string {
   if (s === 'SAP') return 'XETR:SAP'
   if (s === 'TSM' || s.includes('TSMC')) return 'NYSE:TSM'
   if (s === 'BABA' || s.includes('ALIBABA')) return 'NYSE:BABA'
-  if (s === 'AZN' || s === 'AZN.L' || s.includes('ASTRAZENECA')) return 'LSE:AZN'
+  // AZN/BP/VOD resolve to their NYSE/NASDAQ ADR line, matching the listing
+  // Talvrin's backend actually ingests and prices (capability_manifest.py
+  // / PILOT_EQUITIES) - not the LSE ordinary share, which would show a
+  // chart for a different security than the one "Verified Live" refers to.
+  if (s === 'AZN' || s.includes('ASTRAZENECA')) return 'NASDAQ:AZN'
+  if (s === 'AZN.L') return 'LSE:AZN'
   if (s === 'SHEL' || s === 'SHEL.L' || s.includes('SHELL')) return 'LSE:SHEL'
-  if (s === 'BP' || s === 'BP.L') return 'LSE:BP'
+  if (s === 'BP') return 'NYSE:BP'
+  if (s === 'BP.L') return 'LSE:BP'
+  if (s === 'VOD' || s.includes('VODAFONE')) return 'NASDAQ:VOD'
   if (s === 'ARM') return 'NASDAQ:ARM'
   if (s === 'AVGO' || s.includes('BROADCOM')) return 'NASDAQ:AVGO'
   if (s === 'LLY' || s.includes('LILLY')) return 'NYSE:LLY'

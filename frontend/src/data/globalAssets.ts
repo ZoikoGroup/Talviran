@@ -886,16 +886,23 @@ const _RAW_GLOBAL_MARKET_ASSETS: MarketAsset[] = [
   },
 
   {
-    symbol: 'AZN.L',
-    name: 'AstraZeneca PLC',
+    // ADR (NASDAQ), not the LSE ordinary share ('AZN.L') - this is the
+    // listing Talvrin's backend actually ingests and prices
+    // (capability_manifest.py / PILOT_EQUITIES: NASDAQ:AZN). Keeping the
+    // old LSE symbol here while marking it "Verified Live" meant the badge
+    // referred to a different security than the one chat/research
+    // actually answers questions about - see test_capability_manifest.py's
+    // documented cross-check gap, closed by this change.
+    symbol: 'AZN',
+    name: 'AstraZeneca PLC (ADR)',
     assetClass: 'EQUITY',
-    region: 'UK',
-    price: '11,840.00p',
-    change: '+45.0',
-    pctChange: '+0.38%',
+    region: 'US',
+    price: '$78.40',
+    change: '+0.32',
+    pctChange: '+0.41%',
     direction: 'up',
-    sparkline: [11750, 11780, 11800, 11820, 11840],
-    source: 'London Stock Exchange / TradingView',
+    sparkline: [77.6, 77.9, 78.1, 78.3, 78.4],
+    source: 'NASDAQ / TradingView',
     freshness: 'Real-time',
     bitemporalStatus: 'RECONCILED',
   },
@@ -931,16 +938,38 @@ const _RAW_GLOBAL_MARKET_ASSETS: MarketAsset[] = [
   },
 
   {
-    symbol: 'BP.L',
-    name: 'BP p.l.c.',
+    // ADR (NYSE), not the LSE ordinary share ('BP.L') - same reasoning as
+    // the AstraZeneca entry above: this is the listing the backend
+    // actually ingests and prices (NYSE:BP).
+    symbol: 'BP',
+    name: 'BP p.l.c. (ADR)',
     assetClass: 'EQUITY',
-    region: 'UK',
-    price: '408.15p',
-    change: '-2.40',
-    pctChange: '-0.58%',
+    region: 'US',
+    price: '$31.20',
+    change: '-0.18',
+    pctChange: '-0.57%',
     direction: 'down',
-    sparkline: [412, 411, 410, 409, 408.15],
-    source: 'London Stock Exchange / TradingView',
+    sparkline: [31.6, 31.5, 31.4, 31.3, 31.2],
+    source: 'NYSE / TradingView',
+    freshness: 'Real-time',
+    bitemporalStatus: 'RECONCILED',
+  },
+  {
+    // ADR (NASDAQ) - the backend ingests and prices this listing
+    // (NASDAQ:VOD) but it was previously missing from this catalog
+    // entirely under any spelling (test_capability_manifest.py's
+    // documented known gap), so the "Verified Live" claim had no
+    // corresponding entry for a user to find.
+    symbol: 'VOD',
+    name: 'Vodafone Group Plc (ADR)',
+    assetClass: 'EQUITY',
+    region: 'US',
+    price: '$10.45',
+    change: '+0.08',
+    pctChange: '+0.77%',
+    direction: 'up',
+    sparkline: [10.3, 10.35, 10.4, 10.42, 10.45],
+    source: 'NASDAQ / TradingView',
     freshness: 'Real-time',
     bitemporalStatus: 'RECONCILED',
   },
@@ -3618,8 +3647,9 @@ const VERIFIED_LIVE_SYMBOLS: ReadonlySet<string> = new Set([
   'GBP/USD',
   'AAPL',
   'MSFT',
-  'BP.L',
-  'AZN.L',
+  'BP',
+  'AZN',
+  'VOD',
 ])
 
 export const UNVERIFIED_SOURCE_LABEL = 'Not independently verified by Talvrin'

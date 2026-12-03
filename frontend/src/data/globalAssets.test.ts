@@ -20,8 +20,9 @@ describe('isVerifiedLiveAsset', () => {
   it('is true for the genuinely connected pilot equities and sovereign tenors', () => {
     expect(isVerifiedLiveAsset('AAPL')).toBe(true)
     expect(isVerifiedLiveAsset('MSFT')).toBe(true)
-    expect(isVerifiedLiveAsset('BP.L')).toBe(true)
-    expect(isVerifiedLiveAsset('AZN.L')).toBe(true)
+    expect(isVerifiedLiveAsset('BP')).toBe(true)
+    expect(isVerifiedLiveAsset('AZN')).toBe(true)
+    expect(isVerifiedLiveAsset('VOD')).toBe(true)
     expect(isVerifiedLiveAsset('UK 10Y Gilt')).toBe(true)
     expect(isVerifiedLiveAsset('US 10Y Treasury')).toBe(true)
     expect(isVerifiedLiveAsset('GBP/USD')).toBe(true)
@@ -31,6 +32,17 @@ describe('isVerifiedLiveAsset', () => {
     for (const symbol of ['S&P 500', 'Gold (XAU/USD)', 'BTC/USD', 'FTSE 100', 'BSE SENSEX', 'NVDA']) {
       expect(isVerifiedLiveAsset(symbol)).toBe(false)
     }
+  })
+
+  // 2026-12-03 remediation: the backend only ever ingests the NYSE/NASDAQ
+  // ADR lines for BP and AstraZeneca (capability_manifest.py / PILOT_EQUITIES:
+  // NYSE:BP, NASDAQ:AZN), never the LSE ordinary shares this catalog used to
+  // label "Verified Live" under 'BP.L'/'AZN.L' - a different security from
+  // the one chat/research actually answers questions about. Guards against
+  // that mismatch coming back.
+  it('is false for the old LSE spellings the ADR entries replaced', () => {
+    expect(isVerifiedLiveAsset('BP.L')).toBe(false)
+    expect(isVerifiedLiveAsset('AZN.L')).toBe(false)
   })
 })
 

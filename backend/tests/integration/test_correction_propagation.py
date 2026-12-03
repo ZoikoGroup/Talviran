@@ -16,6 +16,13 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.calculation.models import (
+    BASIS_OBSERVED_YIELD_DERIVED,
+    STATUS_APPROVED,
+    CalculationInput,
+    CalculationResult,
+    CalculationSpecification,
+)
 from app.modules.evidence.models import EvidenceBundle, EvidenceMember
 from app.modules.identity import service as identity_service
 from app.modules.market.models import AcceptedFact, CorrectionEvent
@@ -166,6 +173,93 @@ async def test_material_correction_flags_the_saved_message_that_cited_it(
     await db_session.flush()
     db_session.add(
         EvidenceMember(evidence_bundle_id=bundle.id, kind="FACT", accepted_fact_id=old_fact.id)
+    )
+    await db_session.flush()
+
+    event = await record_correction_and_propagate(db_session, old_fact=old_fact, new_fact=new_fact)
+    await db_session.commit()
+    await identity_service.apply_rls_context(
+        db_session, account_id=account_id, principal_id=principal_id
+    )
+
+    messages = await research_service.list_messages(
+        db_session, conversation_id=conversation.id, dek=dek
+    )
+    flagged = next(m for m in messages if m.id == message.id)
+    assert flagged.reassessment_correction_id == event.id
+
+
+async def test_material_correction_flags_a_message_only_citing_a_derived_calculation(
+    db_session: AsyncSession, supabase_http: httpx.AsyncClient
+) -> None:
+    """G07's 'complete impact list': a saved message whose evidence bundle
+    cites a CALCULATION member only - never the superseded fact directly -
+    must still be flagged, if that calculation_result was itself computed
+    FROM the superseded fact (calculation.calculation_input). Before this,
+    _affected_evidence_bundles only ever looked for direct FACT citations,
+    so this exact case (a gilt price/yield calc that used a now-corrected
+    reference term as an input) would have left the message unflagged.
+    """
+    account_id, principal_id = await _register(db_session, supabase_http)
+    dek = await research_service.account_dek(
+        db_session, account_id=account_id, wrapper=_WRAPPER
+    )
+    conversation = await research_service.create_conversation(
+        db_session, account_id=account_id, principal_id=principal_id, model="talvrin-go", dek=dek
+    )
+    message = await research_service.append_message(
+        db_session,
+        account_id=account_id,
+        conversation_id=conversation.id,
+        role=research_service.ROLE_ASSISTANT,
+        content="The model-implied clean price is 92.56 GBP.",
+        dek=dek,
+    )
+    await db_session.commit()
+    await identity_service.apply_rls_context(
+        db_session, account_id=account_id, principal_id=principal_id
+    )
+
+    subject_id = uuid.uuid4()
+    old_fact, new_fact = await _seed_fact_pair(
+        db_session, subject_id=subject_id, metric_id=_METRIC_WITH_RULE,
+        old_value="5.000000", new_value="5.400000",
+    )
+
+    spec = CalculationSpecification(
+        code=f"test_gilt_price_yield_{uuid.uuid4().hex[:8]}", version="1",
+        status=STATUS_APPROVED, description="test spec",
+    )
+    db_session.add(spec)
+    await db_session.flush()
+    calc_result = CalculationResult(
+        calculation_specification_id=spec.id, subject_type="TEST_SUBJECT",
+        subject_id=subject_id, metric_id="GILT_CLEAN_PRICE",
+        as_of_date=dt.date(2026, 9, 10), basis=BASIS_OBSERVED_YIELD_DERIVED,
+        value={"clean_price": "92.56"},
+    )
+    db_session.add(calc_result)
+    await db_session.flush()
+    db_session.add(
+        CalculationInput(
+            calculation_result_id=calc_result.id, accepted_fact_id=old_fact.id,
+            role="CURVE_POINT",
+        )
+    )
+
+    bundle = EvidenceBundle(
+        purpose_type="RESEARCH_ANSWER", knowledge_time=dt.datetime.now(dt.UTC),
+        status="READY", research_message_id=message.id,
+    )
+    db_session.add(bundle)
+    await db_session.flush()
+    # Deliberately NOT a FACT member for old_fact - only the derived
+    # calculation is cited, proving the propagation chain (not a direct hit).
+    db_session.add(
+        EvidenceMember(
+            evidence_bundle_id=bundle.id, kind="CALCULATION",
+            calculation_result_id=calc_result.id,
+        )
     )
     await db_session.flush()
 

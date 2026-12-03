@@ -28,6 +28,14 @@ uv run python -m scripts.seed_ai_gateway   # seed the AI provider/model registry
 uv run python -m scripts.ingest_dev_data   # run real connectors against live sources into accepted_fact
 uv run uvicorn app.main:app --port 8000 --reload   # GET /healthz -> {"status": "ok"}
 
+# Both of these are separate, manually-started background processes - uvicorn alone does not
+# run either. Forgetting them is silent: no error anywhere, just a chat that spins forever
+# (no research_job worker) or a monitoring rule that never evaluates (no monitoring worker) -
+# confirmed as a real incident 2026-12-03, not a hypothetical.
+uv run python -m scripts.run_research_worker --loop --poll-seconds 5     # processes research.research_job
+uv run python -m scripts.run_monitoring_worker --loop --poll-seconds 30  # evaluates ARMED monitoring rules
+uv run python -m scripts.run_deadman_watcher --loop --poll-seconds 60    # pages if the monitoring worker above goes stale
+
 uv run pytest tests/unit -q                # no external services required
 uv run pytest tests/integration -q         # needs Postgres+Redis up, both DBs migrated to head
 uv run pytest tests/golden -q              # calculation golden-corpus / dual-implementation gate
@@ -108,3 +116,4 @@ Historical assistant messages loaded from the backend render as **plain text onl
 - Twelve Data's free tier does not cover every symbol (many return "available starting with the Grow/Venture plan") — a `RecordIssue`/quarantine on a specific symbol is not necessarily a bug.
 - Windows + `core.autocrlf` can silently corrupt checksum-pinned fixture files (golden corpora) on checkout — `.gitattributes` pins the affected paths to `-text`; if a golden test fails only on a fresh Windows checkout, check bytes against the committed blob before assuming the math is wrong.
 - Root/`backend`/`frontend`/`db` `README.md` files describe an earlier, much less complete state of the project (frontend's says "no backend connected yet"; root's says "implementation not yet started") — trust the code and this file over those for current state.
+- Chat spinning forever with no error, or a monitoring rule never firing despite ARMED status, is almost always a missing background worker, not a logic bug — `uvicorn` alone does not run `run_research_worker.py` or `run_monitoring_worker.py` (see Commands above). Check `tasklist`/`ps` for them before debugging the request path itself.

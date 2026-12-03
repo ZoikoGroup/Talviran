@@ -19,9 +19,11 @@ skipping (not failing) a route that's killswitched, has no configured
 key, or whose provider call itself errors (AI-001 §23: "model
 unavailable -> alternate route"), validating whatever a route does
 return (app.modules.ai_gateway.validation - citation indices must exist
-in the bundle given, no recommendation-shaped language) with exactly one
-bounded regeneration attempt on that SAME route before giving up on the
-whole call - a validation failure is never a reason to try a different
+in the bundle given, every numeric claim near a citation must match a
+real value that evidence item actually contains (G06), no
+recommendation-shaped language) with exactly one bounded regeneration
+attempt on that SAME route before giving up on the whole call - a
+validation failure is never a reason to try a different
 route (§23 keeps "model unavailable" and "invalid output" as separate
 taxonomy rows with separate handling; a caller that gets InvokeRejected
 back after validation is exhausted is expected to fall back to an
@@ -179,7 +181,8 @@ async def invoke_model(
     for model in candidates:
         outcome = await _attempt_route(
             session, model=model, task_type=task_type, evidence_bundle_id=evidence_bundle_id,
-            prompt=prompt, evidence_item_count=grounded.evidence_item_count, http=http,
+            prompt=prompt, evidence_item_count=grounded.evidence_item_count,
+            item_values=grounded.item_values, http=http,
             api_keys=api_keys,
         )
         if isinstance(outcome, _RouteUnavailable):
@@ -200,6 +203,7 @@ async def _attempt_route(
     evidence_bundle_id: uuid.UUID,
     prompt: str,
     evidence_item_count: int,
+    item_values: tuple[dict[str, object], ...],
     http: httpx.AsyncClient,
     api_keys: dict[str, str],
 ) -> InvokeResult | InvokeRejected | _RouteUnavailable:
@@ -292,7 +296,9 @@ async def _attempt_route(
         return outcome
 
     result, execution = outcome
-    validation = validate_response(result.text, evidence_item_count=evidence_item_count)
+    validation = validate_response(
+        result.text, evidence_item_count=evidence_item_count, item_values=item_values
+    )
     session.add(
         AIValidationResult(
             ai_model_execution_id=execution.id, passed=validation.is_valid,
@@ -315,7 +321,9 @@ async def _attempt_route(
         return regen_outcome
 
     regen_result, regen_execution = regen_outcome
-    regen_validation = validate_response(regen_result.text, evidence_item_count=evidence_item_count)
+    regen_validation = validate_response(
+        regen_result.text, evidence_item_count=evidence_item_count, item_values=item_values
+    )
     session.add(
         AIValidationResult(
             ai_model_execution_id=regen_execution.id, passed=regen_validation.is_valid,

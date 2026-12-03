@@ -861,9 +861,14 @@ export function ComparisonPage({
           {loadedAssets.map((asset, idx) => {
             const liveTick = livePrices[asset.symbol]
             const liveAsset = GLOBAL_MARKET_ASSETS.find((a) => a.symbol === asset.symbol)
-            const price = liveTick ? liveTick.price : liveAsset ? liveAsset.price : '$250.00'
-            const change = liveTick ? liveTick.change : liveAsset ? liveAsset.pctChange : '+1.25%'
-            const isUp = !change.startsWith('-')
+            // No fabricated placeholder here: a symbol this platform can't
+            // price (stale sessionStorage from a since-renamed catalog
+            // entry, or a deep link carrying an unknown symbol) must show
+            // as unavailable, not as an invented $250.00 / +1.25% - see the
+            // NOT_AVAILABLE doctrine note above toDetailedMetrics (G03/G05).
+            const price = liveTick ? liveTick.price : liveAsset ? liveAsset.price : NOT_AVAILABLE
+            const change = liveTick ? liveTick.change : liveAsset ? liveAsset.pctChange : null
+            const isUp = change ? !change.startsWith('-') : null
             const color = ASSET_COLORS[idx % ASSET_COLORS.length]
             const isBase = activeChartSymbol === asset.symbol
 
@@ -906,14 +911,16 @@ export function ComparisonPage({
 
                   <div className="flex items-baseline gap-2 mb-3 flex-wrap">
                     <span className="text-xl font-black text-foreground tracking-tight">{price}</span>
-                    <span
-                      className={`text-xs font-bold inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded ${
-                        isUp ? 'text-emerald-400 bg-emerald-500/10' : 'text-rose-400 bg-rose-500/10'
-                      }`}
-                    >
-                      {isUp ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
-                      {change}
-                    </span>
+                    {change !== null && (
+                      <span
+                        className={`text-xs font-bold inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded ${
+                          isUp ? 'text-emerald-400 bg-emerald-500/10' : 'text-rose-400 bg-rose-500/10'
+                        }`}
+                      >
+                        {isUp ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
+                        {change}
+                      </span>
+                    )}
                   </div>
                 </div>
 
