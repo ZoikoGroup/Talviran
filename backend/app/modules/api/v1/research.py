@@ -367,6 +367,35 @@ def _ranking_superlative_leaks(query_text: str, text: str) -> bool:
     )
 
 
+def _stored_message_content(answer: evidence_service.ResearchAnswer) -> str:
+    """The content persisted as the assistant message. Facts and citations
+    ride along in a trailing <!--METADATA--> comment (Message.tsx strips it
+    and renders them) so a reloaded chat can still show them. An answer with
+    neither is stored as exactly its text.
+
+    The note joins that block only when there already is one. A
+    market-data answer's staleness warning (evidence/service.py) must
+    survive a reload, and those answers always carry facts. A note-only
+    answer, such as the advice refusal, stays plain text, identical to the
+    text the endpoint returned - the round trip
+    tests/integration/test_research_endpoint.py pins (it caught the first
+    version of this change, which stored every note).
+    """
+    metadata: dict[str, Any] = {}
+    if answer.facts is not None:
+        metadata["facts"] = {"title": answer.facts.title, "rows": answer.facts.rows}
+    if answer.citations:
+        metadata["citations"] = [
+            {"label": c.label, "meta": c.meta, "pill": c.pill, "kind": c.kind, "url": c.url}
+            for c in answer.citations
+        ]
+    if not metadata:
+        return answer.text
+    if answer.note:
+        metadata["note"] = answer.note
+    return f"{answer.text}\n\n<!--METADATA\n{json.dumps(metadata)}\n-->"
+
+
 async def _try_ai_composed_text(
     db: AsyncSession,
     *,
@@ -539,29 +568,12 @@ async def compose_and_persist_research_answer(
         model=model,
     )
 
-    full_content = answer.text
-    metadata: dict[str, Any] = {}
-    if answer.facts is not None:
-        metadata["facts"] = {"title": answer.facts.title, "rows": answer.facts.rows}
-    if answer.citations:
-        metadata["citations"] = [
-            {"label": c.label, "meta": c.meta, "pill": c.pill, "kind": c.kind, "url": c.url}
-            for c in answer.citations
-        ]
-    if answer.note:
-        # Persisted with facts/citations so a reloaded chat still shows it -
-        # e.g. evidence/service.py's staleness warning, which would
-        # otherwise only be visible on the live answer.
-        metadata["note"] = answer.note
-    if metadata:
-        full_content += f"\n\n<!--METADATA\n{json.dumps(metadata)}\n-->"
-
     assistant_message = await research_service.append_message(
         db,
         account_id=account_id,
         conversation_id=conversation_id,
         role=research_service.ROLE_ASSISTANT,
-        content=full_content,
+        content=_stored_message_content(answer),
         dek=dek,
     )
 
