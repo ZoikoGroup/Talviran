@@ -548,6 +548,11 @@ async def compose_and_persist_research_answer(
             {"label": c.label, "meta": c.meta, "pill": c.pill, "kind": c.kind, "url": c.url}
             for c in answer.citations
         ]
+    if answer.note:
+        # Persisted with facts/citations so a reloaded chat still shows it -
+        # e.g. evidence/service.py's staleness warning, which would
+        # otherwise only be visible on the live answer.
+        metadata["note"] = answer.note
     if metadata:
         full_content += f"\n\n<!--METADATA\n{json.dumps(metadata)}\n-->"
 

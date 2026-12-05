@@ -426,7 +426,12 @@ export default function TradingViewModal({
 
           <div className="flex items-center gap-1.5 shrink-0">
             <span className="hidden sm:inline">
-              {bitemporalStatus === 'UNVERIFIED' ? 'Data Source:' : 'Authoritative Source:'}
+              {/* Only a real reconciled value earns "Authoritative" - a
+                  static catalog value (NOT LIVE) or a chart-only feed
+                  (LIVE_FEED) doesn't, even when its source is real. */}
+              {bitemporalStatus === 'CANONICAL' || bitemporalStatus === 'RECONCILED'
+                ? 'Authoritative Source:'
+                : 'Data Source:'}
             </span>
             <span className="font-semibold text-white">{source}</span>
           </div>

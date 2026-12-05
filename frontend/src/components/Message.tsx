@@ -289,6 +289,7 @@ export default function Message({
   let displayContent = text
   let parsedFacts = facts
   let parsedCitations = citations || []
+  let parsedNote = note
   let effectiveTaggedAsset = taggedAsset || null
 
   // If text contains context header, extract it cleanly
@@ -310,6 +311,9 @@ export default function Message({
         const meta = JSON.parse(metaMatch[1])
         if (meta.facts && !parsedFacts) parsedFacts = meta.facts
         if (meta.citations && parsedCitations.length === 0) parsedCitations = meta.citations
+        // Persisted since 2026-12-05 (e.g. the backend's staleness
+        // warning) so a reloaded chat shows the same note as the live one.
+        if (typeof meta.note === 'string' && !parsedNote) parsedNote = meta.note
         displayContent = displayContent.replace(/<!--METADATA\n[\s\S]*?\n-->/, '').trim()
       } catch (e) {
         console.error("Failed to parse metadata", e)
@@ -617,10 +621,10 @@ export default function Message({
           </Suspense>
         )}
 
-        {note && (
+        {parsedNote && (
           <div className="mt-3 flex items-start gap-2.5 rounded-xl border border-primary/25 bg-primary/10 px-3 py-2.5 text-[12.25px] leading-relaxed text-muted-foreground">
             <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
-            <span>{note}</span>
+            <span>{parsedNote}</span>
           </div>
         )}
       </div>

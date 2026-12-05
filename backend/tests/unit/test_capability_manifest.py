@@ -146,6 +146,9 @@ _KNOWN_EQUITY_NOTATION_MAP = {
     # actually ingests and prices - see globalAssets.ts's AZN/BP/VOD
     # entries and globalAssets.test.ts for the frontend side of this fix.
     "NYSE:BP": "BP",
+    # Twelve Data's exchange code for AstraZeneca's US line, which now
+    # actually trades on NYSE (the frontend charts it as NYSE:AZN) - see
+    # seed_dev.py's PILOT_EQUITIES comment for why the alias stays NASDAQ.
     "NASDAQ:AZN": "AZN",
     "NASDAQ:VOD": "VOD",
 }

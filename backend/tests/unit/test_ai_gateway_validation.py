@@ -87,3 +87,131 @@ def test_out_of_range_citation_is_still_caught_by_the_existing_check() -> None:
     result = validate_response(text, evidence_item_count=1, item_values=item_values)
     assert not result.is_valid
     assert any("do not exist" in reason for reason in result.failure_reasons)
+
+
+# --- Real stored shapes (live regression 2026-12-05) ---------------------
+# Ingest pipelines and calculation specs store Decimals as strings, and
+# calculation bundles nest their figures. The checks above only ever used
+# flat floats, so they missed that the first version of this check found
+# no values at all in real evidence and rejected every number a model
+# stated.
+
+# The exact accepted_fact value behind the live BP answer.
+_BP_CLOSE_FACT = {
+    "symbol": "BP",
+    "exchange": "NYSE",
+    "close_price": "49.79000",
+    "currency_code": "USD",
+}
+
+
+def test_price_stored_as_a_decimal_string_is_an_evidence_value() -> None:
+    text = "BP p.l.c. (NYSE:BP) closed at 49.79 USD on 29 October 2026. [1]"
+    result = validate_response(text, evidence_item_count=1, item_values=(_BP_CLOSE_FACT,))
+    assert result.is_valid, result.failure_reasons
+
+
+def test_wrong_number_is_still_caught_against_a_decimal_string_value() -> None:
+    text = "BP p.l.c. closed at 51.20 USD. [1]"
+    result = validate_response(text, evidence_item_count=1, item_values=(_BP_CLOSE_FACT,))
+    assert not result.is_valid
+    assert any("51.20" in reason for reason in result.failure_reasons)
+
+
+def test_values_nested_in_a_calculation_bundle_are_evidence_values() -> None:
+    # gilt_risk_metrics_v1 stores its figures under value["outputs"],
+    # alongside hashes, dates and ids that must not become "values".
+    risk_bundle = {
+        "metric_id": "GILT_RISK_METRICS",
+        "temporal": {"market_valid_time": "2026-10-27 00:00:00+00:00"},
+        "outputs": {
+            "macaulay_duration_full": "7.803612904",
+            "modified_duration_full": "7.607011873",
+            "dv01_full": "0.0709871",
+            "convexity_full": "69.03611",
+            "calculation_status": "CALCULATED",
+        },
+        "integrity": {"input_hash": "9f2c0e", "previous_bundle_id": None},
+    }
+    text = "The gilt has a modified duration of 7.6070 years and a DV01 of 0.0710. [1]"
+    result = validate_response(text, evidence_item_count=1, item_values=(risk_bundle,))
+    assert result.is_valid, result.failure_reasons
+
+    wrong = "The gilt has a modified duration of 8.1000 years. [1]"
+    assert not validate_response(
+        wrong, evidence_item_count=1, item_values=(risk_bundle,)
+    ).is_valid
+
+
+def test_a_quoted_timestamp_is_not_a_numeric_claim() -> None:
+    # Prompts render each item's time as e.g. 2026-10-29T06:45:25.603181+00:00
+    # and the model is asked to state dates; its "25.603181" is not a value.
+    text = "As of 2026-10-29T06:45:25.603181+00:00, BP p.l.c. closed at 49.79 USD. [1]"
+    result = validate_response(text, evidence_item_count=1, item_values=(_BP_CLOSE_FACT,))
+    assert result.is_valid, result.failure_reasons
+    # A wrong price beside the timestamp is still caught.
+    wrong = "As of 06:45:25.603181 UTC, BP p.l.c. closed at 52.10 USD. [1]"
+    assert not validate_response(
+        wrong, evidence_item_count=1, item_values=(_BP_CLOSE_FACT,)
+    ).is_valid
+
+
+def test_text_and_date_strings_are_not_evidence_values() -> None:
+    # The only number in this item is the coupon, so a claimed 2036.03
+    # (looks like it came from the date) must fail.
+    item = {"coupon_rate": "4.25", "redemption_date": "2036-03-07", "isin": "GB00B128DP45"}
+    assert validate_response(
+        "A coupon of 4.25%. [1]", evidence_item_count=1, item_values=(item,)
+    ).is_valid
+    assert not validate_response(
+        "A value of 2036.03. [1]", evidence_item_count=1, item_values=(item,)
+    ).is_valid
+
+
+# --- Completion (live regression 2026-12-05: "**Share" was served) --------
+
+
+def test_cut_off_response_is_rejected_by_finish_reason() -> None:
+    # Groq/OpenAI and Gemini spell "ran out of tokens" differently.
+    for finish_reason in ("length", "MAX_TOKENS", "SAFETY", "content_filter"):
+        result = validate_response(
+            "BP p.l.c. closed at", evidence_item_count=1, finish_reason=finish_reason
+        )
+        assert not result.is_valid, finish_reason
+        assert any("did not complete normally" in r for r in result.failure_reasons)
+
+
+def test_normal_finish_reason_passes_for_both_providers() -> None:
+    for finish_reason in ("stop", "STOP"):
+        result = validate_response(
+            "BP p.l.c. closed at 49.79 USD. [1]",
+            evidence_item_count=1,
+            item_values=(_BP_CLOSE_FACT,),
+            finish_reason=finish_reason,
+        )
+        assert result.is_valid, (finish_reason, result.failure_reasons)
+
+
+def test_fragment_ending_inside_a_bold_heading_is_rejected() -> None:
+    # The served live text. No citations and no numbers, so the citation
+    # and numeric checks have nothing to catch, and it passed before.
+    result = validate_response(
+        "**Share", evidence_item_count=1, item_values=(_BP_CLOSE_FACT,), finish_reason="stop"
+    )
+    assert not result.is_valid
+    assert any("unclosed bold" in r for r in result.failure_reasons)
+
+
+def test_balanced_bold_headings_pass() -> None:
+    text = "**Share price**\n\nBP p.l.c. closed at 49.79 USD. [1]"
+    result = validate_response(
+        text, evidence_item_count=1, item_values=(_BP_CLOSE_FACT,), finish_reason="stop"
+    )
+    assert result.is_valid, result.failure_reasons
+
+
+def test_empty_response_is_rejected() -> None:
+    for text in ("", "   \n"):
+        result = validate_response(text, evidence_item_count=1, finish_reason="stop")
+        assert not result.is_valid
+        assert "response is empty" in result.failure_reasons
