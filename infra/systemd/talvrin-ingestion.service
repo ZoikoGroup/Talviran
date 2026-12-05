@@ -1,0 +1,27 @@
+# One market-data refresh run. Started by talvrin-ingestion.timer; see
+# README.md in this folder for the one-time install. User and paths match
+# .github/workflows/deploy.yml (the repo is pulled to
+# /var/www/talvrin-backend/app, and uv lives in lennox's home).
+#
+# Exits 1 when a source failed or a series has stopped updating, so a bad
+# run shows as "failed" in `systemctl status` and `systemctl --failed`.
+# The details are the PAGE: lines in `journalctl -u talvrin-ingestion`.
+
+[Unit]
+Description=Talvrin market-data refresh (one run)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=lennox
+# The backend's .env is read from the working directory.
+WorkingDirectory=/var/www/talvrin-backend/app/backend
+ExecStart=/home/lennox/.local/bin/uv run python -m scripts.run_ingestion_worker
+# Print progress lines to the journal as they happen.
+Environment=PYTHONUNBUFFERED=1
+# A normal run takes a minute or two (Twelve Data's free tier needs an 8s
+# pause between stocks). This only stops a run that hangs.
+TimeoutStartSec=30min
+# Stay out of the API's way.
+Nice=10
