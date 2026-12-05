@@ -1,42 +1,102 @@
 name: Deploy Talvrin
 
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
 concurrency:
   group: deploy-talvrin
   cancel-in-progress: false
 
-on:
-  push:
-    branches: [main]
+env:
+  VM_HOST: 34.28.232.213
+  VM_USER: lennox
+  HOST_KEY_FP: SHA256:kjW2l9JFoVwPdWclGT08jUpHAmuc8Ixp4EU09RFpImI
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
+
     steps:
-      - name: SSH and deploy
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.GCP_SSH_HOST }}
-          username: ${{ secrets.GCP_SSH_USER }}
-          key: ${{ secrets.GCP_SSH_KEY }}
-          script: |
-            set -e
+      - name: Prepare SSH
+        env:
+          SSH_KEY: ${{ secrets.GCP_SSH_KEY }}
+        run: |
+          [ -n "$SSH_KEY" ] || { echo "::error::GCP_SSH_KEY secret is empty in this repo"; exit 1; }
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keygen -lf ~/.ssh/deploy_key
+          ssh-keyscan -t ed25519 "$VM_HOST" > /tmp/hostkey
+          ssh-keygen -lf /tmp/hostkey | grep -q "$HOST_KEY_FP" || { echo "::error::VM host key does not match the pinned fingerprint"; exit 1; }
+          cat /tmp/hostkey >> ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<CONF
+          Host vm
+            HostName $VM_HOST
+            User $VM_USER
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            ServerAliveInterval 30
+          CONF
+          chmod 600 ~/.ssh/config
 
-            cd /var/www/talvrin-backend/app
-            git checkout -- .
-            git clean -fd
-            git pull origin main
-            cd backend
-            /home/lennox/.local/bin/uv sync
-            /home/lennox/.local/bin/uv run alembic upgrade head
-            sudo systemctl restart talvrin-backend
+      - name: Deploy on VM
+        run: |
+          ssh vm bash -s -- "$GITHUB_SHA" <<'REMOTE'
+          set -euo pipefail
+          SHA="$1"
+          UV=/home/lennox/.local/bin/uv
 
-            cd /var/www/talvrin-frontend/app
-            git checkout -- .
-            git clean -fd
-            git pull origin main
-            cd frontend
-            npm install
-            npm run build
-            sudo rm -rf /var/www/talvrin-frontend/html/*
-            sudo cp -r dist/* /var/www/talvrin-frontend/html/
-            sudo chown -R www-data:www-data /var/www/talvrin-frontend/html
+          echo "=== Backend ==="
+          cd /var/www/talvrin-backend/app
+          git fetch origin main
+          git reset --hard "$SHA"
+          cd backend
+          $UV sync
+          $UV run alembic upgrade head
+          sudo systemctl restart talvrin-backend
+
+          CODE=000
+          for i in $(seq 1 30); do
+            sleep 2
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/docs || true)
+            [ "$CODE" = "200" ] && break
+          done
+          if [ "$CODE" != "200" ]; then
+            echo "Backend health check failed (status $CODE)"
+            sudo journalctl -u talvrin-backend -n 40 --no-pager
+            exit 1
+          fi
+          echo "Backend OK"
+
+          echo "=== Workers ==="
+          sudo systemctl restart talvrin-research-worker talvrin-calculation-worker talvrin-monitoring-worker
+          sleep 5
+          sudo systemctl is-active talvrin-research-worker talvrin-calculation-worker talvrin-monitoring-worker
+
+          echo "=== Frontend ==="
+          cd /var/www/talvrin-frontend/app
+          git fetch origin main
+          git reset --hard "$SHA"
+          cd frontend
+
+          NEW_HASH=$(sha256sum package-lock.json | cut -d' ' -f1)
+          OLD_HASH=$(cat node_modules/.lock-hash 2>/dev/null || true)
+          if [ "$NEW_HASH" != "$OLD_HASH" ] || [ ! -d node_modules ]; then
+            npm ci --no-audit --no-fund
+            echo "$NEW_HASH" > node_modules/.lock-hash
+          fi
+
+          npm run build
+          test -f dist/index.html
+
+          sudo rm -rf /var/www/talvrin-frontend/html.new /var/www/talvrin-frontend/html.old
+          sudo cp -r dist /var/www/talvrin-frontend/html.new
+          sudo chown -R www-data:www-data /var/www/talvrin-frontend/html.new
+          sudo mv /var/www/talvrin-frontend/html /var/www/talvrin-frontend/html.old
+          sudo mv /var/www/talvrin-frontend/html.new /var/www/talvrin-frontend/html
+          sudo rm -rf /var/www/talvrin-frontend/html.old
+          echo "Frontend OK"
+          REMOTE

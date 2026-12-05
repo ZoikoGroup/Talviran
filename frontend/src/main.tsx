@@ -26,6 +26,9 @@ import LegalNotices from '@/pages/LegalNotices'
 import Help from '@/pages/Help'
 import Guides from '@/pages/Guides'
 import Join from '@/pages/Join'
+import AuthCallback from '@/pages/AuthCallback'
+import Onboarding from '@/pages/Onboarding'
+import { getOnboardingStatus } from '@/lib/api'
 import { AuthProvider, useAuth } from '@/auth/AuthContext'
 import { ThemeProvider } from '@/theme/ThemeContext'
 import { LiveMarketProvider } from '@/hooks/useLiveMarket'
@@ -55,6 +58,26 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
     )
   }
   return <>{children}</>
+}
+
+/** Sends signed-in users who haven't finished onboarding to /onboarding.
+ * Checked once per principal; a failed check never blocks the app. */
+function RequireOnboarded({ children }: { children: React.ReactNode }) {
+  const { session } = useAuth()
+  const [state, setState] = React.useState<{ id: string; done: boolean } | null>(null)
+  const id = session?.email ?? ''
+  React.useEffect(() => {
+    if (!id) return
+    let live = true
+    getOnboardingStatus()
+      .then((s) => live && setState({ id, done: s.completed }))
+      .catch(() => live && setState({ id, done: true }))
+    return () => {
+      live = false
+    }
+  }, [id])
+  if (!state || state.id !== id) return null
+  return state.done ? <>{children}</> : <Navigate to="/onboarding" replace />
 }
 
 /** Signed-in users have no business on the auth screens. */
@@ -111,6 +134,15 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
                 <Route path="/help" element={<Help />} />
                 <Route path="/guides" element={<Guides />} />
                 <Route path="/join" element={<Join />} />
+                <Route path="/auth/callback" element={<AuthCallback />} />
+                <Route
+                  path="/onboarding"
+                  element={
+                    <RequireAuth>
+                      <Onboarding />
+                    </RequireAuth>
+                  }
+                />
 
                 {/* Explicit deep-link routes wrapped with RequireAuth */}
                 {['/', '/settings', '/markets', '/watchlists', '/monitoring', '/compare', '/research'].map((p) => (
@@ -119,7 +151,9 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
                     path={p}
                     element={
                       <RequireAuth>
-                        <App />
+                        <RequireOnboarded>
+                          <App />
+                        </RequireOnboarded>
                       </RequireAuth>
                     }
                   />
@@ -130,7 +164,9 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
                   path="*"
                   element={
                     <RequireAuth>
-                      <App />
+                      <RequireOnboarded>
+                        <App />
+                      </RequireOnboarded>
                     </RequireAuth>
                   }
                 />

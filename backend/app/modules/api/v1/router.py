@@ -10,6 +10,7 @@ from app.modules.api.v1 import (
     instruments,
     issuers,
     market,
+    onboarding,
     organization,
     research,
     research_jobs,
@@ -36,4 +37,5 @@ router.include_router(sync.router)
 router.include_router(dashboard.router)
 router.include_router(commercial.router)
 router.include_router(support.router)
+router.include_router(onboarding.router)
 

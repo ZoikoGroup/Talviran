@@ -288,6 +288,55 @@ async def authenticate(
     return await _issue_session(session, identity)
 
 
+async def authenticate_oauth(
+    session: AsyncSession,
+    *,
+    access_token: str,
+    totp_code: str | None = None,
+    http: httpx.AsyncClient,
+    settings: Settings | None = None,
+) -> IssuedLogin:
+    """Starts a local session from a Supabase access token obtained via an
+    OAuth 2.0 redirect (Google).
+
+    The token is verified by GoTrue (`/auth/v1/user`), never decoded and
+    trusted locally. A first-time social sign-in mirrors the user locally
+    exactly like sign-up, seeding display_name from the provider profile.
+    Supabase links a social identity to an existing email account itself, so
+    a returning user gets the same supabase_user_id and the same principal.
+    2FA still applies: OAuth proves the identity provider, not our TOTP.
+    """
+    cfg = settings or get_settings()
+    try:
+        user = await supabase_auth.get_user(http, access_token=access_token, settings=cfg)
+    except supabase_auth.InvalidCredentials as exc:
+        raise InvalidCredentials from exc
+
+    identity = await _find_local_principal(session, supabase_user_id=user.id)
+    if identity is None:
+        identity = await _create_local_principal(
+            session, supabase_user_id=user.id, email=normalise_email(user.email)
+        )
+        if user.name:
+            identity = await update_display_name(
+                session, identity=identity, display_name=user.name
+            )
+    else:
+        await apply_rls_context(
+            session, account_id=identity.account_id, principal_id=identity.principal_id
+        )
+
+    if identity.totp_enabled:
+        if not totp_code or not totp_code.strip():
+            raise TwoFactorRequired("Two-factor authentication code is required.")
+        if not await verify_principal_totp(
+            session, principal_id=identity.principal_id, code=totp_code
+        ):
+            raise InvalidTotp("Invalid two-factor authentication code.")
+
+    return await _issue_session(session, identity)
+
+
 async def complete_password_reset(
     session: AsyncSession,
     *,

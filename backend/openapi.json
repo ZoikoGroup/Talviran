@@ -1818,6 +1818,246 @@
         "title": "MessageOut",
         "type": "object"
       },
+      "OAuthProvidersOut": {
+        "properties": {
+          "google": {
+            "title": "Google",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "google"
+        ],
+        "title": "OAuthProvidersOut",
+        "type": "object"
+      },
+      "OAuthSessionIn": {
+        "properties": {
+          "access_token": {
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Access Token",
+            "type": "string"
+          },
+          "totp_code": {
+            "anyOf": [
+              {
+                "maxLength": 16,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Totp Code"
+          }
+        },
+        "required": [
+          "access_token"
+        ],
+        "title": "OAuthSessionIn",
+        "type": "object"
+      },
+      "OnboardingIn": {
+        "properties": {
+          "acknowledged_not_advice": {
+            "title": "Acknowledged Not Advice",
+            "type": "boolean"
+          },
+          "alert_email_opt_in": {
+            "default": true,
+            "title": "Alert Email Opt In",
+            "type": "boolean"
+          },
+          "asset_classes": {
+            "items": {
+              "enum": [
+                "uk_gilts",
+                "us_treasuries",
+                "yield_curves",
+                "fx",
+                "macro",
+                "equities",
+                "ipos"
+              ],
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Asset Classes",
+            "type": "array"
+          },
+          "country_code": {
+            "pattern": "^[A-Za-z]{2}$",
+            "title": "Country Code",
+            "type": "string"
+          },
+          "default_model": {
+            "default": "talvrin-go",
+            "enum": [
+              "talvrin-go",
+              "talvrin-pro"
+            ],
+            "title": "Default Model",
+            "type": "string"
+          },
+          "full_name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Full Name",
+            "type": "string"
+          },
+          "job_title": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Title"
+          },
+          "organization_name": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Organization Name"
+          },
+          "organization_type": {
+            "enum": [
+              "asset_manager",
+              "hedge_fund",
+              "bank",
+              "insurance_pension",
+              "wealth_management",
+              "corporate_treasury",
+              "research_consultancy",
+              "academic",
+              "media",
+              "public_sector",
+              "individual",
+              "other"
+            ],
+            "title": "Organization Type",
+            "type": "string"
+          },
+          "product_updates_opt_in": {
+            "default": false,
+            "title": "Product Updates Opt In",
+            "type": "boolean"
+          },
+          "regions": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Regions",
+            "type": "array"
+          },
+          "starter_tickers": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Starter Tickers",
+            "type": "array"
+          },
+          "team_size": {
+            "enum": [
+              "1",
+              "2-10",
+              "11-50",
+              "51-200",
+              "201+"
+            ],
+            "title": "Team Size",
+            "type": "string"
+          },
+          "timezone": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Timezone",
+            "type": "string"
+          },
+          "use_cases": {
+            "items": {
+              "enum": [
+                "market_monitoring",
+                "fixed_income_research",
+                "company_research",
+                "macro_research",
+                "alerts",
+                "reporting",
+                "academic_research",
+                "learning"
+              ],
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Use Cases",
+            "type": "array"
+          }
+        },
+        "required": [
+          "full_name",
+          "organization_type",
+          "team_size",
+          "country_code",
+          "timezone",
+          "acknowledged_not_advice"
+        ],
+        "title": "OnboardingIn",
+        "type": "object"
+      },
+      "OnboardingStatusOut": {
+        "properties": {
+          "completed": {
+            "title": "Completed",
+            "type": "boolean"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "full_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Full Name"
+          },
+          "organization_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Organization Name"
+          }
+        },
+        "required": [
+          "completed",
+          "full_name",
+          "email",
+          "organization_name"
+        ],
+        "title": "OnboardingStatusOut",
+        "type": "object"
+      },
       "OrganizationOverviewResponse": {
         "properties": {
           "account_id": {
@@ -3908,6 +4148,111 @@
         ]
       }
     },
+    "/api/v1/auth/oauth/providers": {
+      "get": {
+        "description": "Whether Google sign-in is enabled in Supabase, so the login page can\nexplain an unconfigured one instead of redirecting into an error.",
+        "operationId": "oauth_providers_api_v1_auth_oauth_providers_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthProvidersOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Oauth Providers",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/oauth/session": {
+      "post": {
+        "description": "Exchanges the Supabase access token from the Google OAuth redirect for\nthis app's own HttpOnly session cookie. The Supabase token itself is\ndiscarded \u2014 it is never stored or set as a cookie.",
+        "operationId": "oauth_session_api_v1_auth_oauth_session_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthSessionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrincipalOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Oauth Session",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/oauth/{provider}/start": {
+      "get": {
+        "description": "Browser navigates here; we 302 to Supabase's authorize endpoint so the\nSupabase URL/config stays server-side.",
+        "operationId": "oauth_start_api_v1_auth_oauth__provider__start_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "title": "Provider",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Oauth Start",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/api/v1/auth/reset-password": {
       "post": {
         "operationId": "reset_password_api_v1_auth_reset_password_post",
@@ -5085,6 +5430,66 @@
         "summary": "Get Rule",
         "tags": [
           "monitoring"
+        ]
+      }
+    },
+    "/api/v1/onboarding": {
+      "get": {
+        "operationId": "onboarding_status_api_v1_onboarding_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingStatusOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Onboarding Status",
+        "tags": [
+          "onboarding"
+        ]
+      },
+      "put": {
+        "operationId": "complete_onboarding_api_v1_onboarding_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OnboardingIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingStatusOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Complete Onboarding",
+        "tags": [
+          "onboarding"
         ]
       }
     },
