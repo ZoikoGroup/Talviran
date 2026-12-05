@@ -39,7 +39,10 @@ import {
   UNVERIFIED_SOURCE_LABEL,
   UNVERIFIED_FRESHNESS_LABEL,
   UNVERIFIED_STATUS_LABEL,
+  withLiveQuoteOverrides,
+  type LiveQuoteOverride,
 } from '@/data/globalAssets'
+import { useLiveEquityQuotes } from '@/hooks/useLiveEquityQuotes'
 
 interface WatchlistsPageProps {
   onBack?: () => void
@@ -70,8 +73,13 @@ interface MarketQuote {
 // own remediation comment) so a watchlisted instrument shows exactly the
 // same source/freshness/bitemporal-status honesty as everywhere else in
 // the app, instead of a second, independently-fabricated opinion of it.
-function getQuoteFor(symbol: string): MarketQuote {
-  const asset = GLOBAL_MARKET_ASSETS.find((a) => a.symbol === symbol)
+function getQuoteFor(
+  symbol: string,
+  liveQuotes: Record<string, LiveQuoteOverride> = {}
+): MarketQuote {
+  const asset = withLiveQuoteOverrides(GLOBAL_MARKET_ASSETS, liveQuotes).find(
+    (a) => a.symbol === symbol
+  )
   if (asset) {
     return {
       last: asset.price,
@@ -137,6 +145,7 @@ export default function WatchlistsPage({
   onOpenMonitoringForRule,
   onOpenPricing,
 }: WatchlistsPageProps) {
+  const liveEquityQuotes = useLiveEquityQuotes()
   const [watchlists, setWatchlists] = useState<Watchlist[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -294,7 +303,7 @@ export default function WatchlistsPage({
     if (!currentList) return
     const headers = ['Symbol', 'Name', 'Asset Class', 'Last Price/Yield', 'Change', '% Change', 'Source', 'Bitemporal Status']
     const rows = (currentList.items || []).map((it) => {
-      const q = getQuoteFor(it.symbol)
+      const q = getQuoteFor(it.symbol, liveEquityQuotes)
       return [
         `"${it.symbol.replace(/"/g, '""')}"`,
         `"${it.name.replace(/"/g, '""')}"`,
@@ -517,7 +526,7 @@ export default function WatchlistsPage({
                   </tr>
                 ) : (
                   filteredItems.map((item) => {
-                    const quote = getQuoteFor(item.symbol)
+                    const quote = getQuoteFor(item.symbol, liveEquityQuotes)
                     const isUp = quote.direction === 'up'
                     const isDown = quote.direction === 'down'
 
@@ -644,6 +653,7 @@ export default function WatchlistsPage({
                                 currentPrice: quote.last,
                               })}
                               title="Arm Real-Time Price Breach Alert"
+                              aria-label={`Set alert rule for ${item.symbol}`}
                               className="inline-flex items-center gap-1 rounded-lg border border-primary/30 bg-primary/10 px-2 py-1 text-[11.5px] font-semibold text-primary hover:bg-primary/20 transition shadow-xs cursor-pointer"
                             >
                               <Bell className="h-3 w-3 text-primary" />
@@ -789,7 +799,7 @@ export default function WatchlistsPage({
 
       {/* TradingView Interactive Chart Modal */}
       {selectedTradeViewItem && (() => {
-        const quote = getQuoteFor(selectedTradeViewItem.symbol)
+        const quote = getQuoteFor(selectedTradeViewItem.symbol, liveEquityQuotes)
         return (
           <TradingViewModal
             symbol={selectedTradeViewItem.symbol}

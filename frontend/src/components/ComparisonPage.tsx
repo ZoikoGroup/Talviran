@@ -26,8 +26,10 @@ import {
   UNVERIFIED_SOURCE_LABEL,
   UNVERIFIED_FRESHNESS_LABEL,
   UNVERIFIED_STATUS_LABEL,
+  withLiveQuoteOverrides,
 } from '../data/globalAssets'
 import { useLiveMarket } from '../hooks/useLiveMarket'
+import { useLiveEquityQuotes } from '../hooks/useLiveEquityQuotes'
 import { mapToTradingViewSymbol } from './TradingViewWidget'
 import { useEntitlement } from '../context/EntitlementContext'
 import { toast } from 'sonner'
@@ -195,6 +197,11 @@ export function ComparisonPage({
 
   // Live tick updates from websocket context
   const { livePrices } = useLiveMarket()
+  const liveEquityQuotes = useLiveEquityQuotes()
+  const liveOverriddenAssets = useMemo(
+    () => withLiveQuoteOverrides(GLOBAL_MARKET_ASSETS, liveEquityQuotes),
+    [liveEquityQuotes]
+  )
 
   // Real TradingView multi-symbol container
   const tvContainerRef = useRef<HTMLDivElement>(null)
@@ -860,7 +867,7 @@ export function ComparisonPage({
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
           {loadedAssets.map((asset, idx) => {
             const liveTick = livePrices[asset.symbol]
-            const liveAsset = GLOBAL_MARKET_ASSETS.find((a) => a.symbol === asset.symbol)
+            const liveAsset = liveOverriddenAssets.find((a) => a.symbol === asset.symbol)
             // No fabricated placeholder here: a symbol this platform can't
             // price (stale sessionStorage from a since-renamed catalog
             // entry, or a deep link carrying an unknown symbol) must show
@@ -895,7 +902,7 @@ export function ComparisonPage({
                     </div>
                     <button
                       onClick={() => {
-                        const matched = GLOBAL_MARKET_ASSETS.find((a) => a.symbol === asset.symbol)
+                        const matched = liveOverriddenAssets.find((a) => a.symbol === asset.symbol)
                         if (matched) setSelectedAssetForAlert(matched)
                       }}
                       title={`Set monitoring alert for ${asset.symbol}`}

@@ -548,6 +548,53 @@ async def test_equity_query_resolves_dual_listed_ticker_by_data_availability(
     assert lse_instrument.id != nasdaq_instrument.id  # sanity: genuinely two instruments
 
 
+async def test_stale_equity_price_is_dated_and_carries_a_visible_note(
+    db_session: AsyncSession,
+) -> None:
+    """2026-12-05 live report: a five-week-old BP close was served as
+    "closed at 49.79000 USD." - the feed's padding, no date, and its age
+    shown only by the citation pill, collapsed inside Evidence."""
+    await _seed_capability_and_jurisdiction(db_session)
+    await _seed_rights_profile(db_session, code="twelve-data.equity", actions=["display"])
+    instrument = await _seed_equity(
+        db_session, issuer_name="BP p.l.c.", symbol="BP", exchange="NYSE"
+    )
+    await _seed_equity_fact(
+        db_session, instrument_id=instrument.id, close_price="49.79000",
+        symbol="BP", exchange="NYSE",
+        knowledge_time=dt.datetime.now(dt.UTC) - dt.timedelta(days=37),
+    )
+
+    answer = await assemble_research_answer(
+        db_session, query_text="What is BP's current share price?",
+        principal_id=None, account_id=None,
+    )
+
+    assert answer.facts is not None
+    rows = dict(answer.facts.rows)
+    assert rows["Close price"] == "49.79 USD"
+    assert rows["Trade date"] == "2026-09-14"  # _CURVE_DAY_RANGE, the fact's valid day
+    assert answer.text == "BP p.l.c. (NYSE:BP) closed at 49.79 USD on 2026-09-14."
+    assert answer.citations[0].pill == "UNAVAILABLE"
+    assert answer.note is not None
+    assert "Not a current value" in answer.note
+    assert "37 days ago" in answer.note
+
+
+async def test_current_equity_price_has_no_staleness_note(db_session: AsyncSession) -> None:
+    await _seed_capability_and_jurisdiction(db_session)
+    await _seed_rights_profile(db_session, code="twelve-data.equity", actions=["display"])
+    instrument = await _seed_equity(db_session, issuer_name="Apple Inc.", symbol="AAPL")
+    await _seed_equity_fact(db_session, instrument_id=instrument.id, close_price="335.92")
+
+    answer = await assemble_research_answer(
+        db_session, query_text="what's AAPL trading at", principal_id=None, account_id=None,
+    )
+
+    assert answer.citations[0].pill == "CURRENT"
+    assert answer.note is None
+
+
 async def test_equity_query_matches_by_lowercase_company_name(db_session: AsyncSession) -> None:
     await _seed_capability_and_jurisdiction(db_session)
     await _seed_rights_profile(db_session, code="twelve-data.equity", actions=["display"])
@@ -1584,6 +1631,50 @@ async def test_yield_curve_query_pill_reflects_oldest_contributing_point(
     )
 
     assert answer.citations[0].pill == "STALE"
+    # And says so where it's visible, not only in the collapsed pill.
+    assert answer.note is not None
+    assert "Not a current value" in answer.note
+
+
+async def test_tenor_question_states_that_point_in_the_prose(db_session: AsyncSession) -> None:
+    """2026-12-05 live report: "What is the current UK 10-year gilt yield?"
+    got the whole curve, with prose that never stated the 10-year point."""
+    await _seed_capability_and_jurisdiction(db_session)
+    await _seed_curve_points(db_session, _CURVE_FIXTURE)
+    await _seed_rights_profile(db_session, code="boe.yield-curve", actions=["display"])
+
+    answer = await assemble_research_answer(
+        db_session, query_text="What is the current UK 10-year gilt yield?",
+        principal_id=None, account_id=None,
+    )
+
+    assert answer.facts is not None
+    assert answer.facts.title == "UK nominal gilt spot curve (Bank of England)"
+    assert dict(answer.facts.rows)["10Y"] == "5.2%"  # full curve still shown
+    assert "10-year point" in answer.text
+    assert "5.2% on 2026-09-14" in answer.text
+    # Worded as what it is - the BoE's spot rate, not a specific gilt's yield.
+    assert "spot" in answer.text
+    assert "not any specific gilt's yield" in answer.text
+    assert answer.note is None  # freshly seeded, so CURRENT
+
+
+async def test_non_benchmark_tenor_question_adds_that_point_to_the_evidence(
+    db_session: AsyncSession,
+) -> None:
+    await _seed_capability_and_jurisdiction(db_session)
+    await _seed_curve_points(db_session, {**_CURVE_FIXTURE, "7": "4.9"})
+    await _seed_rights_profile(db_session, code="boe.yield-curve", actions=["display"])
+
+    answer = await assemble_research_answer(
+        db_session, query_text="what is the 7 year gilt yield?",
+        principal_id=None, account_id=None,
+    )
+
+    assert answer.facts is not None
+    labels = [label for label, _ in answer.facts.rows]
+    assert labels == ["1Y", "2Y", "5Y", "7Y", "10Y", "20Y", "30Y"]
+    assert "4.9% on 2026-09-14" in answer.text
 
 
 async def test_yield_curve_query_takes_priority_over_gilt_facts(db_session: AsyncSession) -> None:
@@ -1666,6 +1757,9 @@ async def test_treasury_query_returns_real_curve_points(db_session: AsyncSession
     )
     assert answer.citations[0].pill == "CURRENT", "these are real published facts, not an estimate"
     assert answer.evidence_bundle_id is not None
+    # The question named a maturity, so the prose states that point.
+    assert "10-year US Treasury par yield was 5.13%" in answer.text
+    assert answer.note is None
 
 
 async def test_treasury_query_does_not_misroute_to_fabrication_fallback(

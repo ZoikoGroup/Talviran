@@ -1,5 +1,5 @@
 """AI-001 A2: validates a model's raw text response before invoke_model
-hands it back to a caller. Three checks, all deterministic and cheap
+hands it back to a caller. Four checks, all deterministic and cheap
 (AI-001 §12.2 - a pattern-based perimeter scanner is explicitly
 defense-in-depth only, never the sole control; the primary control is
 that no recommendation output type exists for the model to be asked
@@ -22,8 +22,22 @@ for in the first place - see policy.allowed_output_type):
    point: bare integers are overwhelmingly years/dates/list markers in
    practice, not the yield/price/duration-style figures this bundle's
    values actually hold, so checking them would mostly produce false
-   positives rather than catching real hallucinations.
-3. Recommendation-perimeter scan - catches a model volunteering
+   positives rather than catching real hallucinations. Evidence values
+   are read the way the platform actually stores them: Decimals as
+   strings ("49.79000" - every ingest pipeline and calculation spec
+   stringifies for exactness), and calculation bundles nested (a gilt
+   risk-metrics result keeps its figures under value["outputs"]). The
+   first version only read top-level JSON numbers, so it found no values
+   at all in real evidence and rejected every number a model stated -
+   live 2026-12-05, every AI equity-price answer failed it, and a
+   cut-off regeneration ("**Share") was served instead.
+3. Completion - a response the provider reports as not finished
+   normally (out of tokens, a safety/recitation block) is rejected even
+   if its fragment passes every content check, as is an empty response
+   or one ending inside an unclosed bold marker. A fragment usually
+   carries no citations and no numbers, so checks 1-2 have nothing to
+   catch, which is exactly how "**Share" got through.
+4. Recommendation-perimeter scan - catches a model volunteering
    advice-shaped language (buy/sell/hold framing, target price, top
    pick, suitability, credit rating, rebalancing) even when the query
    itself wasn't advice-seeking. The empirical basis for this check: a
@@ -35,12 +49,17 @@ gateway.invoke_model does exactly one regeneration attempt on failure,
 then rejects rather than serving invalid text (AI-001 §23).
 """
 
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 _CITATION_PATTERN = re.compile(r"\[(\d+)\]")
 _DECIMAL_NUMBER_PATTERN = re.compile(r"-?\d[\d,]*\.\d+")
+# A time of day, fractional seconds included - "06:45:25.603181" from an
+# evidence item's own rendered timestamp. Its "25.603181" is not a claimed
+# value, so times are blanked out before decimals are checked.
+_TIME_OF_DAY_PATTERN = re.compile(r"\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?")
 
 # A rounding tolerance, not a hallucination threshold: the grounding
 # instruction tells the model to round to 4 decimal places, so a number
@@ -51,14 +70,35 @@ _RELATIVE_TOLERANCE = 0.001
 _ABSOLUTE_TOLERANCE = 0.001
 
 
-def _numeric_leaves(value: Mapping[str, object]) -> list[float]:
-    leaves: list[float] = []
-    for v in value.values():
-        if isinstance(v, bool):
-            continue
-        if isinstance(v, (int, float)):
-            leaves.append(float(v))
-    return leaves
+def _as_number(leaf: object) -> float | None:
+    """A JSON leaf as a finite float, or None if it isn't a number. A
+    numeric string counts: evidence values store Decimals as strings (see
+    the module docstring), so "49.79000" is as much a value as 49.79.
+    Dates, identifiers and other text don't parse and are ignored.
+    """
+    if isinstance(leaf, bool):
+        return None
+    if isinstance(leaf, (int, float)):
+        number = float(leaf)
+    elif isinstance(leaf, str):
+        try:
+            number = float(leaf.replace(",", ""))
+        except ValueError:
+            return None
+    else:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _numeric_leaves(value: object) -> list[float]:
+    """Every numeric leaf anywhere in an evidence item's value, nested
+    dicts and lists included."""
+    if isinstance(value, Mapping):
+        return [n for v in value.values() for n in _numeric_leaves(v)]
+    if isinstance(value, (list, tuple)):
+        return [n for v in value for n in _numeric_leaves(v)]
+    number = _as_number(value)
+    return [] if number is None else [number]
 
 
 def _matches_some_value(claimed: float, allowed: list[float]) -> bool:
@@ -82,6 +122,7 @@ def _numeric_claim_failures(
         if index < 1 or index > len(item_values):
             continue  # out-of-range already reported by _citation_failures
         allowed = _numeric_leaves(item_values[index - 1])
+        claim_window = _TIME_OF_DAY_PATTERN.sub(" ", claim_window)
         for number_match in _DECIMAL_NUMBER_PATTERN.finditer(claim_window):
             claimed = float(number_match.group(0).replace(",", ""))
             if not _matches_some_value(claimed, allowed):
@@ -132,13 +173,41 @@ def _perimeter_failures(text: str) -> list[str]:
     return [f"response contains recommendation-shaped language: {hits}"]
 
 
+# The finish reason each provider reports for an answer the model ended
+# itself: Groq's OpenAI-compatible API says "stop", Gemini says "STOP".
+# Anything else ("length"/"MAX_TOKENS" when the token budget ran out, a
+# safety or recitation block, "content_filter") means the text is not a
+# complete answer.
+_NORMAL_FINISH_REASON = "stop"
+
+
+def _completion_failures(text: str, *, finish_reason: str | None) -> list[str]:
+    reasons: list[str] = []
+    # None means the caller didn't supply one (e.g. an eval case grading
+    # text directly) - not checked, same as item_values' default.
+    if finish_reason is not None and finish_reason.lower() != _NORMAL_FINISH_REASON:
+        reasons.append(
+            f"response did not complete normally (finish_reason={finish_reason!r}), "
+            "so it may be cut off"
+        )
+    if not text.strip():
+        reasons.append("response is empty")
+    elif text.count("**") % 2:
+        # The grounding instruction asks for bold section headings, so a
+        # cut-off answer often ends inside one ("**Share").
+        reasons.append("response ends inside an unclosed bold marker, so it looks cut off")
+    return reasons
+
+
 def validate_response(
     text: str,
     *,
     evidence_item_count: int,
     item_values: Sequence[Mapping[str, object]] = (),
+    finish_reason: str | None = None,
 ) -> ValidationResult:
     reasons = _citation_failures(text, evidence_item_count=evidence_item_count)
     reasons += _numeric_claim_failures(text, item_values=item_values)
+    reasons += _completion_failures(text, finish_reason=finish_reason)
     reasons += _perimeter_failures(text)
     return ValidationResult(is_valid=not reasons, failure_reasons=reasons)

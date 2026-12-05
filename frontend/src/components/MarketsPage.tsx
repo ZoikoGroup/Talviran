@@ -32,6 +32,7 @@ import { toast } from 'sonner'
 import TradingViewScreener from '@/components/TradingViewScreener'
 import type { TaggedAsset } from '@/data/mockReply'
 import { useLiveMarket } from '@/hooks/useLiveMarket'
+import { useLiveEquityQuotes } from '@/hooks/useLiveEquityQuotes'
 import { useTheme } from '@/theme/ThemeContext'
 import { useEntitlement } from '@/context/EntitlementContext'
 import { Clock } from 'lucide-react'
@@ -46,7 +47,12 @@ interface MarketsPageProps {
 }
 
 export { GLOBAL_MARKET_ASSETS, type MarketAsset } from '@/data/globalAssets'
-import { GLOBAL_MARKET_ASSETS, isVerifiedLiveAsset, type MarketAsset } from '@/data/globalAssets'
+import {
+  GLOBAL_MARKET_ASSETS,
+  isVerifiedLiveAsset,
+  withLiveQuoteOverrides,
+  type MarketAsset,
+} from '@/data/globalAssets'
 import { matchAssetSearch } from '@/lib/searchSynonyms'
 
 function MiniSparkline({ data, direction }: { data: number[]; direction: 'up' | 'down' | 'flat' }) {
@@ -161,11 +167,13 @@ export default function MarketsPage({
     }
   }
 
+  const liveEquityQuotes = useLiveEquityQuotes()
+
   const allAssets = useMemo(() => {
     const existingSymbols = new Set(GLOBAL_MARKET_ASSETS.map((a) => a.symbol.toUpperCase()))
     const newItems = dynamicSyncedAssets.filter((a) => !existingSymbols.has(a.symbol.toUpperCase()))
-    return [...newItems, ...GLOBAL_MARKET_ASSETS]
-  }, [dynamicSyncedAssets])
+    return [...newItems, ...withLiveQuoteOverrides(GLOBAL_MARKET_ASSETS, liveEquityQuotes)]
+  }, [dynamicSyncedAssets, liveEquityQuotes])
 
   // Auto-open modal if initialSymbol was provided
   useEffect(() => {

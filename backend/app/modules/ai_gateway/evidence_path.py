@@ -37,6 +37,10 @@ _GROUNDING_INSTRUCTION = (
     "explicitly rather than drawing on outside knowledge. Do not state or "
     "imply any investment recommendation, price target, ranking, or "
     "suitability conclusion under any circumstances. "
+    # 2026-12-05 live report: a five-week-old close was composed with no
+    # date at all. Each item already carries its effective/as-of time.
+    "Whenever you state a value, also state the date it applies to (the day, "
+    "not the time of day), taken from that evidence item's effective or as-of time. "
     "Format your response professionally: use bold headings for different sections, "
     "write in structured paragraphs instead of raw bullet lists, "
     "and round long decimals to 4 decimal places for readability. "

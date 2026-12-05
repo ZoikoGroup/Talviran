@@ -1,32 +1,43 @@
-"""Ingests the three new trusted-data-layer connectors (Frankfurter FX,
-DBnomics macro, Twelve Data equities) into the dev database. Split out
-from ingest_dev_data.py's existing gilt/curve blocks — those two also
-enqueue and run the model-implied-price pricing job, which none of these
-three need — but called from that same script's main(), so one command
-still populates everything.
+"""Ingests the live trusted-data-layer connectors (Frankfurter FX, BoE FX,
+DBnomics macro, Twelve Data equities, the US Treasury curve, and - for
+the scheduled worker - the BoE gilt curve) into the database.
 
-Not a production scheduler: like the rest of ingest_dev_data.py, this is
-a manually-invoked dev script. A real recurring job is separate,
-non-trivial future work — there is no scheduler of any kind in this
-codebase yet.
+Two callers:
+  - scripts/ingest_dev_data.py, the manually-invoked dev script, through
+    ingest_all() (it does its own BoE curve block, with a captured-fixture
+    fallback and the seed gilt's pricing job, so ingest_all() leaves the
+    BoE curve out).
+  - scripts/run_ingestion_worker.py, the scheduled production job (see its
+    docstring and infra/systemd/), which calls each function on its own,
+    in its own session, and uses the SourceRunReport each returns to raise
+    an alert when a source fails.
 
-The leading underscore on this module's filename is deliberate: this is
-ingest_dev_data.py's own internal helper, not a general-purpose connector
-framework to import from elsewhere.
+Every function prints the same progress lines either way. The leading
+underscore on this module's filename is deliberate: these are those two
+scripts' own internal helpers, not a general-purpose connector framework
+to import from app code.
 """
 
 import asyncio
 import datetime as dt
 import hashlib
 import uuid
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 
 import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.modules.market.connectors.base import Quarantined, validate_and_parse
+from app.modules.market.connectors.base import AcquiredPayload, Quarantined, validate_and_parse
 from app.modules.market.connectors.boe_fx.reference_connector import BoEFxConnector
+from app.modules.market.connectors.boe_yield_curve.mapping import (
+    CurvePointCandidate as BoECurvePointCandidate,
+)
+from app.modules.market.connectors.boe_yield_curve.reference_connector import (
+    BoEYieldCurveConnector,
+)
 from app.modules.market.connectors.dbnomics_macro.mapping import MacroObservationCandidate
 from app.modules.market.connectors.dbnomics_macro.reference_connector import (
     DBnomicsMacroConnector,
@@ -46,6 +57,10 @@ from app.modules.market.connectors.twelve_data_equity.reference_connector import
     TwelveDataEquityConnector,
 )
 from app.modules.market.models import Dataset, Source, SourceArtifact
+from app.modules.market.pipeline.curve_ingest import (
+    CurveIngestSkipped,
+    ingest_curve_point_candidate,
+)
 from app.modules.market.pipeline.equity_ingest import (
     EquityIngestSkipped,
     ingest_equity_eod_price_candidate,
@@ -105,9 +120,50 @@ _MACRO_POLICIES: dict[str, ReconciliationPolicy] = {
 }
 
 # Twelve Data's free tier allows ~8 requests/minute - a plain sleep
-# between calls is a dev-script-level throttle, not production
-# rate-limiting (no retry/rate-limit machinery exists in any connector).
+# between calls is a script-level throttle, not production rate-limiting
+# (no retry/rate-limit machinery exists in any connector).
 _TWELVE_DATA_THROTTLE_SECONDS = 8
+
+BOE_CURVE_RIGHTS_PROFILE_CODE = "boe.yield-curve"
+
+
+@dataclass
+class SourceRunReport:
+    """What one source's run achieved. `problems` lists anything that kept
+    data from arriving at all (a failed fetch, a quarantined payload, a
+    missing API key) - the scheduled worker alerts on it; ingest_dev_data.py
+    ignores the report. `skipped` counts single records the pipeline
+    declined (e.g. an unresolved ticker): printed, not alerted on, since
+    the worker's freshness check catches a series that stops updating.
+    """
+
+    source: str
+    ingested: int = 0
+    skipped: int = 0
+    problems: list[str] = field(default_factory=list)
+
+    def problem(self, message: str) -> None:
+        print(f"{self.source}: {message}")
+        self.problems.append(message)
+
+
+def fetch_error(exc: httpx.HTTPError) -> str:
+    """An httpx error as readable text. A timeout's str() is empty, which
+    printed as "live fetch failed ()" - the type is the useful part."""
+    text = str(exc)
+    return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+
+
+def most_recent_dates(dates: Iterable[dt.date], count: int) -> set[dt.date]:
+    """The `count` latest distinct dates. A curve feed carries many days;
+    the dev script only ever wanted the latest one (count=1), while the
+    scheduled worker takes the last few so a missed run (server down over
+    a weekend) leaves no hole in the history. Re-ingesting a day already
+    held is a NO_CHANGE re-confirmation, not a duplicate.
+    """
+    if count < 1:
+        raise ValueError(f"count must be at least 1, got {count}")
+    return set(sorted(set(dates))[-count:])
 
 
 async def _rights_profile_id(session: AsyncSession, code: str) -> uuid.UUID:
@@ -165,24 +221,29 @@ async def _seed_source_artifact(
     return artifact
 
 
-async def ingest_fx_pilot(session: AsyncSession) -> None:
+async def ingest_fx_pilot(
+    session: AsyncSession,
+    queries: tuple[tuple[str, tuple[str, ...]], ...] = FX_PILOT_QUERIES,
+) -> SourceRunReport:
+    report = SourceRunReport(source="Frankfurter FX")
     rights_id = await _rights_profile_id(session, FRANKFURTER_FX_RIGHTS_PROFILE_CODE)
     async with httpx.AsyncClient() as client:
-        for base_currency, quotes in FX_PILOT_QUERIES:
+        for base_currency, quotes in queries:
             connector = FrankfurterFxConnector(
                 client, base_currency=base_currency, quote_currencies=quotes
             )
             try:
                 payload = await connector.acquire()
             except httpx.HTTPError as exc:
-                print(f"Frankfurter {base_currency}->{quotes}: live fetch failed ({exc}).")
+                report.problem(
+                    f"{base_currency}->{quotes} live fetch failed ({fetch_error(exc)})."
+                )
                 continue
 
             candidates_or_quarantine = validate_and_parse(connector, payload)
             if isinstance(candidates_or_quarantine, Quarantined):
-                print(
-                    f"Frankfurter {base_currency}->{quotes}: quarantined "
-                    f"({candidates_or_quarantine.reasons})."
+                report.problem(
+                    f"{base_currency}->{quotes} quarantined ({candidates_or_quarantine.reasons})."
                 )
                 continue
 
@@ -209,6 +270,7 @@ async def ingest_fx_pilot(session: AsyncSession) -> None:
                     fetched_at=payload.fetched_at,
                 )
                 if isinstance(result, FxIngestSkipped):
+                    report.skipped += 1
                     print(
                         f"  FX {candidate.base_currency}/{candidate.quote_currency}: "
                         f"skipped ({result.reason})."
@@ -216,29 +278,32 @@ async def ingest_fx_pilot(session: AsyncSession) -> None:
                 else:
                     ingested += 1
             await session.commit()
+            report.ingested += ingested
             print(f"Frankfurter {base_currency}->{quotes}: ingested {ingested} rate(s).")
+    return report
 
 
-async def ingest_boe_fx_pilot(session: AsyncSession) -> None:
+async def ingest_boe_fx_pilot(session: AsyncSession) -> SourceRunReport:
     """The second real FX_SPOT_RATE source (alongside frankfurter) - see
     reconciliation_policy.FX_SPOT_RATE_POLICY's own docstring. Ingests
     every day the feed returns (up to boe_fx.client._LOOKBACK_DAYS back),
     not just the latest - each is its own day-scoped fact, same reasoning
     as the BoE yield curve's own multi-point-per-acquisition handling.
     """
+    report = SourceRunReport(source="BoE FX")
     rights_id = await _rights_profile_id(session, BOE_FX_RIGHTS_PROFILE_CODE)
     async with httpx.AsyncClient() as client:
         connector = BoEFxConnector(client)
         try:
             payload = await connector.acquire()
         except httpx.HTTPError as exc:
-            print(f"BoE FX: live fetch failed ({exc}).")
-            return
+            report.problem(f"live fetch failed ({fetch_error(exc)}).")
+            return report
 
         candidates_or_quarantine = validate_and_parse(connector, payload)
         if isinstance(candidates_or_quarantine, Quarantined):
-            print(f"BoE FX: quarantined ({candidates_or_quarantine.reasons}).")
-            return
+            report.problem(f"quarantined ({candidates_or_quarantine.reasons}).")
+            return report
 
         artifact = await _seed_source_artifact(
             session,
@@ -249,7 +314,6 @@ async def ingest_boe_fx_pilot(session: AsyncSession) -> None:
             media_type="text/csv",
             raw_bytes=payload.raw_bytes,
         )
-        ingested = 0
         for candidate in candidates_or_quarantine:
             if not isinstance(candidate, FxRateCandidate):
                 continue
@@ -263,17 +327,23 @@ async def ingest_boe_fx_pilot(session: AsyncSession) -> None:
                 fetched_at=payload.fetched_at,
             )
             if isinstance(result, FxIngestSkipped):
+                report.skipped += 1
                 print(f"  BoE FX {candidate.as_of}: skipped ({result.reason}).")
             else:
-                ingested += 1
+                report.ingested += 1
         await session.commit()
-        print(f"BoE FX: ingested {ingested} day(s).")
+        print(f"BoE FX: ingested {report.ingested} day(s).")
+    return report
 
 
-async def ingest_macro_pilot(session: AsyncSession) -> None:
+async def ingest_macro_pilot(
+    session: AsyncSession,
+    series: tuple[tuple[str, str, str, str], ...] = MACRO_PILOT_SERIES,
+) -> SourceRunReport:
+    report = SourceRunReport(source="DBnomics macro")
     rights_id = await _rights_profile_id(session, DBNOMICS_MACRO_RIGHTS_PROFILE_CODE)
     async with httpx.AsyncClient() as client:
-        for provider_code, dataset_code, series_code, metric_id in MACRO_PILOT_SERIES:
+        for provider_code, dataset_code, series_code, metric_id in series:
             connector = DBnomicsMacroConnector(
                 client,
                 provider_code=provider_code,
@@ -283,19 +353,19 @@ async def ingest_macro_pilot(session: AsyncSession) -> None:
             try:
                 payload = await connector.acquire()
             except httpx.HTTPError as exc:
-                print(f"DBnomics {series_code}: live fetch failed ({exc}).")
+                report.problem(f"{series_code} live fetch failed ({fetch_error(exc)}).")
                 continue
 
             candidates_or_quarantine = validate_and_parse(connector, payload)
             if isinstance(candidates_or_quarantine, Quarantined):
-                print(f"DBnomics {series_code}: quarantined ({candidates_or_quarantine.reasons}).")
+                report.problem(f"{series_code} quarantined ({candidates_or_quarantine.reasons}).")
                 continue
 
             observations = [
                 c for c in candidates_or_quarantine if isinstance(c, MacroObservationCandidate)
             ]
             if not observations:
-                print(f"DBnomics {series_code}: no observations parsed.")
+                report.problem(f"{series_code} returned no observations.")
                 continue
             # DBnomics' `observations=1` param means "include observations"
             # (a boolean flag), not a limit - a real response carries the
@@ -325,16 +395,20 @@ async def ingest_macro_pilot(session: AsyncSession) -> None:
             )
             await session.commit()
             if isinstance(result, MacroIngestSkipped):
+                report.skipped += 1
                 print(f"DBnomics {series_code}: skipped ({result.reason}).")
             else:
+                report.ingested += 1
                 print(f"DBnomics {series_code}: ingested {latest.period} = {latest.value}.")
+    return report
 
 
-async def ingest_equity_pilot(session: AsyncSession) -> None:
+async def ingest_equity_pilot(session: AsyncSession) -> SourceRunReport:
+    report = SourceRunReport(source="Twelve Data equities")
     settings = get_settings()
     if not settings.twelve_data_api_key:
-        print("Twelve Data: TWELVE_DATA_API_KEY not set - skipping equity ingestion.")
-        return
+        report.problem("TWELVE_DATA_API_KEY not set - skipping equity ingestion.")
+        return report
 
     rights_id = await _rights_profile_id(session, TWELVE_DATA_EQUITY_RIGHTS_PROFILE_CODE)
     async with httpx.AsyncClient() as client:
@@ -345,77 +419,90 @@ async def ingest_equity_pilot(session: AsyncSession) -> None:
                 exchange=exchange_code,
                 api_key=settings.twelve_data_api_key.get_secret_value(),
             )
+            # A failed fetch still waits out the throttle below: it may have
+            # counted against the per-minute limit all the same.
+            payload: AcquiredPayload | None
             try:
                 payload = await connector.acquire()
             except httpx.HTTPError as exc:
-                print(f"Twelve Data {symbol}: live fetch failed ({exc}).")
-                continue
+                report.problem(f"{symbol} live fetch failed ({fetch_error(exc)}).")
+                payload = None
 
-            candidates_or_quarantine = validate_and_parse(connector, payload)
-            if isinstance(candidates_or_quarantine, Quarantined):
-                print(f"Twelve Data {symbol}: quarantined ({candidates_or_quarantine.reasons}).")
-            else:
-                artifact = await _seed_source_artifact(
-                    session,
-                    source_code="twelve-data",
-                    source_name="Twelve Data (dev)",
-                    dataset_code="eod-price",
-                    dataset_name="Equity EOD Price",
-                    media_type="application/json",
-                    raw_bytes=payload.raw_bytes,
-                )
-                ingested = 0
-                for candidate in candidates_or_quarantine:
-                    if not isinstance(candidate, EquityEodPriceCandidate):
-                        continue
-                    result = await ingest_equity_eod_price_candidate(
+            if payload is not None:
+                candidates_or_quarantine = validate_and_parse(connector, payload)
+                if isinstance(candidates_or_quarantine, Quarantined):
+                    report.problem(f"{symbol} quarantined ({candidates_or_quarantine.reasons}).")
+                else:
+                    artifact = await _seed_source_artifact(
                         session,
-                        candidate=candidate,
-                        source_artifact_id=artifact.id,
                         source_code="twelve-data",
+                        source_name="Twelve Data (dev)",
                         dataset_code="eod-price",
-                        rights_profile_id=rights_id,
-                        fetched_at=payload.fetched_at,
+                        dataset_name="Equity EOD Price",
+                        media_type="application/json",
+                        raw_bytes=payload.raw_bytes,
                     )
-                    if isinstance(result, EquityIngestSkipped):
-                        print(f"  {symbol} {candidate.trade_date}: skipped ({result.reason}).")
-                    else:
-                        ingested += 1
-                await session.commit()
-                print(f"Twelve Data {symbol}: ingested {ingested} day(s).")
+                    ingested = 0
+                    for candidate in candidates_or_quarantine:
+                        if not isinstance(candidate, EquityEodPriceCandidate):
+                            continue
+                        result = await ingest_equity_eod_price_candidate(
+                            session,
+                            candidate=candidate,
+                            source_artifact_id=artifact.id,
+                            source_code="twelve-data",
+                            dataset_code="eod-price",
+                            rights_profile_id=rights_id,
+                            fetched_at=payload.fetched_at,
+                        )
+                        if isinstance(result, EquityIngestSkipped):
+                            report.skipped += 1
+                            print(f"  {symbol} {candidate.trade_date}: skipped ({result.reason}).")
+                        else:
+                            ingested += 1
+                    await session.commit()
+                    report.ingested += ingested
+                    print(f"Twelve Data {symbol}: ingested {ingested} day(s).")
 
             if symbol != PILOT_EQUITIES[-1][1]:
                 await asyncio.sleep(_TWELVE_DATA_THROTTLE_SECONDS)
+    return report
 
 
-async def ingest_treasury_curve_pilot(session: AsyncSession) -> None:
-    """Ingests only the latest published date's points, same "one
-    acquisition, pick the latest day" pattern as ingest_dev_data.py's own
-    BoE curve block — not every day in the feed, which would mean
-    re-walking the whole year's history on every dev run.
+async def ingest_treasury_curve_pilot(
+    session: AsyncSession, recent_dates: int = 1
+) -> SourceRunReport:
+    """Ingests the latest `recent_dates` published dates' points (just the
+    latest by default, the dev script's "one acquisition, pick the latest
+    day" pattern) - never every day in the feed, which would mean
+    re-walking the whole year's history on every run.
     """
+    report = SourceRunReport(source="US Treasury curve")
     rights_id = await _rights_profile_id(session, US_TREASURY_YIELD_CURVE_RIGHTS_PROFILE_CODE)
     async with httpx.AsyncClient() as client:
         connector = TreasuryYieldCurveConnector(client)
         try:
             payload = await connector.acquire()
         except httpx.HTTPError as exc:
-            print(f"US Treasury curve: live fetch failed ({exc}).")
-            return
+            report.problem(f"live fetch failed ({fetch_error(exc)}).")
+            return report
 
         candidates_or_quarantine = validate_and_parse(connector, payload)
         if isinstance(candidates_or_quarantine, Quarantined):
-            print(f"US Treasury curve: quarantined ({candidates_or_quarantine.reasons}).")
-            return
+            report.problem(f"quarantined ({candidates_or_quarantine.reasons}).")
+            return report
 
         points = [
             c for c in candidates_or_quarantine if isinstance(c, TreasuryCurvePointCandidate)
         ]
         if not points:
-            print("US Treasury curve: no points parsed.")
-            return
-        latest_date = max(p.curve_date for p in points)
-        latest_points = [p for p in points if p.curve_date == latest_date]
+            # The feed is per calendar year, so it is legitimately empty in
+            # the first business days of January. Not a problem on its own:
+            # if it persists, the worker's freshness check alerts.
+            print("US Treasury curve: no points in the feed yet.")
+            return report
+        wanted_dates = most_recent_dates((p.curve_date for p in points), recent_dates)
+        wanted_points = [p for p in points if p.curve_date in wanted_dates]
 
         artifact = await _seed_source_artifact(
             session,
@@ -426,8 +513,7 @@ async def ingest_treasury_curve_pilot(session: AsyncSession) -> None:
             media_type="text/xml",
             raw_bytes=payload.raw_bytes,
         )
-        ingested = 0
-        for point in latest_points:
+        for point in wanted_points:
             result = await ingest_treasury_curve_point_candidate(
                 session,
                 candidate=point,
@@ -438,11 +524,82 @@ async def ingest_treasury_curve_pilot(session: AsyncSession) -> None:
                 fetched_at=payload.fetched_at,
             )
             if isinstance(result, TreasuryCurveIngestSkipped):
-                print(f"  {point.tenor_label}: skipped ({result.reason}).")
+                report.skipped += 1
+                print(f"  {point.curve_date} {point.tenor_label}: skipped ({result.reason}).")
             else:
-                ingested += 1
+                report.ingested += 1
         await session.commit()
-        print(f"US Treasury curve: ingested {ingested} point(s) for {latest_date}.")
+        print(
+            f"US Treasury curve: ingested {report.ingested} point(s) for "
+            f"{', '.join(d.isoformat() for d in sorted(wanted_dates))}."
+        )
+    return report
+
+
+async def ingest_boe_curve_live(session: AsyncSession, recent_dates: int = 1) -> SourceRunReport:
+    """The BoE gilt nominal spot curve, live only. Unlike ingest_dev_data.py's
+    own BoE block it never falls back to the captured fixture (in production
+    that would hide a broken feed behind months-old data), and it records
+    the payload under the stable "boe" Source with its real sha256 rather
+    than a new random dev Source each run.
+    """
+    report = SourceRunReport(source="BoE gilt curve")
+    rights_id = await _rights_profile_id(session, BOE_CURVE_RIGHTS_PROFILE_CODE)
+    async with httpx.AsyncClient() as client:
+        connector = BoEYieldCurveConnector(client)
+        try:
+            payload = await connector.acquire()
+        except httpx.HTTPError as exc:
+            report.problem(f"live fetch failed ({fetch_error(exc)}).")
+            return report
+
+        # validate_and_parse runs verify_transport/identify_schema first,
+        # so a non-zip error page quarantines here instead of mis-parsing.
+        candidates_or_quarantine = validate_and_parse(connector, payload)
+        if isinstance(candidates_or_quarantine, Quarantined):
+            report.problem(f"quarantined ({candidates_or_quarantine.reasons}).")
+            return report
+
+        points = [c for c in candidates_or_quarantine if isinstance(c, BoECurvePointCandidate)]
+        if not points:
+            # The workbook holds the current month only, so it can be empty
+            # right after a month rollover. Not a problem on its own: if it
+            # persists, the worker's freshness check alerts.
+            print("BoE gilt curve: no points in the feed yet.")
+            return report
+        wanted_dates = most_recent_dates((p.curve_date for p in points), recent_dates)
+        wanted_points = [p for p in points if p.curve_date in wanted_dates]
+
+        artifact = await _seed_source_artifact(
+            session,
+            source_code="boe",
+            source_name="Bank of England (dev)",
+            dataset_code="gilt-nominal-spot-curve",
+            dataset_name="Gilt Nominal Spot Curve",
+            media_type="application/x-zip-compressed",
+            raw_bytes=payload.raw_bytes,
+        )
+        for point in wanted_points:
+            result = await ingest_curve_point_candidate(
+                session,
+                candidate=point,
+                source_artifact_id=artifact.id,
+                source_code="boe",
+                dataset_code="gilt-nominal-spot-curve",
+                rights_profile_id=rights_id,
+                fetched_at=payload.fetched_at,
+            )
+            if isinstance(result, CurveIngestSkipped):
+                report.skipped += 1
+                print(f"  {point.curve_date} {point.tenor_years}Y: skipped ({result.reason}).")
+            else:
+                report.ingested += 1
+        await session.commit()
+        print(
+            f"BoE gilt curve: ingested {report.ingested} point(s) for "
+            f"{', '.join(d.isoformat() for d in sorted(wanted_dates))}."
+        )
+    return report
 
 
 async def ingest_all(session: AsyncSession) -> None:

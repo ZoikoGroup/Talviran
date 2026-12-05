@@ -42,7 +42,7 @@ import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 import httpx
@@ -79,7 +79,7 @@ from app.modules.evidence.models import (
 from app.modules.evidence.pipeline.embed import search_chunks_by_semantic_query
 from app.modules.evidence.queries import search_chunks_by_text
 from app.modules.market.change_detection import DetectedChange, NoChangeDetected, detect_change
-from app.modules.market.freshness import compute_freshness
+from app.modules.market.freshness import STATE_CURRENT, compute_freshness
 from app.modules.market.models import (
     AcceptedFact,
     Dataset,
@@ -2613,6 +2613,49 @@ _BENCHMARK_TENORS: list[tuple[Decimal, str]] = [
     (Decimal("30"), "30Y"),
 ]
 
+# A specific maturity named in a curve question ("10-year", "10 year",
+# "10Y", "10yr"). Live 2026-12-05, "What is the current UK 10-year gilt
+# yield?" got the whole curve, and the prose never stated the 10-year point.
+_TENOR_YEARS_PATTERN = re.compile(r"\b(\d{1,2})\s*-?\s*(?:years?|yrs?|y)\b", re.I)
+
+
+def _requested_tenor_years(query_text: str) -> int | None:
+    match = _TENOR_YEARS_PATTERN.search(query_text)
+    return int(match.group(1)) if match else None
+
+
+def _staleness_note(*, pill: str, recorded_at: dt.datetime, now: dt.datetime) -> str | None:
+    """A visible warning for a market value that isn't CURRENT. It goes in
+    ResearchAnswer.note, not the prose: AI composition only ever replaces
+    .text (research.py's _try_ai_composed_text), so the note survives it.
+    Live 2026-12-05, five-week-old prices were served with the citation
+    pill, collapsed inside Evidence, as the only sign of their age.
+    """
+    if pill == STATE_CURRENT:
+        return None
+    age_days = max((now - recorded_at).days, 0)
+    return (
+        f"Not a current value: this is the latest Talvrin holds, recorded "
+        f"{recorded_at.date().isoformat()} ({age_days} days ago, freshness {pill}). "
+        "Market levels may have moved since."
+    )
+
+
+def _format_equity_price(raw: object) -> str:
+    """Twelve Data sends closes with five decimal places and sometimes a
+    float artifact ("49.79000", or "169.50999" for 169.51). A US share
+    priced above $1 is quoted in cents, so two places is the real price;
+    below $1, keep four (sub-penny quotes are allowed there).
+    """
+    try:
+        value = Decimal(str(raw))
+    except InvalidOperation:
+        return str(raw)
+    if not value.is_finite():
+        return str(raw)
+    quantum = Decimal("0.01") if abs(value) >= 1 else Decimal("0.0001")
+    return str(value.quantize(quantum, rounding=ROUND_HALF_UP))
+
 
 async def _latest_curve_date(session: AsyncSession) -> dt.datetime | None:
     return (
@@ -2646,12 +2689,14 @@ async def _curve_point_facts_at(session: AsyncSession, *, at: dt.datetime) -> li
     )
 
 
-async def _yield_curve_reply(session: AsyncSession) -> ResearchAnswer:
+async def _yield_curve_reply(session: AsyncSession, query_text: str = "") -> ResearchAnswer:
     """The curve's own points, not the gilt-facts branch's model-implied
     price derived FROM them — these are real, directly-published, reconciled
     facts (FACTUAL_EVIDENCE) in their own right, so a user asking about the
     curve gets the curve, not just the one derived number it feeds into
-    elsewhere.
+    elsewhere. A question naming one maturity ("10-year") also gets that
+    point stated in the prose, worded as what it is: the BoE's spot rate
+    for that maturity, not a specific gilt's yield.
     """
     if not await _display_allowed(session, "boe.yield-curve"):
         return _default_reply("UK yield curve")
@@ -2665,9 +2710,21 @@ async def _yield_curve_reply(session: AsyncSession) -> ResearchAnswer:
         return _default_reply("UK yield curve")
 
     by_tenor = {Decimal(f.value["tenor_years"]): f for f in curve_facts}
+    requested_years = _requested_tenor_years(query_text)
+    requested_fact = (
+        by_tenor.get(Decimal(requested_years)) if requested_years is not None else None
+    )
+    tenors = list(_BENCHMARK_TENORS)
+    if requested_years is not None and requested_fact is not None and all(
+        tenor != Decimal(requested_years) for tenor, _ in tenors
+    ):
+        # A stated point must be in the evidence bundle too, so a
+        # non-benchmark maturity gets its own row.
+        tenors.append((Decimal(requested_years), f"{requested_years}Y"))
+        tenors.sort(key=lambda entry: entry[0])
     rows: list[tuple[str, str]] = []
     used_facts: list[AcceptedFact] = []
-    for tenor, label in _BENCHMARK_TENORS:
+    for tenor, label in tenors:
         fact = by_tenor.get(tenor)
         if fact is None:
             continue
@@ -2696,26 +2753,38 @@ async def _yield_curve_reply(session: AsyncSession) -> ResearchAnswer:
     oldest_knowledge_time = min(
         fact.knowledge_range.lower for fact in used_facts if fact.knowledge_range.lower is not None
     )
-    return ResearchAnswer(
-        text=(
+    now = dt.datetime.now(dt.UTC)
+    pill = compute_freshness(
+        metric_id=METRIC_UK_GILT_NOMINAL_SPOT_CURVE,
+        knowledge_time=oldest_knowledge_time,
+        now=now,
+    )
+    if requested_fact is not None:
+        text = (
+            f"The {requested_years}-year point on the Bank of England's UK nominal gilt "
+            f"spot curve was {requested_fact.value['spot_rate_pct']}% on {as_of} — the "
+            "BoE's published zero-coupon (spot) rate for that maturity, not any specific "
+            "gilt's yield. The full curve is below."
+        )
+    else:
+        text = (
             f"Here is the Bank of England's UK nominal gilt spot curve as of {as_of} "
             "— the government's own published interest-rate curve, not any specific "
             "instrument's price."
-        ),
+        )
+    return ResearchAnswer(
+        text=text,
         facts=FactTable(title="UK nominal gilt spot curve (Bank of England)", rows=rows),
         citations=[
             Citation(
                 label="Bank of England — daily nominal gilt spot curve",
                 meta=f"Published {as_of} — Open Government Licence v3.0",
-                pill=compute_freshness(
-                    metric_id=METRIC_UK_GILT_NOMINAL_SPOT_CURVE,
-                    knowledge_time=oldest_knowledge_time,
-                ),
+                pill=pill,
                 kind="doc",
                 url="https://www.bankofengland.co.uk/statistics/yield-curves",
             )
         ],
-        note=None,
+        note=_staleness_note(pill=pill, recorded_at=oldest_knowledge_time, now=now),
         allowed_output_type=AllowedOutputType.FACTUAL_EVIDENCE,
         evidence_bundle_id=bundle.id,
     )
@@ -2773,12 +2842,22 @@ async def _treasury_curve_point_facts_at(
     )
 
 
-async def _treasury_yield_curve_reply(session: AsyncSession) -> ResearchAnswer:
+def _treasury_tenor_months(field: str) -> int:
+    match = re.fullmatch(r"BC_(\d+)(MONTH|YEAR)", field)
+    if match is None:
+        return 10_000  # unknown shape sorts last; never raised on
+    count = int(match.group(1))
+    return count if match.group(2) == "MONTH" else count * 12
+
+
+async def _treasury_yield_curve_reply(session: AsyncSession, query_text: str = "") -> ResearchAnswer:
     """Mirrors _yield_curve_reply's own shape exactly: the published par
     yield curve itself, not a single headline number, since the feed
     directly names every tenor's own constant-maturity yield (see
     treasury_yield_curve/mapping.py's docstring for why tenor identity is
     the source's own field name, never a derived fractional-year number).
+    A question naming one maturity ("10 year") also gets that point stated
+    in the prose, same as the UK curve.
     """
     if not await _display_allowed(session, "treasury.yield-curve"):
         return _default_reply("US Treasury yield curve")
@@ -2792,9 +2871,20 @@ async def _treasury_yield_curve_reply(session: AsyncSession) -> ResearchAnswer:
         return _default_reply("US Treasury yield curve")
 
     by_field = {f.value["tenor_field"]: f for f in curve_facts}
+    requested_years = _requested_tenor_years(query_text)
+    requested_field = f"BC_{requested_years}YEAR" if requested_years is not None else None
+    requested_fact = by_field.get(requested_field) if requested_field is not None else None
+    tenors = list(_TREASURY_BENCHMARK_TENORS)
+    if requested_field is not None and requested_fact is not None and all(
+        field != requested_field for field, _ in tenors
+    ):
+        # A stated point must be in the evidence bundle too, so a
+        # non-benchmark maturity gets its own row.
+        tenors.append((requested_field, f"{requested_years} Year"))
+        tenors.sort(key=lambda entry: _treasury_tenor_months(entry[0]))
     rows: list[tuple[str, str]] = []
     used_facts: list[AcceptedFact] = []
-    for field, label in _TREASURY_BENCHMARK_TENORS:
+    for field, label in tenors:
         fact = by_field.get(field)
         if fact is None:
             continue
@@ -2823,26 +2913,38 @@ async def _treasury_yield_curve_reply(session: AsyncSession) -> ResearchAnswer:
     oldest_knowledge_time = min(
         fact.knowledge_range.lower for fact in used_facts if fact.knowledge_range.lower is not None
     )
-    return ResearchAnswer(
-        text=(
+    now = dt.datetime.now(dt.UTC)
+    pill = compute_freshness(
+        metric_id=METRIC_US_TREASURY_PAR_YIELD_CURVE,
+        knowledge_time=oldest_knowledge_time,
+        now=now,
+    )
+    if requested_fact is not None:
+        text = (
+            f"The {requested_years}-year US Treasury par yield was "
+            f"{requested_fact.value['par_yield_pct']}% on {as_of} — the Treasury's "
+            "published constant-maturity yield for that maturity, not any specific "
+            "security's traded price. The full curve is below."
+        )
+    else:
+        text = (
             f"Here is the US Treasury's daily par yield curve as of {as_of} "
             "— the government's own published constant-maturity yields, not "
             "any specific security's traded price."
-        ),
+        )
+    return ResearchAnswer(
+        text=text,
         facts=FactTable(title="US Treasury par yield curve", rows=rows),
         citations=[
             Citation(
                 label="U.S. Department of the Treasury — Daily Par Yield Curve Rates",
                 meta=f"Published {as_of}",
-                pill=compute_freshness(
-                    metric_id=METRIC_US_TREASURY_PAR_YIELD_CURVE,
-                    knowledge_time=oldest_knowledge_time,
-                ),
+                pill=pill,
                 kind="doc",
                 url="https://home.treasury.gov/resource-center/data-chart-center/interest-rates/",
             )
         ],
-        note=None,
+        note=_staleness_note(pill=pill, recorded_at=oldest_knowledge_time, now=now),
         allowed_output_type=AllowedOutputType.FACTUAL_EVIDENCE,
         evidence_bundle_id=bundle.id,
     )
@@ -3080,9 +3182,12 @@ async def _fx_rate_reply(session: AsyncSession) -> ResearchAnswer:
         if source_count > 1
         else "Frankfurter — ECB-blended exchange rates"
     )
+    pill = compute_freshness(metric_id=METRIC_FX_SPOT_RATE, knowledge_time=knowledge_time, now=now)
+    rate_date = fact.valid_range.lower
+    on_date = f" on {rate_date.date().isoformat()}" if rate_date is not None else ""
     return ResearchAnswer(
         text=(
-            f"GBP/USD spot rate: {rate:.4f}, confirmed by {source_count} independent "
+            f"GBP/USD spot rate{on_date}: {rate:.4f}, confirmed by {source_count} independent "
             f"source{'s' if source_count != 1 else ''}."
         ),
         facts=FactTable(title="GBP/USD exchange rate", rows=rows),
@@ -3090,14 +3195,12 @@ async def _fx_rate_reply(session: AsyncSession) -> ResearchAnswer:
             Citation(
                 label=label,
                 meta=f"As of {knowledge_time.isoformat()}",
-                pill=compute_freshness(
-                    metric_id=METRIC_FX_SPOT_RATE, knowledge_time=knowledge_time, now=now
-                ),
+                pill=pill,
                 kind="link",
                 url="https://www.bankofengland.co.uk/boeapps/database/",
             )
         ],
-        note=None,
+        note=_staleness_note(pill=pill, recorded_at=knowledge_time, now=now),
         allowed_output_type=AllowedOutputType.FACTUAL_EVIDENCE,
         evidence_bundle_id=bundle.id,
     )
@@ -3199,14 +3302,21 @@ async def _equity_price_reply(session: AsyncSession, query_text: str) -> Researc
 
     assert fact.knowledge_range.lower is not None  # our own rows always set this
     knowledge_time = fact.knowledge_range.lower
-    close_price = fact.value["close_price"]
+    close_price = _format_equity_price(fact.value["close_price"])
     currency_code = fact.value["currency_code"]
+    # equity_ingest sets valid_range to exactly the trading day this close
+    # belongs to, which is what "closed at ... on" means - not the
+    # knowledge time, which is when Talvrin fetched it (usually next day).
+    trade_day = fact.valid_range.lower
+    trade_date = trade_day.date().isoformat() if trade_day is not None else None
 
     rows = [
         ("Instrument", instrument.name),
         ("Ticker", alias_value),
         ("Close price", f"{close_price} {currency_code}"),
     ]
+    if trade_date is not None:
+        rows.append(("Trade date", trade_date))
 
     bundle = EvidenceBundle(
         purpose_type="FACTUAL_EXPLANATION", knowledge_time=now, status="ASSEMBLING"
@@ -3215,21 +3325,23 @@ async def _equity_price_reply(session: AsyncSession, query_text: str) -> Researc
     await session.flush()
     session.add(EvidenceMember(evidence_bundle_id=bundle.id, kind="FACT", accepted_fact_id=fact.id))
 
+    pill = compute_freshness(
+        metric_id=METRIC_EQUITY_EOD_PRICE, knowledge_time=knowledge_time, now=now
+    )
+    on_date = f" on {trade_date}" if trade_date is not None else ""
     return ResearchAnswer(
-        text=f"{instrument.name} ({alias_value}) closed at {close_price} {currency_code}.",
+        text=f"{instrument.name} ({alias_value}) closed at {close_price} {currency_code}{on_date}.",
         facts=FactTable(title=f"{instrument.name} — end-of-day price", rows=rows),
         citations=[
             Citation(
                 label="Twelve Data — end-of-day equity price",
                 meta=f"As of {knowledge_time.isoformat()}",
-                pill=compute_freshness(
-                    metric_id=METRIC_EQUITY_EOD_PRICE, knowledge_time=knowledge_time, now=now
-                ),
+                pill=pill,
                 kind="link",
                 url="https://twelvedata.com/",
             )
         ],
-        note=None,
+        note=_staleness_note(pill=pill, recorded_at=knowledge_time, now=now),
         allowed_output_type=AllowedOutputType.FACTUAL_EVIDENCE,
         evidence_bundle_id=bundle.id,
     )
@@ -3423,9 +3535,9 @@ async def _dispatch_answer(
         # Safe to check first because _mentions_treasury already excludes
         # anything gilt-related (its own "gilt"/"glit"/_mentions_gilt
         # guard), so nothing intended for the UK branch is stolen here.
-        answer = await _treasury_yield_curve_reply(session)
+        answer = await _treasury_yield_curve_reply(session, query_text)
     elif _mentions_yield_curve(query_text):
-        answer = await _yield_curve_reply(session)
+        answer = await _yield_curve_reply(session, query_text)
     elif _mentions_fx(query_text):
         answer = await _fx_rate_reply(session)
     elif (macro_match := _mentioned_macro_series(query_text)) is not None:

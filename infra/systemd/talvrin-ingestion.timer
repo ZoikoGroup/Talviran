@@ -1,0 +1,18 @@
+# Runs talvrin-ingestion.service four times a day. Each source publishes
+# once per business day, at different times, so every new value lands
+# within six hours:
+#   00:15 UTC  US Treasury curve and US stock closes from the evening before
+#   12:15 UTC  BoE gilt curve (published around midday UK time)
+#   18:15 UTC  Frankfurter (ECB) and BoE GBP/USD rates (mid/late afternoon)
+#   06:15 UTC  catches anything published late
+
+[Unit]
+Description=Talvrin market-data refresh, four times a day
+
+[Timer]
+OnCalendar=*-*-* 00,06,12,18:15:00 UTC
+# If the server was off at a scheduled time, run once as soon as it's back.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

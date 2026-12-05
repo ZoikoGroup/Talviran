@@ -84,11 +84,19 @@ export function mapToTradingViewSymbol(symbol: string): string {
   if (s === 'SAP') return 'XETR:SAP'
   if (s === 'TSM' || s.includes('TSMC')) return 'NYSE:TSM'
   if (s === 'BABA' || s.includes('ALIBABA')) return 'NYSE:BABA'
-  // AZN/BP/VOD resolve to their NYSE/NASDAQ ADR line, matching the listing
-  // Talvrin's backend actually ingests and prices (capability_manifest.py
-  // / PILOT_EQUITIES) - not the LSE ordinary share, which would show a
-  // chart for a different security than the one "Verified Live" refers to.
-  if (s === 'AZN' || s.includes('ASTRAZENECA')) return 'NASDAQ:AZN'
+  // AZN/BP/VOD resolve to their US line, matching the security Talvrin's
+  // backend actually ingests and prices (capability_manifest.py /
+  // PILOT_EQUITIES) - not the LSE ordinary share, which would show a chart
+  // for a different security than the one "Verified Live" refers to.
+  //
+  // AstraZeneca's US line is now NYSE-listed ordinary shares; the Nasdaq
+  // ADR is gone. Verified live 2026-12-05: TradingView's NASDAQ:AZN is
+  // "Invalid symbol" (its NASDAQ-AZN page 404s), while NYSE:AZN closed at
+  // 189.13 USD, the same close as the backend's feed. That feed (Twelve
+  // Data) still keys the series as exchange NASDAQ, so the backend alias
+  // stays NASDAQ:AZN. These are chart symbols, not backend aliases - see
+  // hooks/useLiveEquityQuotes.ts's LIVE_QUOTE_BACKEND_TICKERS.
+  if (s === 'AZN' || s.includes('ASTRAZENECA')) return 'NYSE:AZN'
   if (s === 'AZN.L') return 'LSE:AZN'
   if (s === 'SHEL' || s === 'SHEL.L' || s.includes('SHELL')) return 'LSE:SHEL'
   if (s === 'BP') return 'NYSE:BP'
