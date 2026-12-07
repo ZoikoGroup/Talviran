@@ -1104,6 +1104,91 @@
         "title": "DashboardWatchlistSummary",
         "type": "object"
       },
+      "EquityQuoteOut": {
+        "description": "One ticker's response from GET /api/v1/market/quotes - `available`\nis the discriminator a frontend must check before reading anything\nelse: a missing instrument, a missing accepted_fact, or a PDP/rights\ndeny are all rendered as `available=False` with every other field\nomitted, never a fabricated placeholder (the same \"Not available\"\ndiscipline frontend/src/components/ComparisonPage.tsx's market cards\nalready follow for an unrecognized symbol - G05).",
+        "properties": {
+          "as_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "close_price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Close Price"
+          },
+          "currency_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency Code"
+          },
+          "freshness": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Freshness"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "ticker": {
+            "title": "Ticker",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticker",
+          "available"
+        ],
+        "title": "EquityQuoteOut",
+        "type": "object"
+      },
       "EvidenceItemOut": {
         "properties": {
           "as_of": {
@@ -5120,6 +5205,54 @@
         "summary": "List Issuers",
         "tags": [
           "reference"
+        ]
+      }
+    },
+    "/api/v1/market/quotes": {
+      "get": {
+        "operationId": "get_equity_quotes_api_v1_market_quotes_get",
+        "parameters": [
+          {
+            "description": "Comma-separated exchange-qualified tickers, e.g. 'NYSE:BP,NASDAQ:AZN'.",
+            "in": "query",
+            "name": "tickers",
+            "required": true,
+            "schema": {
+              "description": "Comma-separated exchange-qualified tickers, e.g. 'NYSE:BP,NASDAQ:AZN'.",
+              "title": "Tickers",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/EquityQuoteOut"
+                  },
+                  "title": "Response Get Equity Quotes Api V1 Market Quotes Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Equity Quotes",
+        "tags": [
+          "market"
         ]
       }
     },

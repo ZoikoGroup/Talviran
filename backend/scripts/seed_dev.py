@@ -41,6 +41,7 @@ _CAPABILITIES = [
     "monitoring.alerts.read",
     "monitoring.rules.create",
     "monitoring.rules.read",
+    "market.quotes.read",
 ]
 
 UK_DMO_GILTS_RIGHTS_PROFILE_CODE = "uk-dmo.gilts"
@@ -91,6 +92,15 @@ SEED_GILT_ISIN = "GB0032452392"
 #: just accessed through their USD-quoted US listing, which also sidesteps
 #: LSE's pence-vs-pound quoting quirk entirely (no GBp normalisation
 #: question to worry about).
+#:
+#: The exchange here is Twelve Data's exchange code, used both for the API
+#: request and as the TICKER alias - not necessarily today's listing venue.
+#: AstraZeneca's US line is now NYSE-listed ordinary shares (the Nasdaq ADR
+#: is gone; TradingView charts it as NYSE:AZN). Twelve Data still serves
+#: that series only as exchange=NASDAQ, and exchange=NYSE returns 404 -
+#: both verified live 2026-12-05, same 189.13 USD close on both sides. So
+#: AZN stays "NASDAQ" here until Twelve Data moves it. Changing it first
+#: would break AZN ingestion.
 PILOT_EQUITIES: tuple[tuple[str, str, str, str, str], ...] = (
     ("Apple Inc.", "AAPL", "NASDAQ", "US", "USD"),
     ("Microsoft Corporation", "MSFT", "NASDAQ", "US", "USD"),

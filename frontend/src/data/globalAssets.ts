@@ -886,23 +886,29 @@ const _RAW_GLOBAL_MARKET_ASSETS: MarketAsset[] = [
   },
 
   {
-    // ADR (NASDAQ), not the LSE ordinary share ('AZN.L') - this is the
-    // listing Talvrin's backend actually ingests and prices
-    // (capability_manifest.py / PILOT_EQUITIES: NASDAQ:AZN). Keeping the
-    // old LSE symbol here while marking it "Verified Live" meant the badge
+    // The US line, not the LSE ordinary share ('AZN.L') - this is the
+    // security Talvrin's backend actually ingests and prices
+    // (capability_manifest.py / PILOT_EQUITIES). Keeping the old LSE
+    // symbol here while marking it "Verified Live" meant the badge
     // referred to a different security than the one chat/research
     // actually answers questions about - see test_capability_manifest.py's
     // documented cross-check gap, closed by this change.
+    //
+    // 2026-12-05: AstraZeneca's US line is now NYSE-listed ordinary shares
+    // (the Nasdaq ADR is gone), so this is no longer an "(ADR)" at NASDAQ.
+    // The old $78.40 was ADR-scale (half a share). The static values below
+    // are the real closes to 4 Dec 2026 (Twelve Data, matching TradingView
+    // NYSE:AZN); the live-quote overlay replaces them when it has a value.
     symbol: 'AZN',
-    name: 'AstraZeneca PLC (ADR)',
+    name: 'AstraZeneca PLC',
     assetClass: 'EQUITY',
     region: 'US',
-    price: '$78.40',
-    change: '+0.32',
-    pctChange: '+0.41%',
+    price: '$189.13',
+    change: '+2.86',
+    pctChange: '+1.54%',
     direction: 'up',
-    sparkline: [77.6, 77.9, 78.1, 78.3, 78.4],
-    source: 'NASDAQ / TradingView',
+    sparkline: [182.13, 181.46, 186.41, 186.27, 189.13],
+    source: 'NYSE / TradingView',
     freshness: 'Real-time',
     bitemporalStatus: 'RECONCILED',
   },
@@ -3656,13 +3662,65 @@ export const UNVERIFIED_SOURCE_LABEL = 'Not independently verified by Talvrin'
 export const UNVERIFIED_FRESHNESS_LABEL = 'Not connected to a live source'
 export const UNVERIFIED_STATUS_LABEL = 'UNVERIFIED'
 
+// 2026-12-05 remediation: a VERIFIED_LIVE_SYMBOLS entry's source is real,
+// but its price above is still a frozen literal until withLiveQuoteOverrides
+// replaces it with a real backend value - and for the gilt/Treasury/GBP/USD
+// rows nothing does yet. They still showed made-up relative freshness
+// ("12m ago", "5m ago", "3m ago", "Real-time") and CANONICAL/RECONCILED,
+// the labels this platform reserves for reconciled facts (found live: the
+// UK 10Y row read "12m ago • CANONICAL" over a number that never changes).
+// Static rows now say what they are; only a real overlay value is RECONCILED.
+export const STATIC_FRESHNESS_LABEL = 'Static value'
+export const STATIC_STATUS_LABEL = 'NOT LIVE'
+
 export function isVerifiedLiveAsset(symbol: string): boolean {
   return VERIFIED_LIVE_SYMBOLS.has(symbol)
 }
 
+export interface LiveQuoteOverride {
+  price: string
+  freshness: string
+  source: string
+}
+
+// 2026-12-04 remediation: VERIFIED_LIVE_SYMBOLS's "Real-time"/"RECONCILED"
+// labels were honest about the SOURCE being real, but price/change/
+// pctChange below were still frozen literals never actually wired to
+// that source - found live, when chat reported one BP price while this
+// catalog (and the TradingView modal header, which just reads this
+// catalog) showed a different one. withLiveQuoteOverrides is the one
+// place that gap closes: given useLiveEquityQuotes()'s fetched map, it
+// overrides price/freshness/source with the real, currently-ingested
+// value for any symbol the live-quotes endpoint actually answered for.
+//
+// change/pctChange/direction/sparkline are deliberately left untouched -
+// the backend only has a single EOD close price per day, not a prior
+// close to diff against, so there is no real day-change number to show
+// yet (a separate, smaller follow-up, not silently guessed at here).
+export function withLiveQuoteOverrides(
+  assets: MarketAsset[],
+  liveQuotes: Record<string, LiveQuoteOverride>
+): MarketAsset[] {
+  return assets.map((asset) => {
+    const live = liveQuotes[asset.symbol]
+    if (!live) return asset
+    return {
+      ...asset,
+      price: live.price,
+      freshness: live.freshness,
+      source: live.source,
+      bitemporalStatus: 'RECONCILED',
+    }
+  })
+}
+
 export const GLOBAL_MARKET_ASSETS: MarketAsset[] = _RAW_GLOBAL_MARKET_ASSETS.map((asset) =>
   isVerifiedLiveAsset(asset.symbol)
-    ? asset
+    ? {
+        ...asset,
+        freshness: STATIC_FRESHNESS_LABEL,
+        bitemporalStatus: STATIC_STATUS_LABEL,
+      }
     : {
         ...asset,
         source: UNVERIFIED_SOURCE_LABEL,

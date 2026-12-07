@@ -876,6 +876,54 @@ interface InstrumentWire {
   status: string
 }
 
+// ------------------------------------------------------------------- live equity quotes
+
+export interface EquityQuote {
+  ticker: string
+  available: boolean
+  name: string | null
+  closePrice: string | null
+  currencyCode: string | null
+  asOf: string | null
+  freshness: string | null
+  source: string | null
+}
+
+interface EquityQuoteWire {
+  ticker: string
+  available: boolean
+  name: string | null
+  close_price: string | null
+  currency_code: string | null
+  as_of: string | null
+  freshness: string | null
+  source: string | null
+}
+
+/** Reads the same accepted_fact chat's equity-price answers already read
+ * (EQUITY_EOD_PRICE) - never calls Twelve Data live itself (there is no
+ * scheduler; ingestion is a manual backend script), so this is a plain,
+ * cheap read with no rate-limit concern of its own. `tickers` must be the
+ * backend's exact exchange-qualified aliases (e.g. "NYSE:BP") - see
+ * hooks/useLiveEquityQuotes.ts's LIVE_QUOTE_BACKEND_TICKERS. Not the
+ * TradingView chart symbol, which can differ (AstraZeneca: NYSE:AZN on
+ * TradingView, NASDAQ:AZN in the backend's Twelve Data feed). */
+export const getEquityQuotes = (tickers: string[]): Promise<EquityQuote[]> =>
+  apiFetch<EquityQuoteWire[]>(
+    `/api/v1/market/quotes?tickers=${encodeURIComponent(tickers.join(','))}`
+  ).then((rows) =>
+    rows.map((r) => ({
+      ticker: r.ticker,
+      available: r.available,
+      name: r.name,
+      closePrice: r.close_price,
+      currencyCode: r.currency_code,
+      asOf: r.as_of,
+      freshness: r.freshness,
+      source: r.source,
+    }))
+  )
+
 export const listInstruments = (cursor?: string): Promise<Page<ReferenceInstrument>> =>
   apiFetch<PageWire<InstrumentWire>>(
     `/api/v1/instruments${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`
