@@ -215,3 +215,54 @@ def test_empty_response_is_rejected() -> None:
         result = validate_response(text, evidence_item_count=1, finish_reason="stop")
         assert not result.is_valid
         assert "response is empty" in result.failure_reasons
+
+
+# Check 5: payment frequency vs the recurring dates listed beside it. The
+# first case is the exact sentence from an exported dossier on 2026-12-07.
+def test_annual_wording_with_two_payment_dates_is_rejected() -> None:
+    text = (
+        "Dividend dates for the instrument occur annually on March 7 and "
+        "September 7 [1]."
+    )
+    result = validate_response(text, evidence_item_count=1)
+    assert not result.is_valid
+    assert "says annual but lists 2 dates" in result.failure_reasons[0]
+
+
+def test_semi_annual_wording_with_two_dates_passes() -> None:
+    for text in (
+        "Dividends are paid semi-annually on 7 March and 7 September [1].",
+        "Coupons are paid twice a year, on March 7th and September 7th [1].",
+        "It pays a semi-annual coupon on 22 January and 22 July [1].",
+    ):
+        assert validate_response(text, evidence_item_count=1).is_valid, text
+
+
+def test_annual_wording_with_one_date_passes() -> None:
+    text = "The bond pays an annual coupon on 15 May [1]."
+    assert validate_response(text, evidence_item_count=1).is_valid
+
+
+def test_quarterly_wording_with_two_dates_is_rejected() -> None:
+    text = "Interest is paid quarterly on 1 January and 1 July [1]."
+    result = validate_response(text, evidence_item_count=1)
+    assert not result.is_valid
+    assert "says quarterly but lists 2 dates" in result.failure_reasons[0]
+
+
+def test_dates_with_a_year_are_occurrences_not_a_schedule() -> None:
+    # First issue and redemption are one-off dates; "annual" here is about
+    # something else entirely and must not be compared with them.
+    text = (
+        "The gilt has an annual report entry; it was first issued on "
+        "February 27, 2003 and redeems on 7 March 2036 [1]."
+    )
+    assert validate_response(text, evidence_item_count=1).is_valid
+
+
+def test_frequency_and_dates_in_different_sentences_are_not_compared() -> None:
+    text = (
+        "Coupons are paid on 7 March and 7 September [1]. The DMO publishes "
+        "its annual review separately [1]."
+    )
+    assert validate_response(text, evidence_item_count=1).is_valid
