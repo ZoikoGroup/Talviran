@@ -266,3 +266,12 @@ def test_frequency_and_dates_in_different_sentences_are_not_compared() -> None:
         "its annual review separately [1]."
     )
     assert validate_response(text, evidence_item_count=1).is_valid
+
+
+def test_unicode_hyphens_and_spaces_read_like_plain_ones() -> None:
+    # Groq writes non-breaking hyphens (U+2011) and narrow no-break spaces
+    # (U+202F); "semi‑annually" must not be read as "annually".
+    correct = "Coupons are paid semi‑annually on 7 March and 7 September [1]."
+    assert validate_response(correct, evidence_item_count=1).is_valid
+    wrong = "Coupons are paid annually on 7 March and 7 September [1]."
+    assert not validate_response(wrong, evidence_item_count=1).is_valid

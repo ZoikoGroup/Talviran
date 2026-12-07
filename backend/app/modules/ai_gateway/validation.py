@@ -183,9 +183,15 @@ _FREQUENCY_PATTERNS: list[tuple[str, int, re.Pattern[str]]] = [
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
 
 
+# Models write "semi‑annually" with a non-breaking hyphen (U+2011) as often
+# as with "-" - Groq's eval output does - and without this, "‑" is a word
+# boundary, so the text would read as "annually" and a correct answer fail.
+_HYPHEN_VARIANTS = re.compile("[‐‑‒–—−]")
+
+
 def _frequency_failures(text: str) -> list[str]:
     failures: list[str] = []
-    for sentence in _SENTENCE_SPLIT.split(text):
+    for sentence in _SENTENCE_SPLIT.split(_HYPHEN_VARIANTS.sub("-", text)):
         dates = {m.group(0).lower() for m in _RECURRING_DATE_PATTERN.finditer(sentence)}
         if len(dates) < 2:
             continue  # one date fits any frequency's wording; nothing to compare
