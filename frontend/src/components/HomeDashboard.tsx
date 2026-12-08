@@ -25,7 +25,7 @@ import {
 import type { Chat } from '@/components/Sidebar'
 import { useLiveMarket } from '@/hooks/useLiveMarket'
 import { GLOBAL_MARKET_ASSETS, withLiveQuoteOverrides, type MarketAsset } from '@/data/globalAssets'
-import { useLiveEquityQuotes } from '@/hooks/useLiveEquityQuotes'
+import { useLiveQuotes } from '@/hooks/useLiveQuotes'
 import { matchAssetSearch } from '@/lib/searchSynonyms'
 import TradingViewModal from '@/components/TradingViewModal'
 import SetAlertModal from '@/components/SetAlertModal'
@@ -97,13 +97,13 @@ export default function HomeDashboard({
   const [selectedAssetForAlert, setSelectedAssetForAlert] = useState<MarketAsset | null>(null)
   const searchContainerRef = useRef<HTMLDivElement>(null)
 
-  const liveEquityQuotes = useLiveEquityQuotes()
+  const liveQuotes = useLiveQuotes()
 
   // Live filter matching assets based on search query and optional selected source
   const matchedAssets = useMemo(() => {
     const q = searchQuery.trim()
     if (!q) return []
-    return withLiveQuoteOverrides(GLOBAL_MARKET_ASSETS, liveEquityQuotes).filter((asset) => {
+    return withLiveQuoteOverrides(GLOBAL_MARKET_ASSETS, liveQuotes).filter((asset) => {
       if (!matchAssetSearch(asset, q)) return false
       if (selectedSource !== 'All sources') {
         const s = asset.source.toLowerCase()
@@ -116,7 +116,7 @@ export default function HomeDashboard({
       }
       return true
     }).slice(0, 8)
-  }, [searchQuery, selectedSource, liveEquityQuotes])
+  }, [searchQuery, selectedSource, liveQuotes])
 
   // Handle outside click to close search dropdown
   useEffect(() => {

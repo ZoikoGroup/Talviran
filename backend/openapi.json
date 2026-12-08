@@ -224,6 +224,113 @@
         "title": "AlertOut",
         "type": "object"
       },
+      "BenchmarkQuoteOut": {
+        "description": "One benchmark from GET /api/v1/market/benchmarks (a gilt or\nTreasury curve point, or GBP/USD). `available` is the discriminator,\nas for EquityQuoteOut. `display_value` and `change` are the one\nspelling every surface shows (benchmark_service.format_*); `as_of` is\nthe market date the value applies to; `change` is null when there is\nno earlier day to compare against.",
+        "properties": {
+          "as_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "change": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change"
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction"
+          },
+          "display_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Value"
+          },
+          "freshness": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Freshness"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "symbol",
+          "available"
+        ],
+        "title": "BenchmarkQuoteOut",
+        "type": "object"
+      },
       "BillingCadence": {
         "enum": [
           "monthly",
@@ -5205,6 +5312,32 @@
         "summary": "List Issuers",
         "tags": [
           "reference"
+        ]
+      }
+    },
+    "/api/v1/market/benchmarks": {
+      "get": {
+        "description": "Every benchmark Markets lists as live, from the facts chat answers\nfrom - so Home, Markets, Watchlists and Compare show one value.",
+        "operationId": "get_benchmark_quotes_api_v1_market_benchmarks_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BenchmarkQuoteOut"
+                  },
+                  "title": "Response Get Benchmark Quotes Api V1 Market Benchmarks Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Benchmark Quotes",
+        "tags": [
+          "market"
         ]
       }
     },

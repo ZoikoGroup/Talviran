@@ -92,6 +92,8 @@ describe('GLOBAL_MARKET_ASSETS honesty labeling', () => {
     }
     for (const symbol of ['UK 10Y Gilt', 'US 10Y Treasury', 'GBP/USD']) {
       const asset = GLOBAL_MARKET_ASSETS.find((a) => a.symbol === symbol)
+      // No frozen number to disagree with the live one (G03).
+      expect(asset?.price, symbol).toBe(NO_VALUE)
       expect(asset?.freshness, symbol).not.toMatch(/ago|real-time/i)
       expect(asset?.bitemporalStatus, symbol).not.toMatch(/CANONICAL|RECONCILED/)
     }
@@ -108,9 +110,8 @@ describe('GLOBAL_MARKET_ASSETS honesty labeling', () => {
     expect(azn?.price).not.toBe('$78.40')
   })
 
-  it('every catalog entry still has its underlying price/sparkline data untouched', () => {
-    // The remediation must only ever correct the three provenance fields -
-    // never delete or invent price/sparkline data.
+  it('every catalog entry still has a price field and a sparkline array', () => {
+    // Since 2026-12-08 the price may be NO_VALUE, never an empty string.
     for (const asset of GLOBAL_MARKET_ASSETS) {
       expect(typeof asset.price).toBe('string')
       expect(asset.price.length).toBeGreaterThan(0)
@@ -149,6 +150,22 @@ describe('withLiveQuoteOverrides', () => {
     expect(overridden?.pctChange).toBe(NO_VALUE)
     expect(overridden?.direction).toBe('flat')
     expect(overridden?.sparkline).toEqual([])
+  })
+
+  it('uses the backend day change for a benchmark, so Markets matches Home', () => {
+    const overridden = withLiveQuoteOverrides(GLOBAL_MARKET_ASSETS, {
+      'UK 10Y Gilt': {
+        price: '5.163%',
+        freshness: 'As of 04 Dec 2026 · CURRENT',
+        source: 'Bank of England nominal spot curve',
+        change: '▲ 10.0 bps',
+        direction: 'up',
+      },
+    }).find((a) => a.symbol === 'UK 10Y Gilt')
+    expect(overridden?.price).toBe('5.163%')
+    expect(overridden?.pctChange).toBe('▲ 10.0 bps')
+    expect(overridden?.direction).toBe('up')
+    expect(overridden?.bitemporalStatus).toBe('RECONCILED')
   })
 
   it('leaves a symbol with no live quote entirely unchanged (the static catalog is the fallback)', () => {

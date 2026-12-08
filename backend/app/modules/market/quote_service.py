@@ -140,7 +140,9 @@ async def get_equity_quotes(
             name=instrument.name,
             close_price=str(fact.value["close_price"]),
             currency_code=str(fact.value["currency_code"]),
-            as_of=knowledge_time,
+            # The trading date, as chat states it; freshness stays about
+            # when Talvrin learned it.
+            as_of=fact.valid_range.lower or knowledge_time,
             freshness=compute_freshness(
                 metric_id=METRIC_EQUITY_EOD_PRICE, knowledge_time=knowledge_time, now=now
             ),

@@ -1,5 +1,10 @@
 import { useEffect, useState } from 'react'
-import { getEquityQuotes, type EquityQuote } from '@/lib/api'
+import {
+  getBenchmarkQuotes,
+  getEquityQuotes,
+  type BenchmarkQuote,
+  type EquityQuote,
+} from '@/lib/api'
 
 /** The only symbols GET /api/v1/market/quotes can ever answer for - the
  * Twelve Data pilot equities (see CLAUDE.md's PILOT_EQUITIES) - keyed by
@@ -12,10 +17,8 @@ import { getEquityQuotes, type EquityQuote } from '@/lib/api'
  * keys the same series as exchange NASDAQ (exchange=NYSE returns 404 -
  * verified live 2026-12-05), so the backend alias stays NASDAQ:AZN.
  *
- * Gilts, Treasuries, and GBP/USD are also "verified live"
- * (data/globalAssets.ts's isVerifiedLiveAsset) but are backed by entirely
- * different connectors this endpoint doesn't serve - requesting them here
- * would just come back "not available" every time. */
+ * Gilts, Treasuries, and GBP/USD come from GET /api/v1/market/benchmarks
+ * instead, keyed by catalog symbol already (see useLiveQuotes). */
 export const LIVE_QUOTE_BACKEND_TICKERS: Readonly<Record<string, string>> = {
   AAPL: 'NASDAQ:AAPL',
   MSFT: 'NASDAQ:MSFT',
@@ -24,10 +27,14 @@ export const LIVE_QUOTE_BACKEND_TICKERS: Readonly<Record<string, string>> = {
   AZN: 'NASDAQ:AZN',
 }
 
-export interface LiveEquityQuote {
+export interface LiveQuote {
   price: string
   freshness: string
   source: string
+  /** Day change, already formatted ("▲ 10.0 bps"); absent when Talvrin has
+   * no earlier day to compare against. */
+  change?: string
+  direction?: 'up' | 'down' | 'flat'
 }
 
 function formatPrice(closePrice: string, currencyCode: string): string {
@@ -56,7 +63,7 @@ function formatAsOf(asOf: string | null): string | null {
  * pill alone next to a price reads as current - production's prices were
  * five weeks old on 2026-12-05. A missing pill is never filled in as
  * "CURRENT". */
-export function toLiveEquityQuote(row: EquityQuote): LiveEquityQuote | null {
+export function toLiveEquityQuote(row: EquityQuote): LiveQuote | null {
   if (!row.available || !row.closePrice || !row.currencyCode) return null
   const asOf = formatAsOf(row.asOf)
   const freshness =
@@ -69,38 +76,69 @@ export function toLiveEquityQuote(row: EquityQuote): LiveEquityQuote | null {
   }
 }
 
-/** Fetches the real, currently-ingested close price for each of
- * LIVE_QUOTE_BACKEND_TICKERS once on mount, keyed by catalog symbol (e.g.
- * "BP", not "NYSE:BP") so callers can look it up the same way they
- * already look up data/globalAssets.ts's MarketAsset.symbol. An empty map
- * (startup, request failure, or every symbol genuinely unavailable) means
- * every consumer simply keeps rendering the static catalog's existing
- * fields - this hook only ever overrides, never blocks, a render. */
-export function useLiveEquityQuotes(): Record<string, LiveEquityQuote> {
-  const [quotes, setQuotes] = useState<Record<string, LiveEquityQuote>>({})
+/** One benchmark as the catalog overlay shows it, or null when there is
+ * nothing real to show. Same "As of <date> · <pill>" label as equities;
+ * the date is the curve's or the rate's own market date. */
+export function toLiveBenchmarkQuote(row: BenchmarkQuote): LiveQuote | null {
+  if (!row.available || !row.displayValue) return null
+  const asOf = formatAsOf(row.asOf)
+  const freshness =
+    [asOf ? `As of ${asOf}` : null, row.freshness].filter(Boolean).join(' · ') ||
+    'As-of date unavailable'
+  return {
+    price: row.displayValue,
+    freshness,
+    source: row.source ?? 'Talvrin',
+    ...(row.change ? { change: row.change } : {}),
+    ...(row.direction ? { direction: row.direction } : {}),
+  }
+}
+
+/** The real, currently-ingested value for every catalog symbol Talvrin has
+ * a source for - the five pilot equities (GET /market/quotes) and the
+ * gilt/Treasury/GBP-USD benchmarks (GET /market/benchmarks) - keyed by
+ * catalog symbol ("BP", "UK 10Y Gilt"), fetched once on mount. Home's
+ * tickers and chat read the same facts, so every page shows one value per
+ * instrument (TAL-GAP-001 G03). Each request fails on its own: a missing
+ * entry just leaves that row on its static, labelled fallback. */
+export function useLiveQuotes(): Record<string, LiveQuote> {
+  const [quotes, setQuotes] = useState<Record<string, LiveQuote>>({})
 
   useEffect(() => {
     let cancelled = false
+    const merge = (found: Record<string, LiveQuote>) => {
+      if (!cancelled) setQuotes((prev) => ({ ...prev, ...found }))
+    }
     const symbolByTicker = new Map(
       Object.entries(LIVE_QUOTE_BACKEND_TICKERS).map(([symbol, ticker]) => [ticker, symbol])
     )
 
     getEquityQuotes([...symbolByTicker.keys()])
       .then((rows) => {
-        if (cancelled) return
-        const bySymbol: Record<string, LiveEquityQuote> = {}
+        const bySymbol: Record<string, LiveQuote> = {}
         for (const row of rows) {
           const symbol = symbolByTicker.get(row.ticker)
           const quote = toLiveEquityQuote(row)
           if (symbol && quote) bySymbol[symbol] = quote
         }
-        setQuotes(bySymbol)
+        merge(bySymbol)
       })
       .catch(() => {
-        // Silent - the static catalog already renders a fallback for every
-        // one of these symbols, labeled as a static value (globalAssets.ts's
-        // STATIC_FRESHNESS_LABEL), and this is a best-effort overlay, not
-        // something a page's render should ever block or error on.
+        // Best-effort overlay: the static catalog row, labelled as static
+        // (globalAssets.ts's STATIC_FRESHNESS_LABEL), stays in place.
+      })
+
+    getBenchmarkQuotes()
+      .then((rows) => {
+        const bySymbol: Record<string, LiveQuote> = {}
+        for (const row of rows) {
+          const quote = toLiveBenchmarkQuote(row)
+          if (quote) bySymbol[row.symbol] = quote
+        }
+        merge(bySymbol)
+      })
+      .catch(() => {
+        // Same best-effort fallback as above.
       })
 
     return () => {

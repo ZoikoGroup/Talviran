@@ -95,7 +95,7 @@ export function mapToTradingViewSymbol(symbol: string): string {
   // 189.13 USD, the same close as the backend's feed. That feed (Twelve
   // Data) still keys the series as exchange NASDAQ, so the backend alias
   // stays NASDAQ:AZN. These are chart symbols, not backend aliases - see
-  // hooks/useLiveEquityQuotes.ts's LIVE_QUOTE_BACKEND_TICKERS.
+  // hooks/useLiveQuotes.ts's LIVE_QUOTE_BACKEND_TICKERS.
   if (s === 'AZN' || s.includes('ASTRAZENECA')) return 'NYSE:AZN'
   if (s === 'AZN.L') return 'LSE:AZN'
   if (s === 'SHEL' || s === 'SHEL.L' || s.includes('SHELL')) return 'LSE:SHEL'

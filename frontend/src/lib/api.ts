@@ -905,7 +905,7 @@ interface EquityQuoteWire {
  * scheduler; ingestion is a manual backend script), so this is a plain,
  * cheap read with no rate-limit concern of its own. `tickers` must be the
  * backend's exact exchange-qualified aliases (e.g. "NYSE:BP") - see
- * hooks/useLiveEquityQuotes.ts's LIVE_QUOTE_BACKEND_TICKERS. Not the
+ * hooks/useLiveQuotes.ts's LIVE_QUOTE_BACKEND_TICKERS. Not the
  * TradingView chart symbol, which can differ (AstraZeneca: NYSE:AZN on
  * TradingView, NASDAQ:AZN in the backend's Twelve Data feed). */
 export const getEquityQuotes = (tickers: string[]): Promise<EquityQuote[]> =>
@@ -921,6 +921,54 @@ export const getEquityQuotes = (tickers: string[]): Promise<EquityQuote[]> =>
       asOf: r.as_of,
       freshness: r.freshness,
       source: r.source,
+    }))
+  )
+
+// ------------------------------------------------------------------- benchmarks
+
+export interface BenchmarkQuote {
+  symbol: string
+  available: boolean
+  value: string | null
+  displayValue: string | null
+  unit: string | null
+  asOf: string | null
+  freshness: string | null
+  source: string | null
+  change: string | null
+  direction: 'up' | 'down' | 'flat' | null
+}
+
+interface BenchmarkQuoteWire {
+  symbol: string
+  available: boolean
+  value: string | null
+  display_value: string | null
+  unit: string | null
+  as_of: string | null
+  freshness: string | null
+  source: string | null
+  change: string | null
+  direction: 'up' | 'down' | 'flat' | null
+}
+
+/** The gilt and Treasury curve points and GBP/USD that the Markets catalog
+ * lists as live, keyed by catalog symbol ("UK 10Y Gilt"), from the same
+ * facts Home's tickers and chat read. `displayValue` and `change` are
+ * already formatted by the backend, the one spelling every page shows. */
+export const getBenchmarkQuotes = (): Promise<BenchmarkQuote[]> =>
+  apiFetch<BenchmarkQuoteWire[]>('/api/v1/market/benchmarks').then((rows) =>
+    rows.map((r) => ({
+      symbol: r.symbol,
+      available: r.available,
+      value: r.value,
+      displayValue: r.display_value,
+      unit: r.unit,
+      asOf: r.as_of,
+      freshness: r.freshness,
+      source: r.source,
+      change: r.change,
+      direction: r.direction,
     }))
   )
 

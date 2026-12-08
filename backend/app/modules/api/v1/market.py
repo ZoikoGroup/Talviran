@@ -1,8 +1,8 @@
 from fastapi import APIRouter, Query
 
 from app.modules.api.v1.deps import SessionDep
-from app.modules.market import quote_service
-from app.modules.market.schemas import EquityQuoteOut
+from app.modules.market import benchmark_service, quote_service
+from app.modules.market.schemas import BenchmarkQuoteOut, EquityQuoteOut
 
 router = APIRouter(prefix="/market", tags=["market"])
 
@@ -33,3 +33,37 @@ async def get_equity_quotes(
         )
         for ticker, quote in quotes.items()
     ]
+
+
+@router.get("/benchmarks", response_model=list[BenchmarkQuoteOut])
+async def get_benchmark_quotes(session: SessionDep) -> list[BenchmarkQuoteOut]:
+    """Every benchmark Markets lists as live, from the facts chat answers
+    from - so Home, Markets, Watchlists and Compare show one value."""
+    quotes = await benchmark_service.get_benchmark_quotes(session)
+    out: list[BenchmarkQuoteOut] = []
+    for symbol, quote in quotes.items():
+        if quote is None:
+            out.append(BenchmarkQuoteOut(symbol=symbol, available=False))
+            continue
+        direction = None
+        if quote.previous_value is not None:
+            direction = (
+                "up" if quote.value > quote.previous_value
+                else "down" if quote.value < quote.previous_value
+                else "flat"
+            )
+        out.append(
+            BenchmarkQuoteOut(
+                symbol=symbol,
+                available=True,
+                value=str(quote.value),
+                display_value=benchmark_service.format_benchmark_value(quote.value, quote.unit),
+                unit=quote.unit,
+                as_of=quote.as_of.isoformat(),
+                freshness=quote.freshness,
+                source=quote.source,
+                change=benchmark_service.format_benchmark_change(quote),
+                direction=direction,
+            )
+        )
+    return out

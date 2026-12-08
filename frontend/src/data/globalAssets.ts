@@ -3670,7 +3670,7 @@ export const UNVERIFIED_STATUS_LABEL = 'UNVERIFIED'
 // the labels this platform reserves for reconciled facts (found live: the
 // UK 10Y row read "12m ago • CANONICAL" over a number that never changes).
 // Static rows now say what they are; only a real overlay value is RECONCILED.
-export const STATIC_FRESHNESS_LABEL = 'Static value'
+export const STATIC_FRESHNESS_LABEL = 'No live value yet'
 /** Shown where Talvrin has no value it can stand behind. */
 export const NO_VALUE = '—'
 export const STATIC_STATUS_LABEL = 'NOT LIVE'
@@ -3683,6 +3683,8 @@ export interface LiveQuoteOverride {
   price: string
   freshness: string
   source: string
+  change?: string
+  direction?: 'up' | 'down' | 'flat'
 }
 
 // 2026-12-04 remediation: VERIFIED_LIVE_SYMBOLS's "Real-time"/"RECONCILED"
@@ -3691,7 +3693,7 @@ export interface LiveQuoteOverride {
 // that source - found live, when chat reported one BP price while this
 // catalog (and the TradingView modal header, which just reads this
 // catalog) showed a different one. withLiveQuoteOverrides is the one
-// place that gap closes: given useLiveEquityQuotes()'s fetched map, it
+// place that gap closes: given useLiveQuotes()'s fetched map, it
 // overrides price/freshness/source with the real, currently-ingested
 // value for any symbol the live-quotes endpoint actually answered for.
 //
@@ -3709,12 +3711,13 @@ export function withLiveQuoteOverrides(
     return {
       ...asset,
       price: live.price,
-      // No prior close is stored yet, so there is no real day change or
-      // trend to show; the catalog's frozen ones would sit beside a live
-      // price as if they belonged to it (TAL-GAP-001 G24).
-      change: NO_VALUE,
-      pctChange: NO_VALUE,
-      direction: 'flat',
+      // The day change only when the backend computed one from two real
+      // days (benchmarks); otherwise none - the catalog's frozen change
+      // and trend would sit beside a live price as if they belonged to it
+      // (TAL-GAP-001 G24).
+      change: live.change ?? NO_VALUE,
+      pctChange: live.change ?? NO_VALUE,
+      direction: live.direction ?? 'flat',
       sparkline: [],
       freshness: live.freshness,
       source: live.source,
@@ -3727,6 +3730,14 @@ export const GLOBAL_MARKET_ASSETS: MarketAsset[] = _RAW_GLOBAL_MARKET_ASSETS.map
   isVerifiedLiveAsset(asset.symbol)
     ? {
         ...asset,
+        // Until useLiveQuotes fills it in (or if that request fails), no
+        // number: the catalog's frozen 4.216% beside Home's live 5.163% was
+        // the G03 disagreement found live on 2026-12-08.
+        price: NO_VALUE,
+        change: NO_VALUE,
+        pctChange: NO_VALUE,
+        direction: 'flat' as const,
+        sparkline: [],
         freshness: STATIC_FRESHNESS_LABEL,
         bitemporalStatus: STATIC_STATUS_LABEL,
       }

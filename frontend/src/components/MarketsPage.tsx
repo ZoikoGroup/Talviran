@@ -32,7 +32,7 @@ import { toast } from 'sonner'
 import TradingViewScreener from '@/components/TradingViewScreener'
 import type { TaggedAsset } from '@/data/mockReply'
 import { useLiveMarket } from '@/hooks/useLiveMarket'
-import { useLiveEquityQuotes } from '@/hooks/useLiveEquityQuotes'
+import { useLiveQuotes } from '@/hooks/useLiveQuotes'
 import { useTheme } from '@/theme/ThemeContext'
 import { Clock } from 'lucide-react'
 
@@ -168,13 +168,13 @@ export default function MarketsPage({
     }
   }
 
-  const liveEquityQuotes = useLiveEquityQuotes()
+  const liveQuotes = useLiveQuotes()
 
   const allAssets = useMemo(() => {
     const existingSymbols = new Set(GLOBAL_MARKET_ASSETS.map((a) => a.symbol.toUpperCase()))
     const newItems = dynamicSyncedAssets.filter((a) => !existingSymbols.has(a.symbol.toUpperCase()))
-    return [...newItems, ...withLiveQuoteOverrides(GLOBAL_MARKET_ASSETS, liveEquityQuotes)]
-  }, [dynamicSyncedAssets, liveEquityQuotes])
+    return [...newItems, ...withLiveQuoteOverrides(GLOBAL_MARKET_ASSETS, liveQuotes)]
+  }, [dynamicSyncedAssets, liveQuotes])
 
   // Auto-open modal if initialSymbol was provided
   useEffect(() => {

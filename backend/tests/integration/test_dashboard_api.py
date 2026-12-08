@@ -27,6 +27,7 @@ from app.modules.market.pipeline.treasury_curve_ingest import (
     SUBJECT_TYPE_TREASURY_CURVE_POINT,
     treasury_curve_point_subject_id,
 )
+from app.modules.rights.models import RightsGrant, RightsProfile
 
 _GILT_SUBJECT_ID = curve_point_subject_id(Decimal("10"))
 _TREASURY_SUBJECT_ID = treasury_curve_point_subject_id("BC_10YEAR")
@@ -44,6 +45,20 @@ async def client(db_session: AsyncSession) -> AsyncIterator[httpx.AsyncClient]:
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _curve_display_rights(db_session: AsyncSession) -> None:
+    """Home's tickers go through benchmark_service's display-rights check
+    (fail closed), so each test starts with both curves displayable."""
+    for code in ("boe.yield-curve", "treasury.yield-curve"):
+        profile = RightsProfile(code=code, status="ACTIVE")
+        db_session.add(profile)
+        await db_session.flush()
+        db_session.add(
+            RightsGrant(rights_profile_id=profile.id, action="display", permission_state="ALLOW")
+        )
+    await db_session.flush()
 
 
 def _fact_range(valid_on: dt.date) -> tuple[Range[dt.datetime], Range[dt.datetime]]:

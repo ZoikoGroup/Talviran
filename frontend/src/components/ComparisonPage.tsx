@@ -23,13 +23,14 @@ import {
 import {
   GLOBAL_MARKET_ASSETS,
   MarketAsset,
+  NO_VALUE,
   UNVERIFIED_SOURCE_LABEL,
   UNVERIFIED_FRESHNESS_LABEL,
   UNVERIFIED_STATUS_LABEL,
   withLiveQuoteOverrides,
 } from '../data/globalAssets'
 import { useLiveMarket } from '../hooks/useLiveMarket'
-import { useLiveEquityQuotes } from '../hooks/useLiveEquityQuotes'
+import { useLiveQuotes } from '../hooks/useLiveQuotes'
 import { mapToTradingViewSymbol } from './TradingViewWidget'
 import { useEntitlement } from '../context/EntitlementContext'
 import { toast } from 'sonner'
@@ -197,10 +198,10 @@ export function ComparisonPage({
 
   // Live tick updates from websocket context
   const { livePrices } = useLiveMarket()
-  const liveEquityQuotes = useLiveEquityQuotes()
+  const liveQuotes = useLiveQuotes()
   const liveOverriddenAssets = useMemo(
-    () => withLiveQuoteOverrides(GLOBAL_MARKET_ASSETS, liveEquityQuotes),
-    [liveEquityQuotes]
+    () => withLiveQuoteOverrides(GLOBAL_MARKET_ASSETS, liveQuotes),
+    [liveQuotes]
   )
 
   // Real TradingView multi-symbol container
@@ -663,7 +664,7 @@ export function ComparisonPage({
             {/* 1-Click Quick Add Suggestions */}
             <div className="flex items-center gap-1.5">
               <span className="text-[11px] text-muted-foreground font-medium">Quick Add:</span>
-              {['GOOGL', 'AMZN', 'TSLA', 'US 10Y', 'UK 10Y Gilt'].map((quickSym) => {
+              {['BP', 'MSFT', 'GBP/USD', 'US 10Y Treasury', 'UK 10Y Gilt'].map((quickSym) => {
                 const isSelected = selectedSymbols.includes(quickSym)
                 if (isSelected || selectedSymbols.length >= 6) return null
                 return (
@@ -746,7 +747,7 @@ export function ComparisonPage({
             </div>
             <div className="flex items-center gap-2 pt-2 flex-wrap justify-center">
               <span className="text-xs text-muted-foreground font-medium mr-1">Popular:</span>
-              {['AAPL', 'MSFT', 'NVDA', 'GOOGL', 'AMZN', 'US 10Y'].map((sym) => (
+              {['AAPL', 'MSFT', 'BP', 'AZN', 'US 10Y Treasury', 'UK 10Y Gilt'].map((sym) => (
                 <button
                   key={sym}
                   onClick={() => addSymbol(sym)}
@@ -874,8 +875,11 @@ export function ComparisonPage({
             // as unavailable, not as an invented $250.00 / +1.25% - see the
             // NOT_AVAILABLE doctrine note above toDetailedMetrics (G03/G05).
             const price = liveTick ? liveTick.price : liveAsset ? liveAsset.price : NOT_AVAILABLE
-            const change = liveTick ? liveTick.change : liveAsset ? liveAsset.pctChange : null
-            const isUp = change ? !change.startsWith('-') : null
+            const rawChange = liveTick ? liveTick.change : liveAsset ? liveAsset.pctChange : null
+            // "—" means no change is known; show nothing rather than an arrow.
+            const change = rawChange && rawChange !== NO_VALUE ? rawChange : null
+            const direction = liveTick ? liveTick.direction : liveAsset?.direction
+            const isUp = change ? direction !== 'down' : null
             const color = ASSET_COLORS[idx % ASSET_COLORS.length]
             const isBase = activeChartSymbol === asset.symbol
 

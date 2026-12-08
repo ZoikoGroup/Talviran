@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { mapToTradingViewSymbol } from '@/components/TradingViewWidget'
-import type { EquityQuote } from '@/lib/api'
-import { LIVE_QUOTE_BACKEND_TICKERS, toLiveEquityQuote } from './useLiveEquityQuotes'
+import type { BenchmarkQuote, EquityQuote } from '@/lib/api'
+import { LIVE_QUOTE_BACKEND_TICKERS, toLiveBenchmarkQuote, toLiveEquityQuote } from './useLiveQuotes'
 
 // 2026-12-05 remediation regression tests (live verification report).
 
@@ -60,5 +60,42 @@ describe('toLiveEquityQuote', () => {
     expect(toLiveEquityQuote(bpRow({ available: false }))).toBeNull()
     expect(toLiveEquityQuote(bpRow({ closePrice: null }))).toBeNull()
     expect(toLiveEquityQuote(bpRow({ currencyCode: null }))).toBeNull()
+  })
+})
+
+const ukRow = (overrides: Partial<BenchmarkQuote> = {}): BenchmarkQuote => ({
+  symbol: 'UK 10Y Gilt',
+  available: true,
+  value: '5.162932',
+  displayValue: '5.163%',
+  unit: 'PERCENT',
+  asOf: '2026-12-04',
+  freshness: 'CURRENT',
+  source: 'Bank of England nominal spot curve',
+  change: '▲ 10.0 bps',
+  direction: 'up',
+  ...overrides,
+})
+
+describe('toLiveBenchmarkQuote', () => {
+  it('shows the backend-formatted value with its market date and change (G03)', () => {
+    expect(toLiveBenchmarkQuote(ukRow())).toEqual({
+      price: '5.163%',
+      freshness: 'As of 04 Dec 2026 · CURRENT',
+      source: 'Bank of England nominal spot curve',
+      change: '▲ 10.0 bps',
+      direction: 'up',
+    })
+  })
+
+  it('carries no change when there is no earlier day', () => {
+    const quote = toLiveBenchmarkQuote(ukRow({ change: null, direction: null }))
+    expect(quote).not.toHaveProperty('change')
+    expect(quote).not.toHaveProperty('direction')
+  })
+
+  it('is null when the backend has nothing to show', () => {
+    expect(toLiveBenchmarkQuote(ukRow({ available: false }))).toBeNull()
+    expect(toLiveBenchmarkQuote(ukRow({ displayValue: null }))).toBeNull()
   })
 })

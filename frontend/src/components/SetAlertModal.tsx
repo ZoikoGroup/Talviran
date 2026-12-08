@@ -347,7 +347,9 @@ export default function SetAlertModal({
               </div>
             </div>
 
-            {/* Prominent Live Price Telemetry Display */}
+            {/* Latest value. Hidden when there is none ("—"), so "Use Live
+                Price" can never copy a non-number into the threshold. */}
+            {/\d/.test(currentPrice) && (
             <div className="flex items-center justify-between rounded-xl border border-emerald-500/25 bg-emerald-950/20 px-3.5 py-2.5">
               <div className="flex items-center gap-2.5">
                 <span className="relative flex h-2.5 w-2.5">
@@ -356,7 +358,7 @@ export default function SetAlertModal({
                 </span>
                 <div>
                   <div className="text-[10px] font-semibold tracking-wider text-emerald-400 uppercase">
-                    Live Market Price / Yield
+                    Latest Price / Yield
                   </div>
                   <div className="font-mono text-base font-bold text-foreground tracking-tight">
                     {currentPrice}
@@ -372,6 +374,7 @@ export default function SetAlertModal({
                 <span>Use Live Price</span>
               </button>
             </div>
+            )}
 
             {/* Threshold Input & Live Target Picker */}
             <div>

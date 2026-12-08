@@ -15,6 +15,29 @@ class EquityQuoteOut(BaseModel):
     name: str | None = None
     close_price: str | None = None
     currency_code: str | None = None
+    #: The trading date the close belongs to (since 2026-12-08; before
+    #: that, when Talvrin ingested it, which put "8 Dec" on Markets next
+    #: to chat's "7 Dec" for the same close).
     as_of: str | None = None
     freshness: str | None = None
     source: str | None = None
+
+
+class BenchmarkQuoteOut(BaseModel):
+    """One benchmark from GET /api/v1/market/benchmarks (a gilt or
+    Treasury curve point, or GBP/USD). `available` is the discriminator,
+    as for EquityQuoteOut. `display_value` and `change` are the one
+    spelling every surface shows (benchmark_service.format_*); `as_of` is
+    the market date the value applies to; `change` is null when there is
+    no earlier day to compare against."""
+
+    symbol: str
+    available: bool
+    value: str | None = None
+    display_value: str | None = None
+    unit: str | None = None
+    as_of: str | None = None
+    freshness: str | None = None
+    source: str | None = None
+    change: str | None = None
+    direction: str | None = None
