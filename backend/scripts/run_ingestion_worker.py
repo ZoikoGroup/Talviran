@@ -29,10 +29,11 @@ One run does three things, in order:
    between two publications is about 5 days, over Easter or Christmas, so
    this never fires on a holiday and still catches a feed that froze.
 
-Any problem goes to stderr as a "PAGE:" line and the exit code is 1, the
-same convention as scripts/run_deadman_watcher.py (no third-party paging
-integration exists; a non-zero exit is what a scheduler or monitoring
-stack can act on). A failed source counts, not only staleness: a fetch
+Any problem goes to stderr as a "PAGE:" line, the exit code is 1, and the
+same problems are emailed (scripts/_ops_alert.py: to OPS_ALERT_EMAIL, else
+the SMTP mailbox in .env), since nobody reads the journal unprompted.
+`--test-alert` sends one test email and exits, to check delivery.
+A failed source counts, not only staleness: a fetch
 that failed means this run's data did not update. The one exception is
 DBnomics (annual World Bank data, see SOURCE_STEPS): its problems are
 "WARN:" lines that leave the exit code alone.
@@ -111,6 +112,7 @@ from scripts._connector_registry import (
     ingest_macro_pilot,
     ingest_treasury_curve_pilot,
 )
+from scripts._ops_alert import send_ops_alert
 from scripts.seed_dev import PILOT_EQUITIES
 
 SessionFactory = async_sessionmaker[AsyncSession]
@@ -510,7 +512,28 @@ async def run_once() -> int:
     for problem in problems:
         print(f"PAGE: {problem}", file=sys.stderr)
     print(f"Run finished with {len(problems)} problem(s), listed on stderr.")
+    await send_ops_alert(
+        job=ALERT_JOB_NAME,
+        problems=problems,
+        warnings=sources.warnings,
+        how_to_check=ALERT_HOW_TO_CHECK,
+    )
     return 1
+
+
+ALERT_JOB_NAME = "Market-data refresh"
+ALERT_HOW_TO_CHECK = "sudo journalctl -u talvrin-ingestion.service -n 100 --no-pager"
+
+
+async def send_test_alert() -> int:
+    """--test-alert: one email with a made-up problem, to prove delivery
+    works end to end without waiting for a real failure."""
+    sent = await send_ops_alert(
+        job=f"{ALERT_JOB_NAME} (TEST - nothing is wrong)",
+        problems=["This is a test alert sent with --test-alert. No action needed."],
+        how_to_check=ALERT_HOW_TO_CHECK,
+    )
+    return 0 if sent else 1
 
 
 async def run(*, loop: bool, poll_seconds: float) -> int:
@@ -529,7 +552,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--loop", action="store_true", help="keep running instead of exiting")
     parser.add_argument("--poll-seconds", type=float, default=6 * 3600.0)
+    parser.add_argument(
+        "--test-alert",
+        action="store_true",
+        help="send one test alert email and exit, without fetching anything",
+    )
     args = parser.parse_args()
+    if args.test_alert:
+        sys.exit(asyncio.run(send_test_alert()))
     sys.exit(asyncio.run(run(loop=args.loop, poll_seconds=args.poll_seconds)))
 
 

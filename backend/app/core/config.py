@@ -126,6 +126,12 @@ class Settings(BaseSettings):
     smtp_pass: SecretStr | None = None
     smtp_from: str | None = None
 
+    #: Who gets the operations alert email when a scheduled job finds a
+    #: problem (scripts/_ops_alert.py). Unset means the SMTP mailbox itself
+    #: (SMTP_FROM, else SMTP_USER), so an alert still goes somewhere a person
+    #: reads without any extra setting.
+    ops_alert_email: str | None = None
+
     #: Stripe billing configuration
     stripe_secret_key: SecretStr | None = None
     stripe_publishable_key: str | None = None

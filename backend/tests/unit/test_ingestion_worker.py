@@ -213,3 +213,55 @@ def test_a_timeout_with_no_message_still_says_what_happened() -> None:
     # timeouts: httpx timeouts have an empty str().
     assert fetch_error(httpx.ReadTimeout("")) == "ReadTimeout"
     assert fetch_error(httpx.ConnectError("refused")) == "ConnectError: refused"
+
+
+# --- The alert email ---------------------------------------------------------
+
+
+def _stub_run(monkeypatch: pytest.MonkeyPatch, *, pages: list[str], stale: list[str]) -> list[dict]:
+    from scripts import run_ingestion_worker as worker
+
+    async def run_sources(factory: object) -> worker.SourceOutcome:
+        return worker.SourceOutcome(pages=list(pages), warnings=["DBnomics: ReadTimeout"])
+
+    async def reprice(factory: object) -> list[str]:
+        return []
+
+    async def check_freshness(factory: object, *, now: dt.datetime) -> list[str]:
+        return list(stale)
+
+    alerts: list[dict] = []
+
+    async def send_ops_alert(**kwargs: object) -> bool:
+        alerts.append(kwargs)
+        return True
+
+    monkeypatch.setattr(worker, "get_session_factory", lambda: None)
+    monkeypatch.setattr(worker, "run_sources", run_sources)
+    monkeypatch.setattr(worker, "reprice", reprice)
+    monkeypatch.setattr(worker, "check_freshness", check_freshness)
+    monkeypatch.setattr(worker, "send_ops_alert", send_ops_alert)
+    return alerts
+
+
+async def test_a_failing_run_emails_every_problem(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts.run_ingestion_worker import run_once
+
+    alerts = _stub_run(monkeypatch, pages=["Twelve Data BP: HTTPStatusError"],
+                       stale=["NYSE:BP close: newest value 9 days old"])
+    assert await run_once() == 1
+    assert len(alerts) == 1
+    assert alerts[0]["problems"] == [
+        "Twelve Data BP: HTTPStatusError",
+        "NYSE:BP close: newest value 9 days old",
+    ]
+    assert alerts[0]["warnings"] == ["DBnomics: ReadTimeout"]
+
+
+async def test_a_clean_run_sends_no_email(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A DBnomics warning alone is not a problem: no email, exit 0.
+    from scripts.run_ingestion_worker import run_once
+
+    alerts = _stub_run(monkeypatch, pages=[], stale=[])
+    assert await run_once() == 0
+    assert alerts == []

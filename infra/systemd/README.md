@@ -51,8 +51,25 @@ pilot stock) has had no new value for more than 7 days. Each problem is a
 it often times out or rate-limits, and a missed fetch changes nothing users
 see, so its problems are `WARN:` lines that don't fail the run.
 
-Nothing sends a notification yet, so someone has to look. Wiring
-`OnFailure=` to an email or Slack alert is the next step.
+## Alert email
+
+A failed run also emails its `PAGE:` problems, with any `WARN:` lines,
+through the SMTP mailbox in `backend/.env` (`SMTP_HOST`, `SMTP_USER`,
+`SMTP_PASS`, ...), the same one support emails use. It goes to
+`OPS_ALERT_EMAIL` if that is set in `.env`, otherwise to the mailbox itself
+(`SMTP_FROM`, else `SMTP_USER`). A clean run sends nothing. A failing run
+emails every time, so a source that stays down sends at most four a day.
+
+To check delivery without waiting for a real failure (fetches nothing):
+
+```sh
+cd /var/www/talvrin-backend/app/backend
+/home/lennox/.local/bin/uv run python -m scripts.run_ingestion_worker --test-alert
+```
+
+It prints `Alert email sent to ...`, or `ALERT EMAIL FAILED ...` if the SMTP
+settings are wrong. If an email can't be sent, the run still fails as
+before and the `PAGE:` lines are still in the journal.
 
 ## Turning it off
 
