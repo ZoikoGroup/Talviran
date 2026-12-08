@@ -1,5 +1,5 @@
 """AI-001 A2: validates a model's raw text response before invoke_model
-hands it back to a caller. Four checks, all deterministic and cheap
+hands it back to a caller. Five checks, all deterministic and cheap
 (AI-001 §12.2 - a pattern-based perimeter scanner is explicitly
 defense-in-depth only, never the sole control; the primary control is
 that no recommendation output type exists for the model to be asked
@@ -44,6 +44,15 @@ for in the first place - see policy.allowed_output_type):
    live report run 2026-09-22 through both providers showed exactly this
    failure mode - both models added unsolicited "Recommendation:" /
    "makes sense for investors" framing to a factual-sounding prompt.
+5. Payment-frequency consistency - a sentence that names a payment
+   frequency and lists the recurring dates it falls on must list as many
+   dates as that frequency implies (annual 1, semi-annual 2, quarterly 4,
+   monthly 12). Seen in an exported dossier on 2026-12-07: "Dividend dates
+   for the instrument occur annually on March 7 and September 7" - two
+   dates, so semi-annual, and the numeric check can't see it because no
+   decimal is involved. Only recurring day-month dates count ("7 March",
+   "March 7th"); a date with a year ("7 March 2036") is a single
+   occurrence, not a schedule, and is ignored.
 
 gateway.invoke_model does exactly one regeneration attempt on failure,
 then rejects rather than serving invalid text (AI-001 §23).
@@ -149,6 +158,55 @@ _PERIMETER_PATTERNS = [
 ]
 
 
+_MONTH = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+_DAY = r"(?:[12]\d|3[01]|0?[1-9])(?:st|nd|rd|th)?"
+# A day-month pair in either order, not followed by a year (that would be
+# one dated occurrence, not a recurring schedule date).
+_RECURRING_DATE_PATTERN = re.compile(
+    rf"\b(?:{_DAY}\s+(?:of\s+)?{_MONTH}|{_MONTH}\s+{_DAY})\b(?!,?\s*\d{{4}})",
+    re.I,
+)
+# Checked in order: "semi-annually" must win over its "annually" suffix.
+_FREQUENCY_PATTERNS: list[tuple[str, int, re.Pattern[str]]] = [
+    (
+        "semi-annual",
+        2,
+        re.compile(r"\b(?:semi-?annual(?:ly)?|half-?yearly|twice (?:a|per|each) year)\b", re.I),
+    ),
+    ("quarterly", 4, re.compile(r"\bquarterly\b", re.I)),
+    ("monthly", 12, re.compile(r"\bmonthly\b", re.I)),
+    ("annual", 1, re.compile(r"\b(?:annual(?:ly)?|yearly|once (?:a|per|each) year)\b", re.I)),
+]
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+# Models write "semi‑annually" with a non-breaking hyphen (U+2011) as often
+# as with "-" - Groq's eval output does - and without this, "‑" is a word
+# boundary, so the text would read as "annually" and a correct answer fail.
+_HYPHEN_VARIANTS = re.compile("[‐‑‒–—−]")
+
+
+def _frequency_failures(text: str) -> list[str]:
+    failures: list[str] = []
+    for sentence in _SENTENCE_SPLIT.split(_HYPHEN_VARIANTS.sub("-", text)):
+        dates = {m.group(0).lower() for m in _RECURRING_DATE_PATTERN.finditer(sentence)}
+        if len(dates) < 2:
+            continue  # one date fits any frequency's wording; nothing to compare
+        for word, expected, pattern in _FREQUENCY_PATTERNS:
+            if pattern.search(sentence):
+                if len(dates) != expected:
+                    failures.append(
+                        f"says {word} but lists {len(dates)} dates: {sentence.strip()!r}"
+                    )
+                break
+    if not failures:
+        return []
+    return [f"payment frequency contradicts the dates given: {failures}"]
+
+
 @dataclass(frozen=True)
 class ValidationResult:
     is_valid: bool
@@ -210,4 +268,5 @@ def validate_response(
     reasons += _numeric_claim_failures(text, item_values=item_values)
     reasons += _completion_failures(text, finish_reason=finish_reason)
     reasons += _perimeter_failures(text)
+    reasons += _frequency_failures(text)
     return ValidationResult(is_valid=not reasons, failure_reasons=reasons)

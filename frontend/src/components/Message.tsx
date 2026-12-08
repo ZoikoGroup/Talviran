@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { getResearchEvidence, type EvidenceItem } from '@/lib/api'
+import { buildDossierHtml, sha256Hex } from '@/lib/dossier'
 import {
   Copy,
   Check,
@@ -365,124 +366,40 @@ export default function Message({
 
   const handleCopyMarkdown = () => {
     const assetHeader = effectiveTaggedAsset ? `### TARGET ASSET: ${effectiveTaggedAsset.name} (${effectiveTaggedAsset.symbol})\n\n` : ''
-    const citationFooter = parsedCitations.length > 0 ? `\n\n### AUDITED SOURCES & CITATIONS:\n` + parsedCitations.map(c => `- ${c.label} [${c.pill}]: ${c.url || c.meta || ''}`).join('\n') : ''
-    const fullText = `${assetHeader}${displayContent}${citationFooter}\n\n---\n*CONFIDENTIAL RESEARCH MEMORANDUM • TALVRIN EVIDENCE LAYER*`
+    const citationFooter = parsedCitations.length > 0 ? `\n\n### SOURCES:\n` + parsedCitations.map(c => `- ${c.label} [${c.pill}]: ${c.url || c.meta || ''}`).join('\n') : ''
+    const fullText = `${assetHeader}${displayContent}${citationFooter}\n\n---\n*Talvrin source-linked research. Factual information only, not investment advice.*`
     navigator.clipboard.writeText(fullText)
     setCopied(true)
-    toast.success('Research brief copied to clipboard with audit citations')
+    toast.success('Answer copied to clipboard with its sources')
     setTimeout(() => setCopied(false), 2000)
   }
 
-  const computeSha256Hex = async (text: string): Promise<string> => {
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
-    return Array.from(new Uint8Array(digest))
-      .map(b => b.toString(16).padStart(2, '0'))
-      .join('')
-      .toUpperCase()
-  }
-
   const generateDossierHtml = async () => {
-    const timestamp = new Date().toISOString()
-    const assetLabel = effectiveTaggedAsset ? `${effectiveTaggedAsset.name} (${effectiveTaggedAsset.symbol})` : 'Multi-Asset Sovereign Universe'
-    const docId = 'TAL-DOS-' + Math.random().toString(36).substring(2, 10).toUpperCase()
-    const shaFingerprint = await computeSha256Hex(displayContent + timestamp)
+    // The evidence bundle id comes from the stored message, so a chat
+    // reloaded later exports the same identifier as the live answer.
+    let evidenceBundleId: string | null = null
+    if (messageId) {
+      try {
+        evidenceBundleId = (await getResearchEvidence(messageId)).evidenceBundleId
+      } catch (err) {
+        console.error('Failed to load evidence bundle for export', err)
+      }
+    }
+    const subject = effectiveTaggedAsset
+      ? `${effectiveTaggedAsset.name} (${effectiveTaggedAsset.symbol})`
+      : parsedFacts?.title ?? null
 
-    // Column order must match the live in-app Evidence component's own
-    // field semantics (c.pill = freshness/verification status badge,
-    // c.meta = descriptive reference detail) - this table used to put
-    // c.pill under "Classification" and c.meta under "Verification State",
-    // so a source whose freshness was genuinely UNAVAILABLE showed that
-    // fact under the wrong header entirely, with the licence/publish-date
-    // text mislabeled as the "verification state" instead.
-    const citationsRows = parsedCitations.map(c => `
-      <tr>
-        <td><strong>${c.label}</strong></td>
-        <td><span class="badge">${c.pill}</span></td>
-        <td>${c.meta || 'Cryptographic Canonical Match'}</td>
-        <td>${c.url ? `<a href="${c.url}" target="_blank">Direct Link</a>` : 'Bitemporal SEC/DMO Archive'}</td>
-      </tr>
-    `).join('')
-
-    const citationsHtml = parsedCitations.length > 0
-      ? `
-        <div class="section-title">Statutory Citations & Verification Trail</div>
-        <table>
-          <thead>
-            <tr>
-              <th>Primary Source Authority</th>
-              <th>Verification State</th>
-              <th>Reference Detail</th>
-              <th>Registry URL / Access</th>
-            </tr>
-          </thead>
-          <tbody>${citationsRows}</tbody>
-        </table>
-      `
-      : ''
-
-    const safeContent = displayContent.replace(/</g, '&lt;').replace(/>/g, '&gt;')
-
-    return `
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <title>Talvrin Research Dossier - ${assetLabel}</title>
-        <style>
-          @page { size: A4; margin: 18mm; }
-          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #090d16; margin: 0; padding: 24px; font-size: 11pt; line-height: 1.5; }
-          .header { border-bottom: 2.5px solid #090d16; padding-bottom: 14px; margin-bottom: 24px; display: flex; justify-content: space-between; align-items: flex-end; }
-          .brand { font-size: 22pt; font-weight: 900; letter-spacing: -0.5px; color: #090d16; }
-          .subtitle { font-size: 9pt; color: #4b5563; text-transform: uppercase; letter-spacing: 1px; margin-top: 3px; font-weight: 600; }
-          .meta { font-size: 8.5pt; color: #6b7280; text-align: right; font-family: monospace; }
-          .badge-bar { display: flex; gap: 8px; margin-bottom: 20px; }
-          .badge { display: inline-block; padding: 3px 8px; font-size: 8.5pt; font-weight: 700; border-radius: 4px; background: #f3f4f6; color: #1f2937; border: 1px solid #e5e7eb; text-transform: uppercase; }
-          .badge-primary { background: #e0e7ff; color: #3730a3; border-color: #c7d2fe; }
-          .section-title { font-size: 12pt; font-weight: 800; border-bottom: 1.5px solid #d1d5db; padding-bottom: 4px; margin-top: 24px; margin-bottom: 12px; text-transform: uppercase; letter-spacing: 0.5px; color: #111827; }
-          .prose { white-space: pre-wrap; font-size: 10.5pt; line-height: 1.6; color: #1f2937; }
-          table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 8.5pt; }
-          th, td { border: 1px solid #d1d5db; padding: 7px 10px; text-align: left; }
-          th { background-color: #f9fafb; font-weight: 700; text-transform: uppercase; font-size: 8pt; color: #374151; }
-          .footer { margin-top: 40px; border-top: 1px solid #e5e7eb; padding-top: 14px; display: flex; justify-content: space-between; font-size: 8pt; color: #9ca3af; }
-        </style>
-      </head>
-      <body>
-        <div class="header">
-          <div>
-            <div class="brand">TALVRIN<span style="font-size: 12pt; vertical-align: super; font-weight: 400;">™</span></div>
-            <div class="subtitle">Public Markets Evidence Layer & Sovereign Research Dossier</div>
-          </div>
-          <div class="meta">
-            <div><strong>DOSSIER ID:</strong> ${docId}</div>
-            <div><strong>TIMESTAMP (UTC):</strong> ${timestamp}</div>
-            <div><strong>SHA-256 HASH:</strong> ${shaFingerprint}</div>
-          </div>
-        </div>
-
-        <div class="badge-bar">
-          <span class="badge badge-primary">EVIDENCE DOSSIER</span>
-          <span class="badge">SUBJECT: ${assetLabel}</span>
-          <span class="badge">MODEL: ${model || 'TALVRIN-CANONICAL-V1'}</span>
-          <span class="badge">STATUS: AUDITED</span>
-        </div>
-
-        <div class="section-title">Institutional Findings & Valuation Memorandum</div>
-        <div class="prose">${safeContent}</div>
-
-        ${citationsHtml}
-
-        <div class="footer">
-          <div>CONFIDENTIAL STATUTORY MEMORANDUM &bull; ISSUED BY TALVRIN PUBLIC MARKETS INTELLIGENCE</div>
-          <div>VERIFIED ZERO-IDOR &bull; CRYPTOGRAPHIC BITEMPORAL PROOF</div>
-        </div>
-
-        <script>
-          window.onload = function() {
-            window.print();
-          };
-        </script>
-      </body>
-      </html>
-    `
+    return buildDossierHtml({
+      findings: displayContent,
+      subject,
+      model: model ?? null,
+      facts: parsedFacts ?? null,
+      citations: parsedCitations,
+      note: parsedNote ?? null,
+      evidenceBundleId,
+      contentSha256: await sha256Hex(displayContent),
+      exportedAt: new Date().toISOString(),
+    })
   }
 
   const handleExportPDF = async () => {
@@ -501,7 +418,7 @@ export default function Message({
         printWindow.document.open()
         printWindow.document.write(html)
         printWindow.document.close()
-        toast.success('Institutional PDF dossier formatted and sent to print queue')
+        toast.success('Dossier opened for printing')
       } else {
         // Fallback: If popup was blocked by browser policy (Safari/Firefox/iOS), use hidden sandboxed iframe
         const iframe = document.createElement('iframe')
@@ -525,7 +442,7 @@ export default function Message({
               document.body.removeChild(iframe)
             }, 1000)
           }, 300)
-          toast.success('Institutional PDF dossier launched via direct print stream')
+          toast.success('Dossier opened for printing')
         } else {
           toast.error('Pop-up blocked. Please allow pop-ups for Talvrin to export PDF dossiers.')
         }
@@ -560,7 +477,7 @@ export default function Message({
           {isTyping && <span className="typing-cursor" aria-hidden="true" />}
         </div>
 
-        {/* Institutional Dossier Export & Action Toolbar */}
+        {/* Dossier export and copy toolbar */}
         {!isTyping && (
           <div className="mt-2.5 flex items-center gap-1.5 pt-1.5">
             <button

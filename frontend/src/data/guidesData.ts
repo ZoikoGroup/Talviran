@@ -80,16 +80,16 @@ export const GUIDE_TOPICS: GuideTopic[] = [
       },
       {
         id: 'exporting-dossiers',
-        title: 'Institutional Research Dossier & PDF Export',
-        badge: 'Statutory Export',
+        title: 'Research Dossier & PDF Export',
+        badge: 'PDF Export',
         content: [
-          'Transform any research finding into an audit-grade, compliance-ready investment memorandum with 1 click.',
+          'Turn any research answer into a printable, source-linked dossier with 1 click.',
           'Located in the action toolbar beneath every assistant message, users can export complete research packs or copy formatted text with source spans.',
         ],
         keyPoints: [
-          '1-Click Export Dossier (PDF): Generates a print-optimized, compliance-grade memorandum in A4 format with corporate branding, classification badges, and citation tables.',
-          'Cryptographic SHA-256 Hash: Automatically stamps a deterministic evidence fingerprint (e.g. TAL-DOS-7F3A9C12) guaranteeing that figures have not been altered.',
-          'Copy with Citations: Copies the entire structured memorandum to your clipboard with clean markdown headers and source citations.',
+          '1-Click Export Dossier (PDF): Generates a print-ready A4 dossier with the findings, the facts table, the freshness note and the source table.',
+          'Evidence Bundle & Findings Hash: Each dossier prints the evidence bundle ID behind the answer and a SHA-256 of the answer text, so the same answer always gives the same fingerprint.',
+          'Copy with Citations: Copies the answer to your clipboard with clean markdown headers and source citations.',
           'Monthly Quota Tracking: Respects account tier entitlements (Starter: 2/mo, Professional: 25/mo, Teams: 125/mo, Enterprise: 350/mo).',
         ],
       },
