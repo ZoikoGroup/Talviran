@@ -1,4 +1,4 @@
-﻿import { useState, useMemo, useEffect, useRef } from 'react'
+﻿import { useState, useMemo, useEffect } from 'react'
 import {
   ArrowLeft,
   Search,
@@ -31,11 +31,20 @@ import {
 } from '../data/globalAssets'
 import { useLiveMarket } from '../hooks/useLiveMarket'
 import { useLiveQuotes } from '../hooks/useLiveQuotes'
-import { mapToTradingViewSymbol } from './TradingViewWidget'
+import CompareSeriesChart from './CompareSeriesChart'
+import { escapeHtml } from '@/lib/dossier'
+import { getMarketSeries, type MarketSeries } from '@/lib/api'
+import {
+  buildComparison,
+  comparisonMarkdownTable,
+  formatChange,
+  formatSeriesValue,
+  seriesKeyFor,
+  type ChartMode,
+} from '@/lib/compareSeries'
 import { useEntitlement } from '../context/EntitlementContext'
 import { toast } from 'sonner'
 import SetAlertModal from './SetAlertModal'
-import { useTheme } from '../theme/ThemeContext'
 
 export interface ComparisonPageProps {
   onBackToHome?: () => void
@@ -204,9 +213,6 @@ export function ComparisonPage({
     [liveQuotes]
   )
 
-  // Real TradingView multi-symbol container
-  const tvContainerRef = useRef<HTMLDivElement>(null)
-
   // Keep activeChartSymbol in sync if symbol removed
   useEffect(() => {
     if (selectedSymbols.length === 0) {
@@ -216,72 +222,49 @@ export function ComparisonPage({
     }
   }, [selectedSymbols, activeChartSymbol])
 
-  const [chartStyle, setChartStyle] = useState<'2' | '10' | '1'>('2') // '2' is % Return Line (all curves full width), '10' is Baseline, '1' is Candlestick
-  const { theme } = useTheme()
-
-  // Embed verified live TradingView market comparison chart
+  // Compare's one history payload: the chart, its data table and every
+  // export read `comparison`, so they can't disagree (G05).
+  const [chartMode, setChartMode] = useState<ChartMode>('change')
+  const [chartDays, setChartDays] = useState(365)
+  const [seriesBySymbol, setSeriesBySymbol] = useState<Record<string, MarketSeries>>({})
+  const [seriesState, setSeriesState] = useState({ loading: false, failed: false })
   useEffect(() => {
-    const container = tvContainerRef.current
-    if (!container) return
-
-    if (!activeChartSymbol || selectedSymbols.length === 0) {
-      container.innerHTML = ''
+    if (selectedSymbols.length === 0) {
+      setSeriesBySymbol({})
       return
     }
-
-    container.innerHTML = '<div class="tradingview-widget-container__widget" style="height:100%;width:100%"></div>'
-
-    const primaryTvSymbol = mapToTradingViewSymbol(activeChartSymbol)
-
-    // Build secondary comparison symbols array with clean canonical TV structure
-    const otherSymbols = selectedSymbols.filter((s) => s !== activeChartSymbol)
-    const compareSymbolsConfig = otherSymbols.map((s) => ({
-      symbol: mapToTradingViewSymbol(s),
-      position: 'SameScale',
-    }))
-
-    const script = document.createElement('script')
-    script.type = 'text/javascript'
-    script.src = 'https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js'
-    script.async = true
-    script.innerHTML = JSON.stringify({
-      autosize: true,
-      symbol: primaryTvSymbol,
-      interval: 'D',
-      timezone: 'Etc/UTC',
-      theme,
-      style: chartStyle,
-      locale: 'en',
-      enable_publishing: false,
-      allow_symbol_change: true,
-      calendar: false,
-      support_host: 'https://www.tradingview.com',
-      hide_side_toolbar: false,
-      hide_top_toolbar: false,
-      hide_legend: false,
-      scaleMode: 'Percentage',
-      withdateranges: true,
-      range: 'YTD',
-      overrides: {
-        'mainSeriesProperties.priceAxisProperties.percentage': true,
-        'mainSeriesProperties.priceAxisProperties.log': false,
-        'mainSeriesProperties.baselineStyle.baselineValue': 0,
-        'mainSeriesProperties.baselineStyle.topLineColor': '#10b981',
-        'mainSeriesProperties.baselineStyle.bottomLineColor': '#ef4444',
-        'mainSeriesProperties.baselineStyle.topFillColor1': 'rgba(16, 185, 129, 0.12)',
-        'mainSeriesProperties.baselineStyle.topFillColor2': 'rgba(16, 185, 129, 0.02)',
-        'mainSeriesProperties.baselineStyle.bottomFillColor1': 'rgba(239, 68, 68, 0.02)',
-        'mainSeriesProperties.baselineStyle.bottomFillColor2': 'rgba(239, 68, 68, 0.12)',
-      },
-      compareSymbols: compareSymbolsConfig,
-    })
-
-    container.appendChild(script)
-
+    let cancelled = false
+    setSeriesState({ loading: true, failed: false })
+    const keyToSymbol = new Map(selectedSymbols.map((sym) => [seriesKeyFor(sym), sym]))
+    getMarketSeries([...keyToSymbol.keys()], chartDays)
+      .then((rows) => {
+        if (cancelled) return
+        const next: Record<string, MarketSeries> = {}
+        for (const row of rows) {
+          const sym = keyToSymbol.get(row.key)
+          if (sym) next[sym] = row
+        }
+        setSeriesBySymbol(next)
+        setSeriesState({ loading: false, failed: false })
+      })
+      .catch(() => {
+        if (!cancelled) setSeriesState({ loading: false, failed: true })
+      })
     return () => {
-      container.innerHTML = ''
+      cancelled = true
     }
-  }, [activeChartSymbol, selectedSymbols, chartStyle, theme])
+  }, [selectedSymbols, chartDays])
+  const comparison = useMemo(
+    () => buildComparison(selectedSymbols, seriesBySymbol),
+    [selectedSymbols, seriesBySymbol]
+  )
+  const colorBySymbol = useMemo(
+    () =>
+      Object.fromEntries(
+        selectedSymbols.map((sym, idx) => [sym, ASSET_COLORS[idx % ASSET_COLORS.length]])
+      ),
+    [selectedSymbols]
+  )
 
   const addSymbol = (sym: string) => {
     if (selectedSymbols.length >= 6) return
@@ -374,6 +357,23 @@ export function ComparisonPage({
     md += `- **Note:** Fundamental ratios below are not yet computed by Talvrin for any instrument and are shown as Not available rather than invented.\n\n`
     md += `---\n\n`
 
+    // The same payload the chart and its data table use (G05).
+    md += `## History (Talvrin stored data)\n\n`
+    md += `The same daily values the chart on the Compare page shows. Days without a value are left out, not filled in.\n\n`
+    if (comparison.series.length > 0) {
+      md += `| Instrument | First day | Value | Last day | Value | Change | Source |\n`
+      md += `| :--- | :--- | ---: | :--- | ---: | ---: | :--- |\n`
+      comparison.series.forEach((s) => {
+        md += `| ${s.symbol} | ${s.firstDate} | ${formatSeriesValue(s.first, s.unit, s.currencyCode)} | ${s.lastDate} | ${formatSeriesValue(s.last, s.unit, s.currencyCode)} | ${formatChange(s.changePct)} | ${s.source} |\n`
+      })
+      md += `\n`
+    }
+    if (comparison.unavailable.length > 0) {
+      md += `No Talvrin history for: ${comparison.unavailable.join(', ')}.\n\n`
+    }
+    md += comparisonMarkdownTable(comparison)
+    md += `\n---\n\n`
+
     md += `## 1. Cross-Sectional Financial Matrix\n\n`
     md += `| Vector / Metric | ${loadedAssets.map(a => a.symbol).join(' | ')} |\n`
     md += `| :--- | ${loadedAssets.map(() => ':---').join(' | ')} |\n`
@@ -460,6 +460,23 @@ export function ComparisonPage({
           </div>
         </div>
         <p style="font-size: 8.5pt; color: #64748b;">Fundamental ratios below are not yet computed by Talvrin for any instrument and are shown as "Not available" rather than invented.</p>
+
+        <h2>History (Talvrin stored data)</h2>
+        <p style="font-size: 8.5pt; color: #64748b;">The same daily values the chart on the Compare page shows. Days without a value are left out, not filled in.</p>
+        ${comparison.series.length === 0 ? '<p>No Talvrin history for these instruments.</p>' : `
+        <table>
+          <thead><tr><th>Instrument</th><th>First day</th><th>Value</th><th>Last day</th><th>Value</th><th>Change</th><th>Source</th></tr></thead>
+          <tbody>
+            ${comparison.series.map((s) => `<tr><td>${escapeHtml(s.symbol)}</td><td>${s.firstDate}</td><td>${escapeHtml(formatSeriesValue(s.first, s.unit, s.currencyCode))}</td><td>${s.lastDate}</td><td>${escapeHtml(formatSeriesValue(s.last, s.unit, s.currencyCode))}</td><td>${escapeHtml(formatChange(s.changePct))}</td><td>${escapeHtml(s.source)}</td></tr>`).join('')}
+          </tbody>
+        </table>
+        <table>
+          <thead><tr><th>Date</th>${comparison.series.map((s) => `<th>${escapeHtml(s.symbol)}</th>`).join('')}</tr></thead>
+          <tbody>
+            ${comparison.rows.map((r) => `<tr><td>${r.date}</td>${comparison.series.map((s) => `<td>${escapeHtml(formatSeriesValue(r.values[s.symbol], s.unit, s.currencyCode))}</td>`).join('')}</tr>`).join('')}
+          </tbody>
+        </table>`}
+        ${comparison.unavailable.length > 0 ? `<p>No Talvrin history for: ${escapeHtml(comparison.unavailable.join(', '))}.</p>` : ''}
 
         <h2>1. Cross-Sectional Vector Comparison</h2>
         <table>
@@ -604,7 +621,7 @@ export function ComparisonPage({
 
                 <button
                   onClick={() => {
-                    const exportData = JSON.stringify(loadedAssets, null, 2)
+                    const exportData = JSON.stringify({ instruments: loadedAssets, history: comparison }, null, 2)
                     const blob = new Blob([exportData], { type: 'application/json' })
                     const url = URL.createObjectURL(blob)
                     const a = document.createElement('a')
@@ -761,107 +778,44 @@ export function ComparisonPage({
           </div>
         ) : (
           <>
-        {/* Live Institutional TradingView Chart Embed with Instrument Switcher */}
+        {/* Chart and data table from Talvrin's own stored history (G05). It
+            used to be an embedded TradingView chart whose third-party,
+            15-minute-delayed prices disagreed with the cards below. */}
         <div className="p-4 rounded-xl bg-card/80 border border-border shadow-xl space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 min-w-0">
               <LineChart className="w-4 h-4 text-indigo-400 shrink-0" />
-              <div className="flex items-baseline gap-2 flex-wrap">
-                <h2 className="text-xs font-bold uppercase tracking-wider text-foreground">
-                  Multi-Instrument Comparative Overlay
-                </h2>
-                <span className="text-[10.5px] text-muted-foreground">
-                  (Base: <strong className="text-indigo-400">{activeChartSymbol}</strong> &bull; Overlaid: {selectedSymbols.filter(s => s !== activeChartSymbol).join(', ') || 'None'})
-                </span>
-              </div>
+              <h2 className="text-xs font-bold uppercase tracking-wider text-foreground">
+                Price and yield history
+              </h2>
             </div>
-
-            {/* Instrument switcher buttons and Color Legend */}
-            <div className="flex items-center gap-2.5 flex-wrap">
-              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-card border border-border text-xs flex-wrap">
-                <span className="text-[11px] text-muted-foreground font-medium">Legend:</span>
-                {loadedAssets.map((asset, idx) => {
-                  const color = ASSET_COLORS[idx % ASSET_COLORS.length]
-                  const isBase = activeChartSymbol === asset.symbol
-                  return (
-                    <div
-                      key={asset.symbol}
-                      className="flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-semibold"
-                      style={{
-                        backgroundColor: `${color}18`,
-                        border: `1px solid ${color}45`,
-                        color: color,
-                      }}
-                    >
-                      <span className="w-2 h-2 rounded-full" style={{ backgroundColor: color }} />
-                      <span>{asset.symbol}</span>
-                      {isBase && <span className="text-[9.5px] uppercase font-bold opacity-80">(Base)</span>}
-                    </div>
-                  )
-                })}
-              </div>
-
-              {/* Format Toggle: % Return Line vs Baseline vs Candlestick */}
-              <div className="flex items-center gap-1 bg-card/90 p-1 rounded-lg border border-border">
-                <button
-                  onClick={() => setChartStyle('2')}
-                  className={`px-2.5 py-0.5 text-xs font-semibold rounded transition-all ${
-                    chartStyle === '2'
-                      ? 'bg-indigo-600 text-white shadow-sm ring-1 ring-indigo-400/50'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                  title="Normalized % return line overlay across all assets from 0.00% baseline"
-                >
-                  % Return Line (All Assets)
-                </button>
-                <button
-                  onClick={() => setChartStyle('10')}
-                  className={`px-2.5 py-0.5 text-xs font-semibold rounded transition-all ${
-                    chartStyle === '10'
-                      ? 'bg-indigo-600 text-white shadow-sm ring-1 ring-indigo-400/50'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                  title="Baseline mode: green/red fill above/below reference level"
-                >
-                  Baseline Fill
-                </button>
-                <button
-                  onClick={() => setChartStyle('1')}
-                  className={`px-2.5 py-0.5 text-xs font-semibold rounded transition-all ${
-                    chartStyle === '1'
-                      ? 'bg-indigo-600 text-white shadow-sm'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                  title="Candlestick base with relative overlay lines"
-                >
-                  Candles
-                </button>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <span className="text-[11px] text-muted-foreground font-medium">Base:</span>
-                <div className="flex items-center gap-1 bg-card/90 p-1 rounded-lg border border-border flex-wrap">
-                  {loadedAssets.map((asset) => (
-                    <button
-                      key={asset.symbol}
-                      onClick={() => setActiveChartSymbol(asset.symbol)}
-                      className={`px-2.5 py-0.5 text-xs font-semibold rounded transition-all ${
-                        activeChartSymbol === asset.symbol
-                          ? 'bg-indigo-600 text-white shadow-sm ring-1 ring-indigo-400/50'
-                          : 'text-muted-foreground hover:text-foreground'
-                      }`}
-                    >
-                      {asset.symbol}
-                    </button>
-                  ))}
-                </div>
-              </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {loadedAssets.map((asset) => {
+                const color = colorBySymbol[asset.symbol]
+                return (
+                  <div
+                    key={asset.symbol}
+                    className="flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-semibold"
+                    style={{ backgroundColor: `${color}18`, border: `1px solid ${color}45`, color }}
+                  >
+                    <span className="w-2 h-2 rounded-full" style={{ backgroundColor: color }} />
+                    <span>{asset.symbol}</span>
+                  </div>
+                )
+              })}
             </div>
           </div>
 
-          <div className="w-full h-[420px] rounded-lg overflow-hidden bg-background border border-border/80 relative">
-            <div ref={tvContainerRef} className="tradingview-widget-container h-full w-full" />
-          </div>
+          <CompareSeriesChart
+            payload={comparison}
+            colors={colorBySymbol}
+            mode={chartMode}
+            onModeChange={setChartMode}
+            days={chartDays}
+            onDaysChange={setChartDays}
+            loading={seriesState.loading}
+            failed={seriesState.failed}
+          />
         </div>
 
         {/* Real-Time Market Cards with Live WebSocket Ticks (Up to 6) */}

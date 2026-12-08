@@ -972,6 +972,48 @@ export const getBenchmarkQuotes = (): Promise<BenchmarkQuote[]> =>
     }))
   )
 
+// ------------------------------------------------------------------- series
+
+export interface SeriesPoint {
+  date: string
+  value: string
+}
+
+export interface MarketSeries {
+  key: string
+  available: boolean
+  unit: string | null
+  currencyCode: string | null
+  source: string | null
+  points: SeriesPoint[]
+}
+
+interface MarketSeriesWire {
+  key: string
+  available: boolean
+  unit: string | null
+  currency_code: string | null
+  source: string | null
+  points: SeriesPoint[]
+}
+
+/** Daily history from the same facts chat and the quote overlays read.
+ * `keys` are benchmark symbols ("UK 10Y Gilt") or exchange tickers
+ * ("NASDAQ:AAPL"); a day with no fact is absent, never filled in. */
+export const getMarketSeries = (keys: string[], days: number): Promise<MarketSeries[]> =>
+  apiFetch<MarketSeriesWire[]>(
+    `/api/v1/market/series?keys=${encodeURIComponent(keys.join(','))}&days=${days}`
+  ).then((rows) =>
+    rows.map((r) => ({
+      key: r.key,
+      available: r.available,
+      unit: r.unit,
+      currencyCode: r.currency_code,
+      source: r.source,
+      points: r.points,
+    }))
+  )
+
 export const listInstruments = (cursor?: string): Promise<Page<ReferenceInstrument>> =>
   apiFetch<PageWire<InstrumentWire>>(
     `/api/v1/instruments${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`

@@ -3074,6 +3074,84 @@
         "title": "RuleOut",
         "type": "object"
       },
+      "SeriesOut": {
+        "description": "One key's daily history from GET /api/v1/market/series. `points`\nholds only days Talvrin has a fact for, oldest first; a missing day is\nabsent, never filled in. `available` is false (and points empty) for an\nunknown key, denied display rights, or no data in the window.",
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "currency_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency Code"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "points": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SeriesPointOut"
+            },
+            "title": "Points",
+            "type": "array"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          }
+        },
+        "required": [
+          "key",
+          "available"
+        ],
+        "title": "SeriesOut",
+        "type": "object"
+      },
+      "SeriesPointOut": {
+        "properties": {
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "value"
+        ],
+        "title": "SeriesPointOut",
+        "type": "object"
+      },
       "ShareIn": {
         "properties": {
           "expires_at": {
@@ -5384,6 +5462,67 @@
           }
         },
         "summary": "Get Equity Quotes",
+        "tags": [
+          "market"
+        ]
+      }
+    },
+    "/api/v1/market/series": {
+      "get": {
+        "description": "Daily history for Compare's chart, table and exports - one payload\nfor all three (G05).",
+        "operationId": "get_series_api_v1_market_series_get",
+        "parameters": [
+          {
+            "description": "Comma-separated benchmark symbols or exchange-qualified tickers, e.g. 'UK 10Y Gilt,NASDAQ:AAPL'.",
+            "in": "query",
+            "name": "keys",
+            "required": true,
+            "schema": {
+              "description": "Comma-separated benchmark symbols or exchange-qualified tickers, e.g. 'UK 10Y Gilt,NASDAQ:AAPL'.",
+              "title": "Keys",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": 365,
+              "maximum": 3650,
+              "minimum": 1,
+              "title": "Days",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SeriesOut"
+                  },
+                  "title": "Response Get Series Api V1 Market Series Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Series",
         "tags": [
           "market"
         ]

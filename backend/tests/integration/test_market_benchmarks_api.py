@@ -128,3 +128,50 @@ async def test_a_single_day_has_no_change(
     row = _by_symbol(await client.get("/api/v1/market/benchmarks"))["UK 10Y Gilt"]
     assert row["change"] is None
     assert row["direction"] is None
+
+
+async def test_series_returns_only_days_with_facts_oldest_first(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """G05 / V04: a missing day is absent, never filled in or zeroed."""
+    await _allow_display(db_session, "boe.yield-curve")
+    today = dt.datetime.now(dt.UTC).date()
+    db_session.add(_uk_10y(today - dt.timedelta(days=4), "5.0"))
+    db_session.add(_uk_10y(today - dt.timedelta(days=1), "5.1"))  # days 3 and 2 missing
+    await db_session.commit()
+
+    response = await client.get(
+        "/api/v1/market/series", params={"keys": "UK 10Y Gilt,NOPE", "days": 30}
+    )
+    assert response.status_code == 200, response.text
+    uk, unknown = response.json()
+    assert uk["available"] is True
+    assert uk["unit"] == "PERCENT"
+    assert uk["points"] == [
+        {"date": (today - dt.timedelta(days=4)).isoformat(), "value": "5.0"},
+        {"date": (today - dt.timedelta(days=1)).isoformat(), "value": "5.1"},
+    ]
+    assert unknown == {
+        "key": "NOPE", "available": False, "unit": None, "currency_code": None,
+        "source": None, "points": [],
+    }
+
+
+async def test_series_respects_the_window_and_display_rights(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    today = dt.datetime.now(dt.UTC).date()
+    db_session.add(_uk_10y(today - dt.timedelta(days=40), "4.9"))
+    await db_session.commit()
+
+    denied = await client.get("/api/v1/market/series", params={"keys": "UK 10Y Gilt"})
+    assert denied.json()[0]["available"] is False  # no rights seeded: fail closed
+
+    await _allow_display(db_session, "boe.yield-curve")
+    await db_session.commit()
+    narrow = await client.get(
+        "/api/v1/market/series", params={"keys": "UK 10Y Gilt", "days": 30}
+    )
+    assert narrow.json()[0]["available"] is False  # only fact is outside the window
+    wide = await client.get("/api/v1/market/series", params={"keys": "UK 10Y Gilt", "days": 60})
+    assert [p["value"] for p in wide.json()[0]["points"]] == ["4.9"]

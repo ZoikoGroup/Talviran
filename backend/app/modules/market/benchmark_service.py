@@ -132,7 +132,7 @@ def format_benchmark_change(quote: BenchmarkQuote) -> str | None:
     return f"{arrow} {abs(delta):.4f}"
 
 
-async def _display_allowed(session: AsyncSession, rights_profile_code: str) -> bool:
+async def display_allowed(session: AsyncSession, rights_profile_code: str) -> bool:
     profile_id = (
         await session.execute(
             select(RightsProfile.id).where(RightsProfile.code == rights_profile_code)
@@ -177,7 +177,7 @@ async def get_benchmark_quotes(
             out[symbol] = None
             continue
         if spec.rights_profile_code not in allowed:
-            allowed[spec.rights_profile_code] = await _display_allowed(
+            allowed[spec.rights_profile_code] = await display_allowed(
                 session, spec.rights_profile_code
             )
         if not allowed[spec.rights_profile_code]:

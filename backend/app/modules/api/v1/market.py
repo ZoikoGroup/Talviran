@@ -1,8 +1,13 @@
 from fastapi import APIRouter, Query
 
 from app.modules.api.v1.deps import SessionDep
-from app.modules.market import benchmark_service, quote_service
-from app.modules.market.schemas import BenchmarkQuoteOut, EquityQuoteOut
+from app.modules.market import benchmark_service, quote_service, series_service
+from app.modules.market.schemas import (
+    BenchmarkQuoteOut,
+    EquityQuoteOut,
+    SeriesOut,
+    SeriesPointOut,
+)
 
 router = APIRouter(prefix="/market", tags=["market"])
 
@@ -67,3 +72,40 @@ async def get_benchmark_quotes(session: SessionDep) -> list[BenchmarkQuoteOut]:
             )
         )
     return out
+
+
+_MAX_SERIES_KEYS = 6  # Compare charts at most six instruments
+
+
+@router.get("/series", response_model=list[SeriesOut])
+async def get_series(
+    session: SessionDep,
+    keys: str = Query(
+        ...,
+        description=(
+            "Comma-separated benchmark symbols or exchange-qualified tickers, "
+            "e.g. 'UK 10Y Gilt,NASDAQ:AAPL'."
+        ),
+    ),
+    days: int = Query(365, ge=1, le=series_service.MAX_DAYS),
+) -> list[SeriesOut]:
+    """Daily history for Compare's chart, table and exports - one payload
+    for all three (G05)."""
+    requested = [k.strip() for k in keys.split(",") if k.strip()][:_MAX_SERIES_KEYS]
+    found = await series_service.get_series(session, keys=requested, days=days)
+    return [
+        SeriesOut(key=key, available=False)
+        if series is None
+        else SeriesOut(
+            key=key,
+            available=True,
+            unit=series.unit,
+            currency_code=series.currency_code,
+            source=series.source,
+            points=[
+                SeriesPointOut(date=p.date.isoformat(), value=str(p.value))
+                for p in series.points
+            ],
+        )
+        for key, series in found.items()
+    ]

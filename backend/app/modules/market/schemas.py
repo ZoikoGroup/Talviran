@@ -41,3 +41,22 @@ class BenchmarkQuoteOut(BaseModel):
     source: str | None = None
     change: str | None = None
     direction: str | None = None
+
+
+class SeriesPointOut(BaseModel):
+    date: str
+    value: str
+
+
+class SeriesOut(BaseModel):
+    """One key's daily history from GET /api/v1/market/series. `points`
+    holds only days Talvrin has a fact for, oldest first; a missing day is
+    absent, never filled in. `available` is false (and points empty) for an
+    unknown key, denied display rights, or no data in the window."""
+
+    key: str
+    available: bool
+    unit: str | None = None
+    currency_code: str | None = None
+    source: str | None = None
+    points: list[SeriesPointOut] = []
