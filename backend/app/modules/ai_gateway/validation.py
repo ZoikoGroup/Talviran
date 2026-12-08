@@ -1,5 +1,5 @@
 """AI-001 A2: validates a model's raw text response before invoke_model
-hands it back to a caller. Five checks, all deterministic and cheap
+hands it back to a caller. Six checks, all deterministic and cheap
 (AI-001 §12.2 - a pattern-based perimeter scanner is explicitly
 defense-in-depth only, never the sole control; the primary control is
 that no recommendation output type exists for the model to be asked
@@ -55,6 +55,13 @@ for in the first place - see policy.allowed_output_type):
    the next day's dossier wrote "annually on 7 March and September". A
    date with a year ("7 March 2036", "March 2036") is a single
    occurrence, not a schedule, and is ignored.
+6. Date binding - every full date in the response (2036-03-07, 7 March
+   2036, March 7, 2036) must appear somewhere in the grounded prompt the
+   model was given (evidence_text). Seen live on 2026-12-08: "redemption
+   date ... 2007-03-07, based on 2036-03-07" - an invented date next to
+   the real one, invisible to check 2 because a date has no decimal.
+   Matched on the calendar date, not the spelling, so a model may rewrite
+   "2036-03-07" as "7 March 2036". Skipped when no evidence text is given.
 
 gateway.invoke_model does exactly one regeneration attempt on failure,
 then rejects rather than serving invalid text (AI-001 §23).
@@ -241,6 +248,53 @@ def _frequency_failures(text: str) -> list[str]:
     return [f"payment frequency contradicts the dates given: {failures}"]
 
 
+# A full calendar date the reader would take at face value: ISO
+# ("2036-03-07", also inside a timestamp), day-month-year ("7 March 2036")
+# or month-day-year ("March 7, 2036"). Month-year and bare years aren't
+# checked: "the 2036 gilt" and "March 2036" are too loose to bind.
+_ISO_DATE_PATTERN = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
+_DAY_MONTH_YEAR_PATTERN = re.compile(
+    rf"\b({_DAY})\s+(?:of\s+)?({_MONTH})\.?,?\s+(\d{{4}})\b", re.I
+)
+_MONTH_DAY_YEAR_PATTERN = re.compile(rf"\b({_MONTH})\.?\s+({_DAY}),?\s+(\d{{4}})\b", re.I)
+_MONTH_NUMBERS = {
+    name: number
+    for number, name in enumerate(
+        ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"),
+        start=1,
+    )
+}
+
+
+def _full_dates(text: str) -> dict[tuple[int, int, int], str]:
+    """Every full date in the text as (year, month, day), mapped to how it
+    was written."""
+    found: dict[tuple[int, int, int], str] = {}
+    for m in _ISO_DATE_PATTERN.finditer(text):
+        found[(int(m.group(1)), int(m.group(2)), int(m.group(3)))] = m.group(0)
+    for m in _DAY_MONTH_YEAR_PATTERN.finditer(text):
+        day = int(m.group(1).rstrip("stndrh"))
+        month = _MONTH_NUMBERS[m.group(2)[:3].lower()]
+        found[(int(m.group(3)), month, day)] = m.group(0)
+    for m in _MONTH_DAY_YEAR_PATTERN.finditer(text):
+        day = int(m.group(2).rstrip("stndrh"))
+        month = _MONTH_NUMBERS[m.group(1)[:3].lower()]
+        found[(int(m.group(3)), month, day)] = m.group(0)
+    return found
+
+
+def _date_failures(text: str, *, evidence_text: str | None) -> list[str]:
+    if evidence_text is None:
+        return []
+    known = _full_dates(evidence_text)
+    unsupported = [
+        written for date, written in _full_dates(text).items() if date not in known
+    ]
+    if not unsupported:
+        return []
+    return [f"date(s) not found anywhere in the evidence: {unsupported}"]
+
+
 @dataclass(frozen=True)
 class ValidationResult:
     is_valid: bool
@@ -297,10 +351,12 @@ def validate_response(
     evidence_item_count: int,
     item_values: Sequence[Mapping[str, object]] = (),
     finish_reason: str | None = None,
+    evidence_text: str | None = None,
 ) -> ValidationResult:
     reasons = _citation_failures(text, evidence_item_count=evidence_item_count)
     reasons += _numeric_claim_failures(text, item_values=item_values)
     reasons += _completion_failures(text, finish_reason=finish_reason)
     reasons += _perimeter_failures(text)
     reasons += _frequency_failures(text)
+    reasons += _date_failures(text, evidence_text=evidence_text)
     return ValidationResult(is_valid=not reasons, failure_reasons=reasons)
