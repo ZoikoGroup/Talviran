@@ -363,6 +363,9 @@ export default function Message({
   }
 
   const visibleText = displayContent.slice(0, typedLength)
+  // A dossier documents an answer's evidence. A reply with no facts and no
+  // sources (the advice refusal, a greeting, an error) has none to export.
+  const hasEvidence = parsedFacts != null || parsedCitations.length > 0
 
   const handleCopyMarkdown = () => {
     const assetHeader = effectiveTaggedAsset ? `### TARGET ASSET: ${effectiveTaggedAsset.name} (${effectiveTaggedAsset.symbol})\n\n` : ''
@@ -489,15 +492,17 @@ export default function Message({
               <span>{copied ? 'Copied' : 'Copy'}</span>
             </button>
 
+            {hasEvidence && (
             <button
               onClick={handleExportPDF}
               disabled={isExporting}
-              title="Generate institutional PDF evidence dossier with SHA-256 audit fingerprint"
+              title="Open this answer, its facts and its sources as a printable dossier"
               className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/10 hover:bg-primary/20 px-2 py-0.5 text-[11px] font-medium text-primary hover:text-primary-foreground transition cursor-pointer"
             >
               <FileDown className="h-3 w-3" />
               <span>Export Dossier (PDF)</span>
             </button>
+            )}
 
             {effectiveTaggedAsset && (
               <span className="ml-auto text-[10.5px] font-mono text-muted-foreground/70 hidden sm:inline">

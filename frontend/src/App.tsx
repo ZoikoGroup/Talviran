@@ -117,14 +117,15 @@ const newChat = (projectId: string | null = null): ChatRecord => ({
   projectId,
 })
 
-/** A stored message only ever carries a role and plain text — the rich
- * facts table / citations a fresh answer renders with are computed at
- * request time and never written back, so a reloaded history necessarily
- * shows past assistant turns as plain text. */
-const toDisplayMessage = (m: ChatMessageWire): ChatMessage => ({
-  role: m.role.toLowerCase() === 'user' ? 'user' : 'assistant',
-  text: m.content,
-})
+/** A reloaded message. Its facts and citations ride in the stored text's
+ * trailing METADATA comment, which Message.tsx parses. An assistant message
+ * keeps its id, the same id GET /research/{id}/evidence takes, so a dossier
+ * exported from a reopened chat names the same evidence bundle as one
+ * exported from the live answer. */
+const toDisplayMessage = (m: ChatMessageWire): ChatMessage =>
+  m.role.toLowerCase() === 'user'
+    ? { role: 'user', text: m.content }
+    : { role: 'assistant', text: m.content, messageId: m.id }
 
 export default function App() {
   const navigate = useNavigate()
