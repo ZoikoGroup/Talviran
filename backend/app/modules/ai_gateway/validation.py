@@ -16,7 +16,7 @@ for in the first place - see policy.allowed_output_type):
    correctly-in-range citation. For each `[N]` marker, every decimal
    number in the text between it and the previous marker (its "claim
    window") must match - within a small rounding tolerance, since the
-   grounding instruction asks the model to round to 4 decimal places for
+   grounding instruction asks the model to round to at most 4 decimal places for
    readability - a numeric value actually present in evidence item N's
    own value dict. A number is only checked if it contains a decimal
    point: bare integers are overwhelmingly years/dates/list markers in
@@ -73,7 +73,7 @@ _DECIMAL_NUMBER_PATTERN = re.compile(r"-?\d[\d,]*\.\d+")
 _TIME_OF_DAY_PATTERN = re.compile(r"\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?")
 
 # A rounding tolerance, not a hallucination threshold: the grounding
-# instruction tells the model to round to 4 decimal places, so a number
+# instruction tells the model to round to at most 4 decimal places, so a number
 # that's a faithful rounding of a real evidence value must never fail this
 # check. Relative so it scales with large values (market cap-style figures)
 # as well as small ones (a 0.0710 DV01).

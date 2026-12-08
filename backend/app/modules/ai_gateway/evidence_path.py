@@ -41,9 +41,15 @@ _GROUNDING_INSTRUCTION = (
     # date at all. Each item already carries its effective/as-of time.
     "Whenever you state a value, also state the date it applies to (the day, "
     "not the time of day), taken from that evidence item's effective or as-of time. "
+    # 2026-12-08 export: a nine-tenor curve answer repeated "as of
+    # 2026-12-07" after every value and wrote "4.2800 percent".
+    "When several values share the same date, state that date once for the "
+    "group, not after each value; every value still keeps its own citation. "
     "Format your response professionally: use bold headings for different sections, "
     "write in structured paragraphs instead of raw bullet lists, "
-    "and round long decimals to 4 decimal places for readability. "
+    "and round long decimals to at most 4 decimal places for readability. "
+    "Write numbers the way a reader expects: drop trailing zeros (4.2800 becomes "
+    "4.28) and write percentages with the % sign (4.28%), not the word percent. "
     "DO NOT output markdown tables; the system already renders a structured facts "
     "table separately, so provide only a brief prose summary."
 )
