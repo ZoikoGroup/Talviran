@@ -50,8 +50,10 @@ for in the first place - see policy.allowed_output_type):
    monthly 12). Seen in an exported dossier on 2026-12-07: "Dividend dates
    for the instrument occur annually on March 7 and September 7" - two
    dates, so semi-annual, and the numeric check can't see it because no
-   decimal is involved. Only recurring day-month dates count ("7 March",
-   "March 7th"); a date with a year ("7 March 2036") is a single
+   decimal is involved. What is counted is distinct months: a day-month
+   date ("7 March", "March 7th") or a full month name on its own, because
+   the next day's dossier wrote "annually on 7 March and September". A
+   date with a year ("7 March 2036", "March 2036") is a single
    occurrence, not a schedule, and is ignored.
 
 gateway.invoke_model does exactly one regeneration attempt on failure,
@@ -189,17 +191,49 @@ _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
 _HYPHEN_VARIANTS = re.compile("[‐‑‒–—−]")
 
 
+# A one-off date with a year - "7 March 2036", "March 7, 2036", "March
+# 2036" - names an occurrence, not a point in a schedule. Blanked out
+# before months are counted.
+_DATED_OCCURRENCE_PATTERN = re.compile(
+    rf"\b(?:{_DAY}\s+(?:of\s+)?{_MONTH}\.?,?\s+\d{{4}}|{_MONTH}\.?\s+(?:{_DAY},?\s+)?\d{{4}})\b",
+    re.I,
+)
+_MONTH_PATTERN = re.compile(rf"\b{_MONTH}\b", re.I)
+# A month named on its own, with no day: "7 March and September" lists two
+# payment months, though only one has a day. Full names only, and never
+# "May", which is far more often the verb.
+_BARE_MONTH_PATTERN = re.compile(
+    r"\b(?:january|february|march|april|june|july|august|september|october|"
+    r"november|december)\b",
+    re.I,
+)
+
+
+def _schedule_months(sentence: str) -> set[str]:
+    """The distinct months a sentence lists as recurring dates, each as its
+    first three letters."""
+    undated = _DATED_OCCURRENCE_PATTERN.sub(" ", sentence)
+    months = set()
+    for date in _RECURRING_DATE_PATTERN.finditer(undated):
+        month = _MONTH_PATTERN.search(date.group(0))
+        if month:
+            months.add(month.group(0)[:3].lower())
+    months.update(m.group(0)[:3].lower() for m in _BARE_MONTH_PATTERN.finditer(undated))
+    return months
+
+
 def _frequency_failures(text: str) -> list[str]:
     failures: list[str] = []
     for sentence in _SENTENCE_SPLIT.split(_HYPHEN_VARIANTS.sub("-", text)):
-        dates = {m.group(0).lower() for m in _RECURRING_DATE_PATTERN.finditer(sentence)}
-        if len(dates) < 2:
-            continue  # one date fits any frequency's wording; nothing to compare
+        months = _schedule_months(sentence)
+        if len(months) < 2:
+            continue  # one month fits any frequency's wording; nothing to compare
         for word, expected, pattern in _FREQUENCY_PATTERNS:
             if pattern.search(sentence):
-                if len(dates) != expected:
+                if len(months) != expected:
                     failures.append(
-                        f"says {word} but lists {len(dates)} dates: {sentence.strip()!r}"
+                        f"says {word} but lists {len(months)} payment months: "
+                        f"{sentence.strip()!r}"
                     )
                 break
     if not failures:
