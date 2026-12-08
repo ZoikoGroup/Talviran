@@ -54,9 +54,14 @@ def build_alert_email(
     finished_at: dt.datetime,
     host: str,
     how_to_check: str,
+    test: bool = False,
 ) -> AlertEmail:
     count = len(problems)
-    subject = f"[Talvrin] {job}: {count} problem{'s' if count != 1 else ''}"
+    subject = (
+        f"[Talvrin] {job}: test alert, nothing is wrong"
+        if test
+        else f"[Talvrin] {job}: {count} problem{'s' if count != 1 else ''}"
+    )
 
     def items(lines: Sequence[str]) -> str:
         return "".join(f"<li>{html.escape(line)}</li>" for line in lines)
@@ -64,11 +69,16 @@ def build_alert_email(
     warnings_html = (
         f"<p>Warnings (not paged):</p><ul>{items(warnings)}</ul>" if warnings else ""
     )
+    where = f"<b>{html.escape(host)}</b> at {finished_at:%Y-%m-%d %H:%M} UTC"
+    opening = (
+        f"<p>Test alert for {html.escape(job)}, sent from {where}. "
+        "Alert email delivery works; nothing is wrong.</p>"
+        if test
+        else f"<p>{html.escape(job)} finished on {where} with {count} problem"
+        f"{'s' if count != 1 else ''}:</p><ul>{items(problems)}</ul>"
+    )
     body = (
-        f"<p>{html.escape(job)} finished on <b>{html.escape(host)}</b> at "
-        f"{finished_at:%Y-%m-%d %H:%M} UTC with {count} problem"
-        f"{'s' if count != 1 else ''}:</p>"
-        f"<ul>{items(problems)}</ul>"
+        f"{opening}"
         f"{warnings_html}"
         f"<p>To see the full run log on the server:</p>"
         f"<pre>{html.escape(how_to_check)}</pre>"
@@ -83,6 +93,7 @@ async def send_ops_alert(
     problems: Sequence[str],
     warnings: Sequence[str] = (),
     how_to_check: str,
+    test: bool = False,
 ) -> bool:
     settings = get_settings()
     recipient = alert_recipient(settings)
@@ -99,6 +110,7 @@ async def send_ops_alert(
         finished_at=dt.datetime.now(dt.UTC),
         host=socket.gethostname(),
         how_to_check=how_to_check,
+        test=test,
     )
     # smtplib blocks; keep it off the event loop.
     sent = await asyncio.to_thread(

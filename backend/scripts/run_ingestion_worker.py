@@ -529,9 +529,10 @@ async def send_test_alert() -> int:
     """--test-alert: one email with a made-up problem, to prove delivery
     works end to end without waiting for a real failure."""
     sent = await send_ops_alert(
-        job=f"{ALERT_JOB_NAME} (TEST - nothing is wrong)",
+        job=ALERT_JOB_NAME,
         problems=["This is a test alert sent with --test-alert. No action needed."],
         how_to_check=ALERT_HOW_TO_CHECK,
+        test=True,
     )
     return 0 if sent else 1
 

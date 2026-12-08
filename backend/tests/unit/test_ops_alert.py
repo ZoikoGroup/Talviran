@@ -78,3 +78,13 @@ async def test_no_recipient_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(_ops_alert, "send_transactional_email",
                         lambda *a: pytest.fail("must not send without a recipient"))
     assert await send_ops_alert(job="Job", problems=["p"], how_to_check="c") is False
+
+
+def test_a_test_alert_does_not_say_problem_in_its_subject() -> None:
+    email = build_alert_email(
+        job="Market-data refresh", problems=["test"], finished_at=_FINISHED, host="h",
+        how_to_check="c", test=True,
+    )
+    assert email.subject == "[Talvrin] Market-data refresh: test alert, nothing is wrong"
+    assert "nothing is wrong" in email.html_body
+    assert "problem" not in email.html_body.split("To see")[0]
