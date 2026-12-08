@@ -228,44 +228,12 @@ async def get_dashboard_overview(
     # indistinguishable from real account data once returned by this API
     # (2026-11-20 UAT gap analysis, T24).
 
-    # 3. Canonical Economic Calendar
-    calendar_events = [
-        DashboardEconomicEvent(
-            date=now.strftime("%d %b"),
-            time="13:30",
-            flag="🇺🇸",
-            code="US",
-            event="Initial Jobless Claims (DOL)",
-        ),
-        DashboardEconomicEvent(
-            date=now.strftime("%d %b"),
-            time="15:00",
-            flag="🇺🇸",
-            code="US",
-            event="Existing Home Sales (NAR)",
-        ),
-        DashboardEconomicEvent(
-            date=now.strftime("%d %b"),
-            time="07:00",
-            flag="🇬🇧",
-            code="UK",
-            event="Retail Sales Volumes (ONS)",
-        ),
-        DashboardEconomicEvent(
-            date=now.strftime("%d %b"),
-            time="09:00",
-            flag="🇪🇺",
-            code="EU",
-            event="ECB Monetary Policy Statement",
-        ),
-        DashboardEconomicEvent(
-            date=now.strftime("%d %b"),
-            time="13:30",
-            flag="🇺🇸",
-            code="US",
-            event="Federal Reserve Balance Sheet (H.4.1)",
-        ),
-    ]
+    # 3. Economic calendar: empty until a real calendar source exists. It
+    # used to be five fixed events stamped with today's date, so the same
+    # "ECB Monetary Policy Statement" appeared on every day of the year as
+    # if scheduled (live 2026-12-08, TAL-GAP-001 G24). The field stays so
+    # older frontends keep parsing the response.
+    calendar_events: list[DashboardEconomicEvent] = []
 
     # 4. User's Real Saved Watchlists
     watchlists_list: list[DashboardWatchlistSummary] = []

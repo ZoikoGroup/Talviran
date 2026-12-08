@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   GLOBAL_MARKET_ASSETS,
+  NO_VALUE,
   isVerifiedLiveAsset,
   withLiveQuoteOverrides,
   STATIC_FRESHNESS_LABEL,
@@ -64,9 +65,11 @@ describe('GLOBAL_MARKET_ASSETS honesty labeling', () => {
     expect(nifty?.source).toBe(UNVERIFIED_SOURCE_LABEL)
     expect(nifty?.freshness).toBe(UNVERIFIED_FRESHNESS_LABEL)
     expect(nifty?.bitemporalStatus).toBe(UNVERIFIED_STATUS_LABEL)
-    // The price itself stays (still useful for search/discovery) - only the
-    // provenance claim is corrected.
-    expect(nifty?.price).toBe('25,014.60')
+    // No frozen number either (2026-12-08): the row stays for search and
+    // its chart, but shows no price, change or trend.
+    expect(nifty?.price).toBe(NO_VALUE)
+    expect(nifty?.pctChange).toBe(NO_VALUE)
+    expect(nifty?.sparkline).toEqual([])
   })
 
   it('AAPL keeps its real source attribution, not the unverified placeholder', () => {
@@ -136,16 +139,16 @@ describe('withLiveQuoteOverrides', () => {
     expect(bp?.bitemporalStatus).toBe('RECONCILED')
   })
 
-  it('leaves every other field (name, change, pctChange, direction, sparkline) untouched', () => {
+  it('keeps the name but drops the frozen change and trend beside a live price', () => {
     const original = GLOBAL_MARKET_ASSETS.find((a) => a.symbol === 'BP')
     const overridden = withLiveQuoteOverrides(GLOBAL_MARKET_ASSETS, {
       BP: { price: '$49.79', freshness: 'CURRENT', source: 'Twelve Data' },
     }).find((a) => a.symbol === 'BP')
     expect(overridden?.name).toBe(original?.name)
-    expect(overridden?.change).toBe(original?.change)
-    expect(overridden?.pctChange).toBe(original?.pctChange)
-    expect(overridden?.direction).toBe(original?.direction)
-    expect(overridden?.sparkline).toEqual(original?.sparkline)
+    expect(overridden?.change).toBe(NO_VALUE)
+    expect(overridden?.pctChange).toBe(NO_VALUE)
+    expect(overridden?.direction).toBe('flat')
+    expect(overridden?.sparkline).toEqual([])
   })
 
   it('leaves a symbol with no live quote entirely unchanged (the static catalog is the fallback)', () => {

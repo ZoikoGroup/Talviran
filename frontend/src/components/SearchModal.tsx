@@ -108,7 +108,7 @@ export default function SearchModal({
   // If query is empty, show top benchmark assets across all trusted asset classes
   if (!trimmed) {
     const defaultBenchmarkAssets = GLOBAL_MARKET_ASSETS.filter((a) =>
-      ['US 10Y Treasury', 'UK 10Y Gilt', 'S&P 500', 'Gold (XAU/USD)', 'BTC/USD', 'GBP/USD', 'AAPL'].includes(a.symbol)
+      ['US 10Y Treasury', 'UK 10Y Gilt', 'GBP/USD', 'AAPL', 'BP'].includes(a.symbol)
     )
     defaultBenchmarkAssets.forEach((a) => {
       items.push({
@@ -320,7 +320,7 @@ export default function SearchModal({
               </div>
               <div className="text-sm font-semibold text-foreground">No results found</div>
               <div className="text-xs text-muted-foreground max-w-sm">
-                No matching instruments, conversations, or actions found for "{query}". Try searching by asset symbol (e.g. BTC, TATASTEEL, AAPL) or company name.
+                No matching instruments, conversations, or actions found for "{query}". Try searching by asset symbol (e.g. AAPL, BP, VOD) or company name.
               </div>
             </div>
           ) : (

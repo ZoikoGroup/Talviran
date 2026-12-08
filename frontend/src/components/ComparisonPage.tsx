@@ -741,7 +741,7 @@ export function ComparisonPage({
             <div className="max-w-md space-y-1.5">
               <h3 className="text-lg font-bold text-foreground tracking-tight">No Assets Selected</h3>
               <p className="text-xs text-muted-foreground leading-relaxed">
-                Add instruments to start comparing live price movements, SEC filings, statutory balance sheets, and cross-sectional valuation multiples.
+                Add instruments to compare their latest prices or yields and the sources behind them.
               </p>
             </div>
             <div className="flex items-center gap-2 pt-2 flex-wrap justify-center">

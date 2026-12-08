@@ -3671,6 +3671,8 @@ export const UNVERIFIED_STATUS_LABEL = 'UNVERIFIED'
 // UK 10Y row read "12m ago • CANONICAL" over a number that never changes).
 // Static rows now say what they are; only a real overlay value is RECONCILED.
 export const STATIC_FRESHNESS_LABEL = 'Static value'
+/** Shown where Talvrin has no value it can stand behind. */
+export const NO_VALUE = '—'
 export const STATIC_STATUS_LABEL = 'NOT LIVE'
 
 export function isVerifiedLiveAsset(symbol: string): boolean {
@@ -3707,6 +3709,13 @@ export function withLiveQuoteOverrides(
     return {
       ...asset,
       price: live.price,
+      // No prior close is stored yet, so there is no real day change or
+      // trend to show; the catalog's frozen ones would sit beside a live
+      // price as if they belonged to it (TAL-GAP-001 G24).
+      change: NO_VALUE,
+      pctChange: NO_VALUE,
+      direction: 'flat',
+      sparkline: [],
       freshness: live.freshness,
       source: live.source,
       bitemporalStatus: 'RECONCILED',
@@ -3723,6 +3732,15 @@ export const GLOBAL_MARKET_ASSETS: MarketAsset[] = _RAW_GLOBAL_MARKET_ASSETS.map
       }
     : {
         ...asset,
+        // 2026-12-08: the frozen price, change and trend went too. Labelled
+        // UNVERIFIED, NIFTY 50 still read "25,014.60" as if it were a quote
+        // (TAL-GAP-001 G24). The row stays for search and its third-party
+        // chart; it just no longer shows a number Talvrin cannot stand behind.
+        price: NO_VALUE,
+        change: NO_VALUE,
+        pctChange: NO_VALUE,
+        direction: 'flat' as const,
+        sparkline: [],
         source: UNVERIFIED_SOURCE_LABEL,
         freshness: UNVERIFIED_FRESHNESS_LABEL,
         bitemporalStatus: UNVERIFIED_STATUS_LABEL,
