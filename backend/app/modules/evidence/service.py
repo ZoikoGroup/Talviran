@@ -36,6 +36,7 @@ needs the exact same value - one shared constant, not two literals that
 could silently drift apart.
 """
 
+import dataclasses
 import datetime as dt
 import logging
 import re
@@ -879,6 +880,11 @@ class ResearchAnswer:
     note: str | None
     allowed_output_type: AllowedOutputType
     evidence_bundle_id: uuid.UUID | None
+    #: Parts of the question this answer does not cover, each a full
+    #: sentence naming the part and why (see _unanswered_parts). research.py
+    #: adds them to the final text after any AI composition, so a model
+    #: rewrite can never drop them.
+    unanswered: tuple[str, ...] = ()
 
 
 def _advice_reply() -> ResearchAnswer:
@@ -1866,15 +1872,20 @@ async def _gilt_treasury_spread_reply(session: AsyncSession, query_text: str) ->
         if same_date
         else f"UK as of {result.uk_as_of.isoformat()}, US as of {result.us_as_of.isoformat()}"
     )
-    direction = "wider" if result.spread_bp >= 0 else "tighter"
+    # "higher/lower", not "wider/tighter": this compares two yields, it
+    # is not a credit spread widening or tightening.
+    direction = "higher" if result.spread_bp >= 0 else "lower"
     return ResearchAnswer(
         text=(
-            f"The {tenor_years}-year UK gilt yield is currently {abs(result.spread_bp):.2f}bp "
-            f"{direction} than the matching US Treasury yield ({dates_text})."
+            f"The {tenor_years}-year UK gilt yield was {result.uk_yield_pct:.3f}% and the "
+            f"{tenor_years}-year US Treasury yield {result.us_yield_pct:.3f}% ({dates_text}), "
+            f"so the UK yield is {abs(result.spread_bp):.2f}bp {direction}."
         ),
         facts=FactTable(
             title=f"{tenor_years}-year UK gilt vs US Treasury spread",
             rows=[
+                (f"UK gilt {tenor_years}-year yield", f"{result.uk_yield_pct:.3f}%"),
+                (f"US Treasury {tenor_years}-year yield", f"{result.us_yield_pct:.3f}%"),
                 ("Spread (percentage points)", f"{result.spread_pct:+.4f}"),
                 ("Spread (basis points)", f"{result.spread_bp:+.2f}"),
                 ("UK gilt curve as of", result.uk_as_of.isoformat()),
@@ -1891,7 +1902,9 @@ async def _gilt_treasury_spread_reply(session: AsyncSession, query_text: str) ->
         ],
         note=(
             "A straightforward subtraction of two already-published, reconciled "
-            "benchmark yields — no AI model is involved in this calculation."
+            "benchmark yields — no AI model is involved in this calculation. The UK "
+            "figure is the Bank of England's zero-coupon (spot) rate and the US figure "
+            "is the Treasury's par yield, so the two curves are built differently."
         ),
         allowed_output_type=AllowedOutputType.FACTUAL_EVIDENCE,
         evidence_bundle_id=bundle.id,
@@ -3457,6 +3470,128 @@ _TAGGED_ASSET_CONTEXT_PREFIX = re.compile(r"^\[Context: Tagged Asset [^\]]*\]\.\
 logger = logging.getLogger(__name__)
 
 
+_COMPARE_PATTERN = re.compile(r"\b(?:compare[sd]?|comparison|vs\.?|versus|against)\b", re.I)
+#: Gilt names that contain "Treasury" ("4¼% Treasury Stock 2036") and so
+#: must not count as a mention of US Treasuries.
+_UK_TREASURY_NAME_PATTERN = re.compile(r"\btreasury\s+(?:stock|gilt)\b", re.I)
+
+
+def _mentions_us_treasury_anywhere(text: str) -> bool:
+    """_TREASURY_PATTERN without _mentions_treasury's "not if gilts are
+    mentioned too" guard, which is what a two-market question needs."""
+    return bool(_TREASURY_PATTERN.search(_UK_TREASURY_NAME_PATTERN.sub(" ", text)))
+
+
+def _is_uk_us_yield_comparison(text: str) -> bool:
+    return (
+        bool(_COMPARE_PATTERN.search(text))
+        and _mentions_gilt(text)
+        and _mentions_us_treasury_anywhere(text)
+    )
+
+
+# What a question can ask for that an answer may lack (TAL-GAP-001 G03/G06,
+# plan item 1.4). Live 2026-12-08, each came back as a nearby answer with no
+# word about the missing part: duration/DV01 (gilt terms only), a 50 bp
+# shock (gilt terms only), Apple's P/E (the close price only).
+_RISK_METRIC_TERMS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("modified duration", re.compile(r"\bmodified\s+duration\b", re.I)),
+    ("Macaulay duration", re.compile(r"\bmacaulay\b", re.I)),
+    ("duration", re.compile(r"(?<!modified )(?<!macaulay )\bduration\b", re.I)),
+    ("DV01", re.compile(r"\b(?:dv01|pv01|dollar\s+duration)\b", re.I)),
+    ("convexity", re.compile(r"\bconvexity\b", re.I)),
+)
+_SCENARIO_PATTERN = re.compile(
+    r"\b(?:what\s+if|if|suppose|scenario|shock(?:ed|s)?|stress)\b"
+    r".*?(?:[+-]?\d+(?:\.\d+)?\s*(?:bp|bps|basis\s+points?)\b|\bshock)",
+    re.I | re.S,
+)
+_SCENARIO_SIZE_PATTERN = re.compile(r"[+-]?\d+(?:\.\d+)?\s*(?:bp|bps|basis\s+points?)\b", re.I)
+_FUNDAMENTAL_TERMS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("P/E ratio", re.compile(r"\bp\s*/\s*e\b|\bpe\s+ratio\b|price[\s-]+to[\s-]+earnings", re.I)),
+    ("earnings per share", re.compile(r"\beps\b|earnings\s+per\s+share", re.I)),
+    # Not "sales": "UK retail sales" is a macro question.
+    ("revenue", re.compile(r"\brevenues?\b", re.I)),
+    ("market capitalisation", re.compile(r"\bmarket\s+cap(?:itali[sz]ation)?\b", re.I)),
+    ("dividend yield", re.compile(r"\bdividend\s+yield\b", re.I)),
+    ("margins", re.compile(r"\b(?:gross|operating|net|profit)\s+margins?\b", re.I)),
+    ("EBITDA", re.compile(r"\bebitda\b", re.I)),
+    ("free cash flow", re.compile(r"\bfree\s+cash\s+flow\b|\bfcf\b", re.I)),
+    ("buybacks", re.compile(r"\bbuy\s*backs?\b|share\s+repurchases?", re.I)),
+)
+
+
+def _join_terms(terms: list[str]) -> str:
+    """"P/E ratio", "P/E ratio and revenue", "a, b and c" - with the first
+    letter capitalised, since it starts a sentence."""
+    joined = terms[0] if len(terms) == 1 else f"{', '.join(terms[:-1])} and {terms[-1]}"
+    return joined[:1].upper() + joined[1:]
+
+
+def _answer_mentions(answer: ResearchAnswer, needle: str) -> bool:
+    haystack = " ".join(
+        [answer.facts.title if answer.facts else ""]
+        + [label for label, _ in (answer.facts.rows if answer.facts else [])]
+        + [c.label for c in answer.citations]
+    ).lower()
+    return needle.lower() in haystack
+
+
+def _unanswered_parts(query_text: str, answer: ResearchAnswer) -> tuple[str, ...]:
+    """Sentences naming each part of the question the answer leaves out.
+    Only for an answer with facts: a refusal or "not connected" reply
+    already says it can't answer, and has nothing partial to qualify."""
+    if answer.facts is None:
+        return ()
+    parts: list[str] = []
+
+    risk = [
+        name for name, pattern in _RISK_METRIC_TERMS
+        if pattern.search(query_text) and not _answer_mentions(answer, name.split()[-1])
+    ]
+    if "modified duration" in risk or "Macaulay duration" in risk:
+        risk = [r for r in risk if r != "duration"]
+    if risk:
+        parts.append(
+            f"{_join_terms(risk)} {'is' if len(risk) == 1 else 'are'} not in this answer: "
+            "Talvrin has no calculated risk metrics for this instrument yet."
+        )
+
+    if _SCENARIO_PATTERN.search(query_text) and not _answer_mentions(answer, "scenario"):
+        size = _SCENARIO_SIZE_PATTERN.search(query_text)
+        move = f"a {size.group(0).strip()} move" if size else "the scenario you describe"
+        parts.append(
+            f"The effect of {move} is not calculated: Talvrin does not run scenario "
+            "calculations yet, so this answer shows current data only."
+        )
+
+    fundamentals = [
+        name for name, pattern in _FUNDAMENTAL_TERMS
+        if pattern.search(query_text) and not _answer_mentions(answer, name)
+    ]
+    if fundamentals:
+        parts.append(
+            f"{_join_terms(fundamentals)} {'is' if len(fundamentals) == 1 else 'are'} not "
+            "available: Talvrin holds daily closing prices for equities, not company "
+            "fundamentals."
+        )
+
+    if _mentions_gilt(query_text) and _mentions_us_treasury_anywhere(query_text):
+        has_uk = _answer_mentions(answer, "gilt") or _answer_mentions(answer, "Bank of England")
+        has_us = _answer_mentions(answer, "Treasury")
+        if has_uk and not has_us:
+            parts.append(
+                "The US Treasury side is not in this answer, which covers the UK gilt "
+                "curve only. Ask about the US Treasury curve separately."
+            )
+        elif has_us and not has_uk:
+            parts.append(
+                "The UK gilt side is not in this answer, which covers the US Treasury "
+                "curve only. Ask about the UK gilt curve separately."
+            )
+    return tuple(parts)
+
+
 async def _dispatch_answer(
     session: AsyncSession, query_text: str, http: httpx.AsyncClient | None
 ) -> ResearchAnswer:
@@ -3499,6 +3634,16 @@ async def _dispatch_answer(
         _mentions_treasury(query_text) or _mentions_gilt(query_text)
     ):
         answer = await _gilt_treasury_spread_reply(session, query_text)
+    elif _is_uk_us_yield_comparison(query_text):
+        # "Compare the UK 10-year gilt yield with the US 10-year Treasury
+        # yield" used to reach the UK curve branch and come back UK-only
+        # (live 2026-12-08). The spread reply states both yields; if it
+        # can't (spec not approved, a curve missing), the UK curve answer
+        # it used to get is still better than nothing, and
+        # _unanswered_parts then names the missing US side.
+        answer = await _gilt_treasury_spread_reply(session, query_text)
+        if answer.facts is None:
+            answer = await _yield_curve_reply(session, query_text)
     elif _mentions_day_count(query_text):
         answer = await _day_count_reply(session)
     elif _mentions_ex_dividend(query_text):
@@ -3637,7 +3782,8 @@ async def assemble_research_answer(
     if not permitted:
         return _POLICY_BLOCKED_REPLY
 
-    return answer
+    unanswered = _unanswered_parts(query_text, answer)
+    return dataclasses.replace(answer, unanswered=unanswered) if unanswered else answer
 
 
 # ------------------------------------------------------------------ GET evidence

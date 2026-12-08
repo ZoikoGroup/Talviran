@@ -513,6 +513,22 @@ async def _try_ai_composed_text(
     return answer
 
 
+def _with_unanswered_parts(
+    answer: evidence_service.ResearchAnswer,
+) -> evidence_service.ResearchAnswer:
+    """Ends the text with the parts of the question it does not cover
+    (evidence/service.py::_unanswered_parts), added after AI composition so
+    a model rewrite can't drop them. Live 2026-12-08, a P/E question got a
+    closing price and a 50 bp shock question got the gilt's terms, with no
+    word about the rest (TAL-GAP-001 G03/G06, plan item 1.4)."""
+    if not answer.unanswered:
+        return answer
+    return dataclasses.replace(
+        answer,
+        text=f"{answer.text.rstrip()}\n\n**Not answered here:** {' '.join(answer.unanswered)}",
+    )
+
+
 async def compose_and_persist_research_answer(
     db: AsyncSession,
     *,
@@ -567,6 +583,7 @@ async def compose_and_persist_research_answer(
         http=http,
         model=model,
     )
+    answer = _with_unanswered_parts(answer)
 
     assistant_message = await research_service.append_message(
         db,
