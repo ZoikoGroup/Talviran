@@ -123,13 +123,15 @@ export function buildDossierHtml(input: DossierInput): string {
   const factsHtml =
     input.facts && input.facts.rows.length > 0
       ? `
+        <section class="keep">
         <div class="section-title">Facts</div>
         <table>
           <caption>${escapeHtml(input.facts.title)}</caption>
           <tbody>${input.facts.rows
             .map(([k, v]) => `<tr><th scope="row">${escapeHtml(k)}</th><td>${escapeHtml(v)}</td></tr>`)
             .join('')}</tbody>
-        </table>`
+        </table>
+        </section>`
       : ''
 
   // Column order follows the in-app Evidence component: pill is the
@@ -137,6 +139,7 @@ export function buildDossierHtml(input: DossierInput): string {
   const citationsHtml =
     input.citations.length > 0
       ? `
+        <section class="keep">
         <div class="section-title">Sources</div>
         <table>
           <thead>
@@ -159,7 +162,8 @@ export function buildDossierHtml(input: DossierInput): string {
             </tr>`
             })
             .join('')}</tbody>
-        </table>`
+        </table>
+        </section>`
       : ''
 
   const noteHtml = input.note ? `<div class="note">${escapeHtml(input.note)}</div>` : ''
@@ -186,14 +190,16 @@ export function buildDossierHtml(input: DossierInput): string {
     .subtitle { font-size: 9pt; color: #4b5563; text-transform: uppercase; letter-spacing: 1px; margin-top: 3px; font-weight: 600; }
     .meta { font-size: 8pt; color: #6b7280; text-align: right; font-family: monospace; word-break: break-all; }
     .badge-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
-    .badge { display: inline-block; padding: 3px 8px; font-size: 8.5pt; font-weight: 700; border-radius: 4px; background: #f3f4f6; color: #1f2937; border: 1px solid #e5e7eb; }
-    .section-title { font-size: 12pt; font-weight: 800; border-bottom: 1.5px solid #d1d5db; padding-bottom: 4px; margin-top: 24px; margin-bottom: 12px; text-transform: uppercase; letter-spacing: 0.5px; color: #111827; }
+    .badge { display: inline-block; padding: 3px 8px; font-size: 8.5pt; font-weight: 700; border-radius: 4px; background: #f3f4f6; color: #1f2937; border: 1px solid #e5e7eb; white-space: nowrap; word-break: normal; }
+    .section-title { font-size: 12pt; font-weight: 800; border-bottom: 1.5px solid #d1d5db; padding-bottom: 4px; margin-top: 24px; margin-bottom: 12px; text-transform: uppercase; letter-spacing: 0.5px; color: #111827; break-after: avoid; page-break-after: avoid; }
     .prose { font-size: 10.5pt; line-height: 1.6; color: #1f2937; }
     .prose h3 { font-size: 11pt; margin: 14px 0 6px; }
     .prose p { margin: 0 0 8px; }
     .prose ul { margin: 0 0 8px; padding-left: 20px; }
     .note { margin-top: 12px; padding: 8px 12px; border-left: 3px solid #d97706; background: #fffbeb; font-size: 9.5pt; color: #78350f; }
-    table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 8.5pt; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 8.5pt; break-before: avoid; page-break-before: avoid; }
+    .keep { break-inside: avoid; page-break-inside: avoid; }
+    tr, caption { break-inside: avoid; page-break-inside: avoid; }
     caption { text-align: left; font-weight: 700; padding-bottom: 6px; font-size: 9.5pt; }
     th, td { border: 1px solid #d1d5db; padding: 7px 10px; text-align: left; vertical-align: top; word-break: break-word; }
     th { background-color: #f9fafb; font-weight: 700; font-size: 8pt; color: #374151; }
