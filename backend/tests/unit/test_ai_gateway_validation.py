@@ -403,3 +403,34 @@ def test_a_model_estimate_must_be_described_as_one() -> None:
 def test_hedges_are_not_checked_without_item_texts() -> None:
     text = "Gilt issuance rises to 300 billion in 2027-28 [1]."
     assert validate_response(text, evidence_item_count=1).is_valid
+
+
+def test_a_hyphenated_may_date_in_a_table_is_not_a_hedge() -> None:
+    # Live replay 9 Dec: the DMO's worked-example tables write "16-May-99".
+    span = "First dividend payment  = 3.510989 16-May-99 9 0.148352 09-Aug-99 63 1.543776"
+    text = "On 16 May 1999 the table records the first dividend payment of 3.510989 [1]."
+    assert validate_response(text, evidence_item_count=1, item_texts=[span]).is_valid
+
+
+def test_conditions_and_rules_are_not_hedges() -> None:
+    span = "If the settlement date falls in the ex-dividend period, accrued interest is negative."
+    text = "In the ex-dividend period, accrued interest on settlement is negative [1]."
+    assert validate_response(text, evidence_item_count=1, item_texts=[span]).is_valid
+
+
+def test_only_the_sentence_the_citation_closes_is_the_claim() -> None:
+    # Live replay 9 Dec: "...cannot tell which date. The table in [1]" was
+    # read as one claim with the earlier sentence's words.
+    span = "Settlement dates may vary; accrued interest values are listed for each date."
+    text = (
+        "The evidence does not say which settlement date you mean, so accrued "
+        "interest varies. The table in [1] lists them."
+    )
+    assert validate_response(text, evidence_item_count=1, item_texts=[span]).is_valid
+
+
+def test_an_expectation_restated_as_an_obligation_is_rejected() -> None:
+    # Live replay 9 Dec, a real catch.
+    span = "The DMO also expects GEMMs to provide real-time prices or accurate mid-market"
+    text = "They must also provide real-time prices or accurate mid-market information [1]."
+    assert not validate_response(text, evidence_item_count=1, item_texts=[span]).is_valid

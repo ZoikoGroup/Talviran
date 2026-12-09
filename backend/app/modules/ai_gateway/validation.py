@@ -65,15 +65,17 @@ for in the first place - see policy.allowed_output_type):
 7. Hedge preservation (G06) - a claim must not state as certain what the
    evidence it cites only hedges: a document saying yields "may rise"
    restated as "yields rose", or a model-implied price restated as plain
-   fact. Per [N] claim window (the same unit check 2 uses), the cited
-   item's sentence that shares the most content words with the claim is
-   found; if that sentence carries a hedge (may, could, expected,
-   forecast, estimate, model-implied, if ...) and the claim carries none,
-   the response is rejected. Lenient by design: a hedge anywhere in the
-   claim window passes, as does a tie with an unhedged sentence, and fewer
-   than two shared content words is "not the same claim" - a false
-   rejection costs a regeneration and, after that, the rule-based answer.
-   Skipped when no per-item evidence text is given.
+   fact. For each [N], the sentence the citation closes is compared with
+   the cited item's sentences; the one sharing the most content words
+   (at least two, and at least half the claim's) is the source. If it
+   carries a hedge (may, could, expected, forecast, estimate,
+   model-implied ...) and the claim window carries none, the response is
+   rejected. Lenient by design: a tie with an unhedged sentence passes,
+   and conditions or rules ("if", "should", "subject to") are not hedges.
+   Replayed over 902 stored answers (9 Dec 2026) it flagged two, both
+   real: "DMO may take minutes" given as "minutes are taken", and "the
+   DMO expects GEMMs to" given as "they must". Skipped when no per-item
+   evidence text is given.
 
 gateway.invoke_model does exactly one regeneration attempt on failure,
 then rejects rather than serving invalid text (AI-001 §23).
@@ -307,15 +309,21 @@ def _date_failures(text: str, *, evidence_text: str | None) -> list[str]:
     return [f"date(s) not found anywhere in the evidence: {unsupported}"]
 
 
+# Uncertainty about the world only. Conditions and rules ("if", "unless",
+# "should", "would", "subject to") are left out: the DMO's own formula
+# documents are full of them, and a replay over 902 stored answers showed
+# they flag correct answers, not overstated ones.
 _HEDGE_PATTERN = re.compile(
-    r"\b(?:may|might|could|would|should|likely|unlikely|possibl[ey]|potential(?:ly)?"
-    r"|expect\w*|anticipat\w*|project(?:ed|ion|ions)|forecast\w*|estimat\w*|assum\w*"
-    r"|if|unless|provisional\w*|preliminar\w*|propos\w*|plan(?:s|ned)? to"
-    r"|intend\w* to|aims? to|models?|modell?ed|implied|uncertain\w*|subject to)\b",
+    r"\b(?:may|might|could|likely|unlikely|possibl[ey]|potential(?:ly)?"
+    r"|expect\w*|anticipat\w*|projected|projections?|forecast\w*|estimat\w*"
+    r"|provisional\w*|preliminar\w*|plan(?:s|ned)? to|intend\w* to"
+    r"|model[- ]implied|uncertain\w*)\b",
     re.I,
 )
-# "7 May 2036" / "May 2036" is the month, not the hedge "may".
-_MONTH_MAY_PATTERN = re.compile(r"\b\d{1,2}(?:st|nd|rd|th)?\s+May\b|\bMay\.?\s+\d", re.I)
+# "7 May 2036", "16-May-99", "May 2036" is the month, not the hedge "may".
+_MONTH_MAY_PATTERN = re.compile(
+    r"\b\d{1,2}(?:st|nd|rd|th)?[\s\-\u2010\u2011/]+May\b|\bMay\.?[\s\-\u2010\u2011/]+\d", re.I
+)
 _CONTENT_WORD_PATTERN = re.compile(r"[a-z]{4,}")
 _STOPWORDS = frozenset(
     "this that with from have been were will than then they their there these those "
@@ -324,6 +332,9 @@ _STOPWORDS = frozenset(
     "values evidence item items talvrin".split()
 )
 _MIN_SHARED_WORDS = 2
+# A claim and an evidence sentence are "the same claim" only when they
+# share at least this fraction of the claim's content words.
+_MIN_SHARED_FRACTION = 0.5
 
 
 def _content_stems(text: str) -> set[str]:
@@ -346,13 +357,17 @@ def _hedge_failures(text: str, *, item_texts: Sequence[str]) -> list[str]:
         window_start = match.end()
         if index < 1 or index > len(item_texts) or _is_hedged(window):
             continue
-        claim = _content_stems(window)
+        # The sentence the citation closes, not everything since the last
+        # citation: "...cannot tell which date. The table in [1]" is about
+        # the table.
+        claim_sentences = [s for s in _SENTENCE_SPLIT.split(window) if s.strip()]
+        claim = _content_stems(claim_sentences[-1]) if claim_sentences else set()
         scored = [
             (len(claim & _content_stems(sentence)), sentence)
             for sentence in _SENTENCE_SPLIT.split(item_texts[index - 1])
         ]
         best = max((score for score, _ in scored), default=0)
-        if best < _MIN_SHARED_WORDS:
+        if best < max(_MIN_SHARED_WORDS, len(claim) * _MIN_SHARED_FRACTION):
             continue
         best_sentences = [sentence for score, sentence in scored if score == best]
         if all(_is_hedged(sentence) for sentence in best_sentences):
