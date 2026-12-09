@@ -718,7 +718,21 @@ async def revoke_share(session: AsyncSession, *, share_id: uuid.UUID) -> None:
 async def list_shares(
     session: AsyncSession, *, conversation_id: uuid.UUID
 ) -> list[tuple[uuid.UUID, dt.datetime, dt.datetime | None]]:
+    """NotFound for a chat the caller cannot see (another account's, or
+    deleted) - the same 404 every other chat endpoint gives, rather than an
+    empty list that confirms nothing but still answers for someone else's id.
+    """
     await _require_context(session)
+    visible = (
+        await session.execute(
+            text(
+                "SELECT 1 FROM research.conversation WHERE id = :id AND deleted_at IS NULL"
+            ),
+            {"id": conversation_id},
+        )
+    ).first()
+    if visible is None:
+        raise NotFound(str(conversation_id))
     rows = (
         await session.execute(
             text(
@@ -731,6 +745,25 @@ async def list_shares(
         )
     ).all()
     return [(r.id, r.created_at, r.expires_at) for r in rows]
+
+
+async def assistant_message_ids(
+    session: AsyncSession, *, conversation_id: uuid.UUID, up_to_seq: int
+) -> list[uuid.UUID]:
+    """The caller's own assistant messages up to a share's bound - ids only,
+    nothing decrypted - for the rights check a new share reports on."""
+    await _require_context(session)
+    rows = (
+        await session.execute(
+            text(
+                "SELECT id FROM research.message "
+                "WHERE conversation_id = :c AND seq <= :seq AND role = :role "
+                "ORDER BY seq"
+            ),
+            {"c": conversation_id, "seq": up_to_seq, "role": ROLE_ASSISTANT},
+        )
+    ).all()
+    return [r.id for r in rows]
 
 
 async def resolve_share(

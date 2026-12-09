@@ -28,6 +28,7 @@ import Guides from '@/pages/Guides'
 import Join from '@/pages/Join'
 import AuthCallback from '@/pages/AuthCallback'
 import Onboarding from '@/pages/Onboarding'
+import SharedChat from '@/pages/SharedChat'
 import { getOnboardingStatus } from '@/lib/api'
 import { AuthProvider, useAuth } from '@/auth/AuthContext'
 import { ThemeProvider } from '@/theme/ThemeContext'
@@ -134,6 +135,8 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
                 <Route path="/help" element={<Help />} />
                 <Route path="/guides" element={<Guides />} />
                 <Route path="/join" element={<Join />} />
+                {/* Public: a share link opens signed out. */}
+                <Route path="/shared/:token" element={<SharedChat />} />
                 <Route path="/auth/callback" element={<AuthCallback />} />
                 <Route
                   path="/onboarding"

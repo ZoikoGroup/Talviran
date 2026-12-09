@@ -11,6 +11,7 @@ belongs to another account — see `service.NotFound`.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import uuid
 
@@ -19,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from app.core.errors import ErrorCode, TalvrinAPIError
 from app.modules.api.v1.deps import DekDep, IdentityDep, SessionDep, WrapperDep
+from app.modules.evidence import service as evidence_service
 from app.modules.research import crypto, service
 
 router = APIRouter(tags=["research"])
@@ -132,12 +134,21 @@ class ShareOut(BaseModel):
     token: str
     shared_up_to_seq: int
     expires_at: dt.datetime | None
+    #: Answers the link will not show, because a source they cite does not
+    #: allow redistribution (rechecked again every time the link is opened).
+    withheld_answers: int = 0
 
 
 class ShareSummaryOut(BaseModel):
     id: uuid.UUID
     created_at: dt.datetime
     expires_at: dt.datetime | None
+
+
+WITHHELD_FROM_SHARE = (
+    "This answer is not shown in a shared link: a source it cites does not "
+    "allow its data to be shared outside the owner's Talvrin account."
+)
 
 
 class SharedViewOut(BaseModel):
@@ -408,12 +419,19 @@ async def create_share(
         )
     except service.NotFound as exc:
         raise _not_found() from exc
+    answer_ids = await service.assistant_message_ids(
+        db, conversation_id=chat_id, up_to_seq=share.shared_up_to_seq
+    )
+    permitted = await evidence_service.messages_permitting(
+        db, message_ids=answer_ids, action="redistribute"
+    )
     await db.commit()
     return ShareOut(
         id=share.id,
         token=share.token,
         shared_up_to_seq=share.shared_up_to_seq,
         expires_at=share.expires_at,
+        withheld_answers=sum(1 for allowed in permitted.values() if not allowed),
     )
 
 
@@ -421,7 +439,10 @@ async def create_share(
 async def list_shares(
     chat_id: uuid.UUID, db: SessionDep, identity: IdentityDep
 ) -> list[ShareSummaryOut]:
-    rows = await service.list_shares(db, conversation_id=chat_id)
+    try:
+        rows = await service.list_shares(db, conversation_id=chat_id)
+    except service.NotFound as exc:
+        raise _not_found() from exc
     await db.commit()
     return [
         ShareSummaryOut(id=i, created_at=created, expires_at=expires)
@@ -447,21 +468,37 @@ async def read_shared(
     token: str, db: SessionDep, wrapper: WrapperDep
 ) -> SharedViewOut:
     """Public. Deliberately takes no identity: the token is the whole
-    authorisation, and signing in must not change what a link shows."""
+    authorisation, and signing in must not change what a link shows.
+
+    Source rights are rechecked on every open, not just when the link was
+    made: an answer citing a source that does not (or no longer) allows
+    redistribution is replaced by a notice (G13, item 1.8)."""
     try:
         view = await service.resolve_share(db, token=token, wrapper=wrapper)
     except crypto.DecryptionFailed as exc:
         raise _unreadable() from exc
-    await db.commit()
     if view is None:
+        await db.commit()
         raise TalvrinAPIError(
             code=ErrorCode.NOT_FOUND,
             message="This link is no longer available.",
         )
+    permitted = await evidence_service.messages_permitting(
+        db,
+        message_ids=[m.id for m in view.messages if m.role == service.ROLE_ASSISTANT],
+        action="redistribute",
+    )
+    await db.commit()
+    messages = [
+        m
+        if permitted.get(m.id, True)
+        else dataclasses.replace(m, content=WITHHELD_FROM_SHARE)
+        for m in view.messages
+    ]
     return SharedViewOut(
         conversation_id=view.conversation_id,
         title=view.title,
         model=view.model,
         created_at=view.created_at,
-        messages=[_message_out(m) for m in view.messages],
+        messages=[_message_out(m) for m in messages],
     )

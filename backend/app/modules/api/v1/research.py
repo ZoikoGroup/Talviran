@@ -673,6 +673,38 @@ async def create_research_answer(
     return JSONResponse(status_code=result.status_code, content=result.body)
 
 
+class ExportPermissionOut(BaseModel):
+    permitted: bool
+    #: Plain-language reason when not permitted; None when permitted.
+    reason: str | None = None
+
+
+@router.get("/research/{message_id}/export-permission", response_model=ExportPermissionOut)
+async def get_export_permission(
+    message_id: uuid.UUID,
+    db: SessionDep,
+    identity: IdentityDep,
+) -> ExportPermissionOut:
+    """Asked at the moment a dossier is exported, never cached: every source
+    behind the answer's evidence must allow "export" now (G13, item 1.8).
+    404 for a message that is not the caller's, as for /evidence."""
+    if not await evidence_service.is_message_visible(db, message_id=message_id):
+        raise _not_found()
+    permitted = await evidence_service.messages_permitting(
+        db, message_ids=[message_id], action="export"
+    )
+    await db.commit()
+    if permitted.get(message_id, False):
+        return ExportPermissionOut(permitted=True)
+    return ExportPermissionOut(
+        permitted=False,
+        reason=(
+            "This answer cites a source whose licence does not allow its data to "
+            "be exported from Talvrin."
+        ),
+    )
+
+
 @router.get("/research/{message_id}/evidence", response_model=EvidenceOut)
 async def get_research_evidence(
     message_id: uuid.UUID,

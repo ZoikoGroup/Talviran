@@ -41,7 +41,7 @@ import datetime as dt
 import logging
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
@@ -4352,3 +4352,139 @@ async def get_evidence_for_message(
         status=bundle.status,
         items=items,
     )
+
+
+async def _bundles_rights_profile_ids(
+    session: AsyncSession, bundle_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, tuple[set[uuid.UUID], bool]]:
+    """For each bundle: every rights profile behind its members, and whether
+    any member's governing profile could not be resolved at all (a fact with
+    no linked observation, a calculation with no input facts, a document
+    chunk whose version is gone) - the caller treats that as a deny.
+
+    Four queries however many bundles and members: a shared chat is checked
+    on every open, and one answer can cite dozens of facts.
+    """
+    if not bundle_ids:
+        return {}
+    ids = list(bundle_ids)
+    member_rows = (
+        await session.execute(
+            select(EvidenceMember.evidence_bundle_id, EvidenceMember.id).where(
+                EvidenceMember.evidence_bundle_id.in_(ids)
+            )
+        )
+    ).all()
+    per_member: dict[uuid.UUID, set[uuid.UUID]] = {row[1]: set() for row in member_rows}
+    bundle_of = {row[1]: row[0] for row in member_rows}
+
+    fact_rows = (
+        await session.execute(
+            select(EvidenceMember.id, SourceObservation.rights_profile_id)
+            .join(
+                FactObservationLink,
+                FactObservationLink.accepted_fact_id == EvidenceMember.accepted_fact_id,
+            )
+            .join(
+                SourceObservation,
+                SourceObservation.id == FactObservationLink.source_observation_id,
+            )
+            .where(EvidenceMember.evidence_bundle_id.in_(ids), EvidenceMember.kind == "FACT")
+        )
+    ).all()
+    calculation_rows = (
+        await session.execute(
+            select(EvidenceMember.id, SourceObservation.rights_profile_id)
+            .join(
+                CalculationInput,
+                CalculationInput.calculation_result_id == EvidenceMember.calculation_result_id,
+            )
+            .join(
+                FactObservationLink,
+                FactObservationLink.accepted_fact_id == CalculationInput.accepted_fact_id,
+            )
+            .join(
+                SourceObservation,
+                SourceObservation.id == FactObservationLink.source_observation_id,
+            )
+            .where(
+                EvidenceMember.evidence_bundle_id.in_(ids),
+                EvidenceMember.kind == "CALCULATION",
+            )
+        )
+    ).all()
+    document_rows = (
+        await session.execute(
+            select(EvidenceMember.id, DocumentVersion.rights_profile_id)
+            .join(DocumentChunk, DocumentChunk.id == EvidenceMember.document_chunk_id)
+            .join(
+                ParsedDocumentVersion,
+                ParsedDocumentVersion.id == DocumentChunk.parsed_document_version_id,
+            )
+            .join(DocumentVersion, DocumentVersion.id == ParsedDocumentVersion.document_version_id)
+            .where(
+                EvidenceMember.evidence_bundle_id.in_(ids),
+                EvidenceMember.kind == "DOCUMENT_SPAN",
+            )
+        )
+    ).all()
+    for member_id, profile_id in (*fact_rows, *calculation_rows, *document_rows):
+        if profile_id is not None:
+            per_member[member_id].add(profile_id)
+
+    out: dict[uuid.UUID, tuple[set[uuid.UUID], bool]] = {
+        bundle_id: (set(), False) for bundle_id in ids
+    }
+    for member_id, profiles in per_member.items():
+        bundle_profiles, unresolved = out[bundle_of[member_id]]
+        out[bundle_of[member_id]] = (bundle_profiles | profiles, unresolved or not profiles)
+    return out
+
+
+async def messages_permitting(
+    session: AsyncSession, *, message_ids: Sequence[uuid.UUID], action: RightsAction
+) -> dict[uuid.UUID, bool]:
+    """Whether each message may be used for `action` right now ("export" for
+    a dossier, "redistribute" for a public share link), rechecked on every
+    call so a source whose rights are withdrawn stops being exported or
+    shared from then on (G13, item 1.8).
+
+    A message is permitted only if every source behind every member of its
+    evidence bundle allows the action - the most restrictive source governs
+    the whole answer, and a member whose source cannot be resolved denies
+    (evaluate_action's own fail-closed rule). A message with no evidence
+    bundle (a question, a greeting, a refusal) carries no source data and is
+    permitted. Visibility is the caller's job: this reads evidence tables,
+    which have no row-level security.
+    """
+    if not message_ids:
+        return {}
+    bundles = (
+        await session.execute(
+            select(EvidenceBundle.research_message_id, EvidenceBundle.id).where(
+                EvidenceBundle.research_message_id.in_(list(message_ids))
+            )
+        )
+    ).all()
+    bundle_by_message = {row[0]: row[1] for row in bundles}
+    rights_by_bundle = await _bundles_rights_profile_ids(session, list(bundle_by_message.values()))
+    decision_cache: dict[uuid.UUID, bool] = {}
+    out: dict[uuid.UUID, bool] = {}
+    for message_id in message_ids:
+        bundle_id = bundle_by_message.get(message_id)
+        if bundle_id is None:
+            out[message_id] = True
+            continue
+        profile_ids, unresolved = rights_by_bundle[bundle_id]
+        if unresolved:
+            out[message_id] = False
+            continue
+        allowed = True
+        for profile_id in profile_ids:
+            if profile_id not in decision_cache:
+                decision_cache[profile_id] = (
+                    await evaluate_action(session, action, profile_id) == RightsDecision.ALLOW
+                )
+            allowed = allowed and decision_cache[profile_id]
+        out[message_id] = allowed
+    return out

@@ -1483,6 +1483,30 @@
         "title": "EvidenceOut",
         "type": "object"
       },
+      "ExportPermissionOut": {
+        "properties": {
+          "permitted": {
+            "title": "Permitted",
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "permitted"
+        ],
+        "title": "ExportPermissionOut",
+        "type": "object"
+      },
       "ExternalSyncRequest": {
         "description": "Admin or automated cron job request to trigger asset provider refresh.",
         "properties": {
@@ -3196,6 +3220,11 @@
           "token": {
             "title": "Token",
             "type": "string"
+          },
+          "withheld_answers": {
+            "default": 0,
+            "title": "Withheld Answers",
+            "type": "integer"
           }
         },
         "required": [
@@ -6422,9 +6451,53 @@
         ]
       }
     },
+    "/api/v1/research/{message_id}/export-permission": {
+      "get": {
+        "description": "Asked at the moment a dossier is exported, never cached: every source\nbehind the answer's evidence must allow \"export\" now (G13, item 1.8).\n404 for a message that is not the caller's, as for /evidence.",
+        "operationId": "get_export_permission_api_v1_research__message_id__export_permission_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "message_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Message Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportPermissionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Export Permission",
+        "tags": [
+          "research"
+        ]
+      }
+    },
     "/api/v1/shared/{token}": {
       "get": {
-        "description": "Public. Deliberately takes no identity: the token is the whole\nauthorisation, and signing in must not change what a link shows.",
+        "description": "Public. Deliberately takes no identity: the token is the whole\nauthorisation, and signing in must not change what a link shows.\n\nSource rights are rechecked on every open, not just when the link was\nmade: an answer citing a source that does not (or no longer) allows\nredistribution is replaced by a notice (G13, item 1.8).",
         "operationId": "read_shared_api_v1_shared__token__get",
         "parameters": [
           {

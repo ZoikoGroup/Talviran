@@ -11,7 +11,7 @@ import {
   Tag,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { getResearchEvidence, type EvidenceItem } from '@/lib/api'
+import { getExportPermission, getResearchEvidence, type EvidenceItem } from '@/lib/api'
 import { buildDossierHtml, sha256Hex } from '@/lib/dossier'
 import {
   Copy,
@@ -57,7 +57,7 @@ function InlineFormatted({ text }: { text: string }) {
   )
 }
 
-function RichText({ children }: { children: string }) {
+export function RichText({ children }: { children: string }) {
   const lines = children.split('\n')
 
   return (
@@ -412,8 +412,19 @@ export default function Message({
       return
     }
 
+    // Source rights are rechecked by the server at the moment of export:
+    // a licence can be withdrawn after the answer was given (item 1.8).
+    if (!messageId) {
+      toast.error('This answer was not saved, so it cannot be exported.')
+      return
+    }
     setIsExporting(true)
     try {
+      const permission = await getExportPermission(messageId)
+      if (!permission.permitted) {
+        toast.error(permission.reason ?? 'This answer cannot be exported.')
+        return
+      }
       const html = await generateDossierHtml()
       const printWindow = window.open('', '_blank')
 
