@@ -1,0 +1,50 @@
+{
+  "source": {
+    "reference_terms": "Real conventional gilts from DMO 'Gilts in Issue' (report D1A), captured 2026-09-10 - tests/fixtures/dmo_gilts_in_issue.xml.",
+    "truth": "On a flat curve at rate y, gilt_price_from_curve_v1's model price equals the DMO price at yield y, so this spec's measures must equal gilt_risk_metrics_v1's (an approved spec) at y. No published source for gilt duration/DV01 exists (see gilt_risk_metrics_v1)."
+  },
+  "cases": [
+    {
+      "isin": "GB00BDRHNP05",
+      "coupon_pct": "1.25",
+      "maturity_date": "2027-07-22",
+      "settlement_date": "2026-09-15",
+      "flat_curve_rate_pct": "3.75"
+    },
+    {
+      "isin": "GB00BVP99673",
+      "coupon_pct": "4.125",
+      "maturity_date": "2031-03-07",
+      "settlement_date": "2026-12-04",
+      "flat_curve_rate_pct": "4.50"
+    },
+    {
+      "isin": "GB0032452392",
+      "coupon_pct": "4.25",
+      "maturity_date": "2036-03-07",
+      "settlement_date": "2026-09-15",
+      "flat_curve_rate_pct": "5.25"
+    },
+    {
+      "isin": "GB00BZB26Y51",
+      "coupon_pct": "1.75",
+      "maturity_date": "2037-09-07",
+      "settlement_date": "2026-12-04",
+      "flat_curve_rate_pct": "3.75"
+    },
+    {
+      "isin": "GB00B39R3707",
+      "coupon_pct": "4.25",
+      "maturity_date": "2049-12-07",
+      "settlement_date": "2026-09-15",
+      "flat_curve_rate_pct": "4.50"
+    },
+    {
+      "isin": "GB00BLBDX619",
+      "coupon_pct": "1.125",
+      "maturity_date": "2073-10-22",
+      "settlement_date": "2026-12-04",
+      "flat_curve_rate_pct": "5.25"
+    }
+  ]
+}

@@ -61,10 +61,16 @@ from app.modules.calculation.pipeline.gilt_holding_period_return_pricing import 
     HoldingPeriodReturnComputed,
     compute_and_persist_holding_period_return,
 )
+from app.modules.calculation.pipeline.gilt_model_risk_metrics_pricing import (
+    METRIC_GILT_MODEL_RISK_METRICS,
+)
 from app.modules.calculation.pipeline.gilt_risk_metrics_pricing import METRIC_GILT_RISK_METRICS
 from app.modules.calculation.pipeline.gilt_treasury_spread_pricing import (
     SpreadComputed,
     compute_and_persist_gilt_treasury_spread,
+)
+from app.modules.calculation.pipeline.treasury_risk_metrics_pricing import (
+    METRIC_TREASURY_RISK_METRICS,
 )
 from app.modules.calculation.queries import latest_calculation_result
 from app.modules.evidence.embeddings.gemini_client import GeminiEmbeddingError
@@ -113,6 +119,10 @@ from app.modules.market.pipeline.treasury_curve_ingest import (
     METRIC_US_TREASURY_PAR_YIELD_CURVE,
     SUBJECT_TYPE_TREASURY_CURVE_POINT,
     treasury_curve_point_subject_id,
+)
+from app.modules.market.pipeline.treasury_price_ingest import METRIC_TREASURY_EOD_PRICE
+from app.modules.market.pipeline.treasury_securities_ingest import (
+    METRIC_TREASURY_SECURITY_REFERENCE_TERMS,
 )
 from app.modules.market.queries import (
     accepted_fact_as_of,
@@ -2296,41 +2306,97 @@ async def _gilt_reference_reply(
                 )
             )
 
+    risk_metrics_result = None
     if await _display_allowed(session, "talvrin.gilt-risk-metrics"):
         risk_metrics_result = await latest_calculation_result(
             session, subject_id=instrument.id, metric_id=METRIC_GILT_RISK_METRICS
         )
-        if risk_metrics_result is not None:
-            outputs = risk_metrics_result.value["outputs"]
-            # Table 13's suppressed statuses (UNAVAILABLE_FINAL_SETTLEMENT,
-            # CALCULATION_UNAVAILABLE) carry zeroed, not real, output
-            # values - never display those as if they were genuine numbers.
-            if outputs["calculation_status"] in ("OK", "EX_DIVIDEND"):
-                rows.append(
-                    ("Modified duration", f"{Decimal(outputs['modified_duration_full']):.2f} yrs")
+    model_risk_result = None
+    if await _display_allowed(session, "boe.yield-curve"):
+        model_risk_result = await latest_calculation_result(
+            session, subject_id=instrument.id, metric_id=METRIC_GILT_MODEL_RISK_METRICS
+        )
+    # Duration/DV01 from an observed market price wins only when it is at
+    # least as recent as the model estimate - a months-old market-price
+    # figure is not better than today's model one (decided 2026-12-08:
+    # gilts show the labelled model estimate until a gilt price licence).
+    if (
+        risk_metrics_result is not None
+        and model_risk_result is not None
+        and (
+            model_risk_result.as_of_date > risk_metrics_result.as_of_date
+            or risk_metrics_result.value["outputs"]["calculation_status"]
+            not in ("OK", "EX_DIVIDEND")
+        )
+    ):
+        risk_metrics_result = None
+    if risk_metrics_result is None and model_risk_result is not None:
+        model_outputs = model_risk_result.value["outputs"]
+        rows.append(("Yield (model estimate)", f"{Decimal(model_outputs['yield_pct']):.3f}%"))
+        rows.append(
+            (
+                "Modified duration (model estimate)",
+                f"{Decimal(model_outputs['modified_duration']):.2f} yrs",
+            )
+        )
+        rows.append(
+            (
+                "DV01 (model estimate)",
+                f"£{Decimal(model_outputs['dv01']):.4f} per £100 nominal",
+            )
+        )
+        rows.append(
+            ("Convexity (model estimate)", f"{Decimal(model_outputs['convexity']):.2f} yr²")
+        )
+        citations.append(
+            Citation(
+                label="Talvrin model estimate — duration and DV01 from the BoE-curve model price",
+                meta=(
+                    f"As of {model_risk_result.as_of_date.isoformat()} — a model estimate, "
+                    "not calculated from a market price"
+                ),
+                pill="SOURCE",
+                kind="book",
+            )
+        )
+        session.add(
+            EvidenceMember(
+                evidence_bundle_id=bundle.id,
+                kind="CALCULATION",
+                calculation_result_id=model_risk_result.id,
+            )
+        )
+    if risk_metrics_result is not None:
+        outputs = risk_metrics_result.value["outputs"]
+        # Table 13's suppressed statuses (UNAVAILABLE_FINAL_SETTLEMENT,
+        # CALCULATION_UNAVAILABLE) carry zeroed, not real, output
+        # values - never display those as if they were genuine numbers.
+        if outputs["calculation_status"] in ("OK", "EX_DIVIDEND"):
+            rows.append(
+                ("Modified duration", f"{Decimal(outputs['modified_duration_full']):.2f} yrs")
+            )
+            rows.append(("DV01", f"£{Decimal(outputs['dv01_full']):.4f} per £100 nominal"))
+            rows.append(("Convexity", f"{Decimal(outputs['convexity_full']):.2f} yr²"))
+            if outputs["calculation_status"] == "EX_DIVIDEND":
+                rows.append(("Settlement status", "Ex-dividend"))
+            citations.append(
+                Citation(
+                    label="Calculated by Talvrin — TAL-FI-GILT-001 v1.0",
+                    meta=(
+                        f"As of {risk_metrics_result.as_of_date.isoformat()} — "
+                        "derived analytic, not a published market figure"
+                    ),
+                    pill="SOURCE",
+                    kind="book",
                 )
-                rows.append(("DV01", f"£{Decimal(outputs['dv01_full']):.4f} per £100 nominal"))
-                rows.append(("Convexity", f"{Decimal(outputs['convexity_full']):.2f} yr²"))
-                if outputs["calculation_status"] == "EX_DIVIDEND":
-                    rows.append(("Settlement status", "Ex-dividend"))
-                citations.append(
-                    Citation(
-                        label="Calculated by Talvrin — TAL-FI-GILT-001 v1.0",
-                        meta=(
-                            f"As of {risk_metrics_result.as_of_date.isoformat()} — "
-                            "derived analytic, not a published market figure"
-                        ),
-                        pill="SOURCE",
-                        kind="book",
-                    )
+            )
+            session.add(
+                EvidenceMember(
+                    evidence_bundle_id=bundle.id,
+                    kind="CALCULATION",
+                    calculation_result_id=risk_metrics_result.id,
                 )
-                session.add(
-                    EvidenceMember(
-                        evidence_bundle_id=bundle.id,
-                        kind="CALCULATION",
-                        calculation_result_id=risk_metrics_result.id,
-                    )
-                )
+            )
 
     return ResearchAnswer(
         text=(
@@ -3569,6 +3635,257 @@ def _unanswered_parts(query_text: str, answer: ResearchAnswer) -> tuple[str, ...
     return tuple(parts)
 
 
+_TREASURY_CUSIP_PATTERN = re.compile(r"\b(912[0-9A-Z]{6})\b")
+_COUPON_PATTERN = re.compile(r"(\d{1,2})(?:\.(\d{1,4}))?\s*([¼½¾⅛⅜⅝⅞])?\s*(?:%|percent\b)", re.I)
+_UNICODE_FRACTIONS = {
+    "¼": Decimal("0.25"),
+    "½": Decimal("0.5"),
+    "¾": Decimal("0.75"),
+    "⅛": Decimal("0.125"),
+    "⅜": Decimal("0.375"),
+    "⅝": Decimal("0.625"),
+    "⅞": Decimal("0.875"),
+}
+_MATURITY_YEAR_PATTERN = re.compile(r"\b(20[2-9]\d)\b")
+_MONTHS = (
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+)
+_TREASURY_RISK_TYPES = frozenset({"Note", "Bond"})
+
+
+def _mentioned_coupon(text: str) -> Decimal | None:
+    match = _COUPON_PATTERN.search(text)
+    if match is None:
+        return None
+    whole, decimals, fraction = match.groups()
+    value = Decimal(f"{whole}.{decimals}" if decimals else whole)
+    if fraction:
+        value += _UNICODE_FRACTIONS[fraction]
+    return value
+
+
+def _mentioned_month(text: str) -> int | None:
+    lower = text.lower()
+    for index, name in enumerate(_MONTHS, start=1):
+        if re.search(rf"\b{name[:3]}(?:{name[3:]})?\b", lower):
+            return index
+    return None
+
+
+async def _treasury_security_matches(
+    session: AsyncSession, query_text: str
+) -> list[tuple[uuid.UUID, str, AcceptedFact]]:
+    """(instrument_id, CUSIP, reference-terms fact) for every onboarded US
+    Treasury the question names: by CUSIP, or by coupon plus maturity year
+    (and month, when given). Deterministic exact matching only."""
+    cusip_match = _TREASURY_CUSIP_PATTERN.search(query_text.upper())
+    coupon = _mentioned_coupon(query_text)
+    year_match = _MATURITY_YEAR_PATTERN.search(query_text)
+    if cusip_match is None and not (
+        _mentions_treasury(query_text) and coupon is not None and year_match is not None
+    ):
+        return []
+
+    query = (
+        select(InstrumentAlias.instrument_id, InstrumentAlias.alias_value, AcceptedFact)
+        .join(AcceptedFact, AcceptedFact.subject_id == InstrumentAlias.instrument_id)
+        .where(
+            InstrumentAlias.alias_type == "CUSIP",
+            AcceptedFact.metric_id == METRIC_TREASURY_SECURITY_REFERENCE_TERMS,
+            AcceptedFact.status == "ACTIVE",
+        )
+    )
+    if cusip_match is not None:
+        query = query.where(InstrumentAlias.alias_value == cusip_match.group(1))
+    rows = [(r[0], r[1], r[2]) for r in (await session.execute(query)).all()]
+    if cusip_match is not None:
+        return rows[:1]
+
+    assert coupon is not None and year_match is not None
+    month = _mentioned_month(query_text)
+    found = []
+    for instrument_id, cusip, fact in rows:
+        try:
+            fact_coupon = Decimal(str(fact.value.get("coupon_rate")))
+        except InvalidOperation:
+            continue
+        maturity = str(fact.value.get("maturity_date", ""))
+        if fact_coupon != coupon or not maturity.startswith(f"{year_match.group(1)}-"):
+            continue
+        if month is not None and int(maturity[5:7]) != month:
+            continue
+        found.append((instrument_id, cusip, fact))
+    return sorted(found, key=lambda row: str(row[2].value.get("maturity_date")))
+
+
+def _treasury_security_name(terms: dict[str, Any]) -> str:
+    return (
+        f"{Decimal(str(terms['coupon_rate'])).normalize():f}% US Treasury "
+        f"{terms.get('security_type', 'security')}, maturing {terms['maturity_date']}"
+    )
+
+
+async def _treasury_security_reply(session: AsyncSession, query_text: str) -> ResearchAnswer | None:
+    """One named US Treasury: its terms, FedInvest end-of-day price, and
+    yield/duration/DV01 calculated from that price. None when the question
+    names no specific onboarded Treasury, so the caller falls through to
+    the curve answer."""
+    if session is None:
+        return None
+    matches = await _treasury_security_matches(session, query_text)
+    if not matches:
+        return None
+    if not await _display_allowed(session, "treasurydirect.securities"):
+        return _default_reply("US Treasury security terms")
+    if len(matches) > 1:
+        listed = "; ".join(
+            f"{_treasury_security_name(fact.value)} (CUSIP {cusip})"
+            for _, cusip, fact in matches[:10]
+        )
+        return ResearchAnswer(
+            text=(
+                f"That matches {len(matches)} US Treasuries Talvrin covers: {listed}. "
+                "Which one do you mean? Ask again with its CUSIP or maturity month."
+            ),
+            facts=None,
+            citations=[],
+            note=None,
+            allowed_output_type=AllowedOutputType.NEUTRAL_EDUCATION,
+            evidence_bundle_id=None,
+        )
+
+    instrument_id, cusip, terms = matches[0]
+    now = dt.datetime.now(dt.UTC)
+    security_type = str(terms.value.get("security_type"))
+    rows: list[tuple[str, str]] = [
+        ("Security", _treasury_security_name(terms.value)),
+        ("CUSIP", cusip),
+        ("Type", security_type),
+        ("Original term", str(terms.value.get("security_term", "unknown"))),
+        ("Coupon", f"{Decimal(str(terms.value['coupon_rate'])).normalize():f}% semi-annual"),
+        ("Maturity", str(terms.value["maturity_date"])),
+        ("Day count", "Actual/Actual"),
+        ("Currency", "USD"),
+    ]
+    assert terms.knowledge_range.lower is not None  # our own rows always set this
+    citations = [
+        Citation(
+            label="TreasuryDirect — securities data",
+            meta=f"Accepted fact, knowledge-time {terms.knowledge_range.lower.isoformat()}",
+            pill=compute_freshness(
+                metric_id=METRIC_TREASURY_SECURITY_REFERENCE_TERMS,
+                knowledge_time=terms.knowledge_range.lower,
+                now=now,
+            ),
+            kind="doc",
+            url="https://www.treasurydirect.gov/auctions/auction-query/",
+        )
+    ]
+    bundle = EvidenceBundle(
+        purpose_type="FACTUAL_EXPLANATION", knowledge_time=now, status="ASSEMBLING"
+    )
+    session.add(bundle)
+    await session.flush()
+    session.add(
+        EvidenceMember(evidence_bundle_id=bundle.id, kind="FACT", accepted_fact_id=terms.id)
+    )
+
+    note = None
+    if await _display_allowed(session, "treasurydirect.fedinvest-prices"):
+        price = await latest_accepted_fact(
+            session, subject_id=instrument_id, metric_id=METRIC_TREASURY_EOD_PRICE
+        )
+        if price is not None:
+            rows.append(
+                (
+                    "End-of-day price (FedInvest)",
+                    f"{Decimal(str(price.value['clean_price'])):.6f} per $100 face",
+                )
+            )
+            rows.append(("Price date", str(price.value.get("price_date"))))
+            assert price.knowledge_range.lower is not None
+            citations.append(
+                Citation(
+                    label="US Treasury end-of-day price (TreasuryDirect FedInvest)",
+                    meta=(
+                        f"Price date {price.value.get('price_date')} — the Treasury's own "
+                        "end-of-day valuation, not an exchange close"
+                    ),
+                    pill=compute_freshness(
+                        metric_id=METRIC_TREASURY_EOD_PRICE,
+                        knowledge_time=price.knowledge_range.lower,
+                        now=now,
+                    ),
+                    kind="link",
+                    url="https://www.treasurydirect.gov/GA-FI/FedInvest/selectSecurityPriceDate",
+                )
+            )
+            session.add(
+                EvidenceMember(evidence_bundle_id=bundle.id, kind="FACT", accepted_fact_id=price.id)
+            )
+            risk = await latest_calculation_result(
+                session, subject_id=instrument_id, metric_id=METRIC_TREASURY_RISK_METRICS
+            )
+            if risk is not None and risk.as_of_date.isoformat() == price.value.get("price_date"):
+                outputs = risk.value["outputs"]
+                rows.append(("Yield to maturity", f"{Decimal(outputs['yield_pct']):.3f}%"))
+                rows.append(
+                    ("Modified duration", f"{Decimal(outputs['modified_duration']):.2f} yrs")
+                )
+                rows.append(
+                    ("Macaulay duration", f"{Decimal(outputs['macaulay_duration']):.2f} yrs")
+                )
+                rows.append(("DV01", f"${Decimal(outputs['dv01']):.4f} per $100 face"))
+                rows.append(("Convexity", f"{Decimal(outputs['convexity']):.2f} yr²"))
+                citations.append(
+                    Citation(
+                        label="Calculated by Talvrin — treasury_risk_metrics_v1",
+                        meta=(
+                            f"As of {risk.as_of_date.isoformat()} — from the FedInvest "
+                            "price, Treasury price/yield formula (31 CFR 356 App. B)"
+                        ),
+                        pill="SOURCE",
+                        kind="book",
+                    )
+                )
+                session.add(
+                    EvidenceMember(
+                        evidence_bundle_id=bundle.id,
+                        kind="CALCULATION",
+                        calculation_result_id=risk.id,
+                    )
+                )
+            elif security_type not in _TREASURY_RISK_TYPES:
+                note = (
+                    f"Yield, duration and DV01 are calculated for Treasury Notes and "
+                    f"Bonds only, not {security_type}s."
+                )
+
+    return ResearchAnswer(
+        text=(
+            f"Here are the accepted terms for the {_treasury_security_name(terms.value)}"
+            f" (CUSIP {cusip}). Each value below resolves to its source — open Evidence "
+            "to trace any of them."
+        ),
+        facts=FactTable(title="US Treasury security", rows=rows),
+        citations=citations,
+        note=note,
+        allowed_output_type=AllowedOutputType.FACTUAL_EVIDENCE,
+        evidence_bundle_id=bundle.id,
+    )
+
+
 async def _dispatch_answer(
     session: AsyncSession, query_text: str, http: httpx.AsyncClient | None
 ) -> ResearchAnswer:
@@ -3649,6 +3966,11 @@ async def _dispatch_answer(
         answer = await _gilt_inventory_reply(session, query_text)
     elif _mentions_accrued(query_text):
         answer = await _document_backed_accrued_reply(session) or _accrued_reply()
+    elif (treasury_security := await _treasury_security_reply(session, query_text)) is not None:
+        # A named Treasury (CUSIP, or coupon + maturity year) gets its own
+        # terms/price/duration answer; everything else Treasury-shaped
+        # still reaches the curve reply below.
+        answer = treasury_security
     elif _mentions_treasury(query_text):
         # Checked before _mentions_yield_curve: that pattern's generic
         # "<N> year ... yield" fallback (added for a UK gilt-tenor miss)

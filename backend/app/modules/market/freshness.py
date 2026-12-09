@@ -169,6 +169,16 @@ US_TREASURY_PAR_YIELD_CURVE_FRESHNESS = FreshnessProfile(
     unavailable_after=dt.timedelta(days=30),
 )
 
+TREASURY_EOD_PRICE_FRESHNESS = FreshnessProfile(
+    metric_id="TREASURY_EOD_PRICE",
+    # FedInvest publishes one end-of-day price per US business day - the
+    # same cadence and thresholds as the Treasury curve.
+    freshness_slo=dt.timedelta(days=1),
+    delayed_after=dt.timedelta(days=3),
+    stale_after=dt.timedelta(days=7),
+    unavailable_after=dt.timedelta(days=30),
+)
+
 DEFAULT_PROFILES: dict[str, FreshnessProfile] = {
     profile.metric_id: profile
     for profile in (
@@ -182,6 +192,7 @@ DEFAULT_PROFILES: dict[str, FreshnessProfile] = {
         GILT_MARKET_CLOSE_PRICE_FRESHNESS,
         US_TREASURY_PAR_YIELD_CURVE_FRESHNESS,
         TREASURY_SECURITY_REFERENCE_TERMS_FRESHNESS,
+        TREASURY_EOD_PRICE_FRESHNESS,
     )
 }
 

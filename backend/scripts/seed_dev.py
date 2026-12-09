@@ -52,6 +52,12 @@ DBNOMICS_MACRO_RIGHTS_PROFILE_CODE = "dbnomics.macro"
 TWELVE_DATA_EQUITY_RIGHTS_PROFILE_CODE = "twelve-data.equity"
 US_TREASURY_YIELD_CURVE_RIGHTS_PROFILE_CODE = "treasury.yield-curve"
 TREASURY_DIRECT_SECURITIES_RIGHTS_PROFILE_CODE = "treasurydirect.securities"
+#: FedInvest end-of-day security prices, also on treasurydirect.gov (see
+#: connectors/treasury_fedinvest/client.py). Same open US government
+#: publication as the securities feed above. Its terms page returned a
+#: server error (505) when checked on 2026-12-08: re-read it before
+#: relying on this in production.
+TREASURY_FEDINVEST_PRICES_RIGHTS_PROFILE_CODE = "treasurydirect.fedinvest-prices"
 #: A genuinely different license than UK_DMO_GILTS_RIGHTS_PROFILE_CODE
 #: (its own source, its own terms) - "non-professional and
 #: non-commercial use" only, confirmed live from the export flow's own
@@ -316,6 +322,11 @@ async def seed() -> None:
             TREASURY_DIRECT_SECURITIES_RIGHTS_PROFILE_CODE,
             ["retrieve", "store", "display"],
         )
+        await _seed_rights_profile(
+            session,
+            TREASURY_FEDINVEST_PRICES_RIGHTS_PROFILE_CODE,
+            ["retrieve", "store", "display"],
+        )
         # Document rights are evaluated independently of whatever profile
         # governs price data from the same publisher (EVID-001 doctrine) -
         # a freely-published UK government methodology PDF, so index/embed/
@@ -402,6 +413,30 @@ async def seed() -> None:
                 "the only priced view of a Treasury Note/Bond this platform can "
                 "currently produce. TIPS/Bill/FRN are out of scope - see the "
                 "spec's own docstring."
+            ),
+        )
+        await _seed_calculation_specification(
+            session,
+            code="treasury_risk_metrics_v1",
+            version="1",
+            description=(
+                "US Treasury Note/Bond yield, Macaulay and modified duration, DV01 "
+                "and convexity from the FedInvest end-of-day price (31 CFR 356 "
+                "App. B price/yield, closed-form derivatives). DRAFT until "
+                "Product+Methodology sign-off."
+            ),
+        )
+        await _seed_calculation_specification(
+            session,
+            code="gilt_model_risk_metrics_v1",
+            version="1",
+            description=(
+                "MODEL ESTIMATE: conventional-gilt yield, duration, DV01 and "
+                "convexity from Talvrin's BoE-curve model price "
+                "(gilt_price_from_curve_v1), via the DMO price/yield formula and "
+                "gilt_risk_metrics_v1's closed-form derivatives. Used until a "
+                "licensed gilt market price exists. DRAFT until "
+                "Product+Methodology sign-off."
             ),
         )
         await session.commit()

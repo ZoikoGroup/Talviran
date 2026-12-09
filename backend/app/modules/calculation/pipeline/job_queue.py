@@ -50,6 +50,11 @@ from app.modules.calculation.pipeline.curve_pricing import (
     ModelImpliedPriceSkipped,
     compute_and_persist_model_implied_price,
 )
+from app.modules.calculation.pipeline.gilt_model_risk_metrics_pricing import (
+    GiltModelRiskMetricsComputed,
+    GiltModelRiskMetricsSkipped,
+    compute_and_persist_gilt_model_risk_metrics,
+)
 from app.modules.calculation.pipeline.gilt_risk_metrics_pricing import (
     GiltRiskMetricsComputed,
     GiltRiskMetricsSkipped,
@@ -60,6 +65,11 @@ from app.modules.calculation.pipeline.treasury_curve_pricing import (
     TreasuryModelImpliedPriceSkipped,
     compute_and_persist_treasury_model_implied_price,
 )
+from app.modules.calculation.pipeline.treasury_risk_metrics_pricing import (
+    TreasuryRiskMetricsComputed,
+    TreasuryRiskMetricsSkipped,
+    compute_and_persist_treasury_risk_metrics,
+)
 
 #: Spec codes in dev/test fixtures carry a `.test.<hash>` suffix
 #: (e.g. "gilt_risk_metrics_v1.test.ab12cd34") - matching on this prefix,
@@ -67,6 +77,8 @@ from app.modules.calculation.pipeline.treasury_curve_pricing import (
 #: a seeded-dev spec row and a test's own throwaway spec row.
 _GILT_RISK_METRICS_SPEC_PREFIX = "gilt_risk_metrics_v1"
 _TREASURY_PRICE_SPEC_PREFIX = "treasury_price_from_curve_v1"
+_TREASURY_RISK_METRICS_SPEC_PREFIX = "treasury_risk_metrics_v1"
+_GILT_MODEL_RISK_METRICS_SPEC_PREFIX = "gilt_model_risk_metrics_v1"
 
 
 async def _enqueue_job(
@@ -139,6 +151,36 @@ async def enqueue_gilt_risk_metrics_job(
     )
 
 
+async def enqueue_treasury_risk_metrics_job(
+    session: AsyncSession,
+    *,
+    instrument_id: uuid.UUID,
+    as_of_date: dt.date,
+    calculation_specification_id: uuid.UUID,
+) -> uuid.UUID:
+    return await _enqueue_job(
+        session,
+        instrument_id=instrument_id,
+        as_of_date=as_of_date,
+        calculation_specification_id=calculation_specification_id,
+    )
+
+
+async def enqueue_gilt_model_risk_metrics_job(
+    session: AsyncSession,
+    *,
+    instrument_id: uuid.UUID,
+    as_of_date: dt.date,
+    calculation_specification_id: uuid.UUID,
+) -> uuid.UUID:
+    return await _enqueue_job(
+        session,
+        instrument_id=instrument_id,
+        as_of_date=as_of_date,
+        calculation_specification_id=calculation_specification_id,
+    )
+
+
 async def enqueue_treasury_model_implied_price_job(
     session: AsyncSession,
     *,
@@ -185,6 +227,10 @@ JobOutcome = (
     | GiltRiskMetricsSkipped
     | TreasuryModelImpliedPriceComputed
     | TreasuryModelImpliedPriceSkipped
+    | TreasuryRiskMetricsComputed
+    | TreasuryRiskMetricsSkipped
+    | GiltModelRiskMetricsComputed
+    | GiltModelRiskMetricsSkipped
 )
 
 
@@ -225,10 +271,28 @@ async def run_next_job(session: AsyncSession) -> JobRun | None:
     spec = await session.get(CalculationSpecification, job.calculation_specification_id)
     is_risk_metrics = spec is not None and spec.code.startswith(_GILT_RISK_METRICS_SPEC_PREFIX)
     is_treasury_price = spec is not None and spec.code.startswith(_TREASURY_PRICE_SPEC_PREFIX)
+    is_treasury_risk = spec is not None and spec.code.startswith(_TREASURY_RISK_METRICS_SPEC_PREFIX)
+    is_gilt_model_risk = spec is not None and spec.code.startswith(
+        _GILT_MODEL_RISK_METRICS_SPEC_PREFIX
+    )
 
     try:
         if is_risk_metrics:
             outcome: JobOutcome = await compute_and_persist_gilt_risk_metrics(
+                session,
+                instrument_id=job.subject_id,
+                as_of_date=job.as_of_date,
+                calculation_specification_id=job.calculation_specification_id,
+            )
+        elif is_gilt_model_risk:
+            outcome = await compute_and_persist_gilt_model_risk_metrics(
+                session,
+                instrument_id=job.subject_id,
+                as_of_date=job.as_of_date,
+                calculation_specification_id=job.calculation_specification_id,
+            )
+        elif is_treasury_risk:
+            outcome = await compute_and_persist_treasury_risk_metrics(
                 session,
                 instrument_id=job.subject_id,
                 as_of_date=job.as_of_date,
@@ -263,6 +327,10 @@ async def run_next_job(session: AsyncSession) -> JobRun | None:
         skipped: JobOutcome
         if is_risk_metrics:
             skipped = GiltRiskMetricsSkipped(reason=f"unexpected error: {exc}")
+        elif is_gilt_model_risk:
+            skipped = GiltModelRiskMetricsSkipped(reason=f"unexpected error: {exc}")
+        elif is_treasury_risk:
+            skipped = TreasuryRiskMetricsSkipped(reason=f"unexpected error: {exc}")
         elif is_treasury_price:
             skipped = TreasuryModelImpliedPriceSkipped(reason=f"unexpected error: {exc}")
         else:
@@ -273,7 +341,11 @@ async def run_next_job(session: AsyncSession) -> JobRun | None:
         outcome.reason[:1000]
         if isinstance(
             outcome,
-            ModelImpliedPriceSkipped | GiltRiskMetricsSkipped | TreasuryModelImpliedPriceSkipped,
+            ModelImpliedPriceSkipped
+            | GiltRiskMetricsSkipped
+            | TreasuryModelImpliedPriceSkipped
+            | TreasuryRiskMetricsSkipped
+            | GiltModelRiskMetricsSkipped,
         )
         else None
     )
