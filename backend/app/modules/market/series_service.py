@@ -55,8 +55,9 @@ class _Target:
 
 
 async def _target_for(session: AsyncSession, key: str) -> _Target | None:
-    """A key is a benchmark symbol ("UK 10Y Gilt") or an exchange-qualified
-    equity ticker ("NASDAQ:AAPL"), matched exactly (no fuzzy identity)."""
+    """A key is a benchmark symbol ("UK 10Y Gilt") or an equity ticker,
+    bare or exchange-qualified ("AAPL", "NASDAQ:AAPL"), resolved the same
+    way chat resolves it (instrument_resolver.py, never fuzzy)."""
     spec = benchmark_service.BENCHMARKS_BY_SYMBOL.get(key)
     if spec is not None:
         return _Target(
@@ -67,8 +68,6 @@ async def _target_for(session: AsyncSession, key: str) -> _Target | None:
             rights_profile_code=spec.rights_profile_code,
             source=spec.source,
         )
-    if ":" not in key:
-        return None
     instrument = await quote_service._resolve_equity(session, key)
     if instrument is None:
         return None

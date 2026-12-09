@@ -5,7 +5,6 @@ import {
   comparisonMarkdownTable,
   formatChange,
   formatSeriesValue,
-  seriesKeyFor,
 } from './compareSeries'
 
 // TAL-GAP-001 G05 / V04: Compare's chart, table and exports share one
@@ -35,13 +34,6 @@ const us = series('US 10Y Treasury', 'PERCENT', [
   ['2026-12-03', '4.4'],
 ])
 const aapl = series('NASDAQ:AAPL', 'PRICE', [['2026-12-03', '347.14']], 'USD')
-
-describe('seriesKeyFor', () => {
-  it('sends the exchange ticker for an equity and the symbol for a benchmark', () => {
-    expect(seriesKeyFor('AAPL')).toBe('NASDAQ:AAPL')
-    expect(seriesKeyFor('UK 10Y Gilt')).toBe('UK 10Y Gilt')
-  })
-})
 
 describe('buildComparison', () => {
   it('aligns every date and leaves a missing day null, not zero', () => {

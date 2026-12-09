@@ -1,16 +1,9 @@
 import type { MarketSeries } from '@/lib/api'
-import { LIVE_QUOTE_BACKEND_TICKERS } from '@/hooks/useLiveQuotes'
 
 /** The one payload behind Compare's chart, its data table and its exports
  * (TAL-GAP-001 G05). Built only from GET /market/series, so all three show
  * the same dates and values. A day an instrument has no value for is null,
  * never zero and never carried forward (V04). */
-
-/** The backend key for a catalog symbol: the exchange ticker for a pilot
- * equity, the symbol itself for a benchmark ("UK 10Y Gilt"). */
-export function seriesKeyFor(symbol: string): string {
-  return LIVE_QUOTE_BACKEND_TICKERS[symbol] ?? symbol
-}
 
 export type ChartMode = 'level' | 'change'
 

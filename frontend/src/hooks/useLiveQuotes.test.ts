@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { mapToTradingViewSymbol } from '@/components/TradingViewWidget'
 import type { BenchmarkQuote, EquityQuote } from '@/lib/api'
-import { LIVE_QUOTE_BACKEND_TICKERS, toLiveBenchmarkQuote, toLiveEquityQuote } from './useLiveQuotes'
+import { LIVE_EQUITY_SYMBOLS, toLiveBenchmarkQuote, toLiveEquityQuote } from './useLiveQuotes'
 
 // 2026-12-05 remediation regression tests (live verification report).
 
@@ -17,24 +17,14 @@ const bpRow = (overrides: Partial<EquityQuote> = {}): EquityQuote => ({
   ...overrides,
 })
 
-describe('LIVE_QUOTE_BACKEND_TICKERS', () => {
-  it('keeps the backend alias for AstraZeneca even though the chart symbol moved to NYSE', () => {
-    // Twelve Data still serves AZN only as exchange NASDAQ (NYSE -> 404),
-    // while TradingView only knows NYSE:AZN (NASDAQ:AZN -> "Invalid
-    // symbol"). The quote request must use the former, the chart the
-    // latter - deriving one from the other broke one side or the other.
-    expect(LIVE_QUOTE_BACKEND_TICKERS.AZN).toBe('NASDAQ:AZN')
+describe('LIVE_EQUITY_SYMBOLS', () => {
+  it('asks for plain symbols, leaving exchange resolution to the backend (G02)', () => {
+    // No exchange map here to drift from chat's: AstraZeneca is "AZN" on
+    // the wire, whatever exchange the backend's feed keys it under, and
+    // the TradingView chart symbol stays a separate concern.
+    expect(LIVE_EQUITY_SYMBOLS).toEqual(['AAPL', 'MSFT', 'VOD', 'BP', 'AZN'])
+    expect(LIVE_EQUITY_SYMBOLS.some((s) => s.includes(':'))).toBe(false)
     expect(mapToTradingViewSymbol('AZN')).toBe('NYSE:AZN')
-  })
-
-  it('covers exactly the five pilot equities, by their backend aliases', () => {
-    expect(LIVE_QUOTE_BACKEND_TICKERS).toEqual({
-      AAPL: 'NASDAQ:AAPL',
-      MSFT: 'NASDAQ:MSFT',
-      VOD: 'NASDAQ:VOD',
-      BP: 'NYSE:BP',
-      AZN: 'NASDAQ:AZN',
-    })
   })
 })
 

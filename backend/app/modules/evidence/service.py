@@ -81,6 +81,11 @@ from app.modules.evidence.pipeline.embed import search_chunks_by_semantic_query
 from app.modules.evidence.queries import search_chunks_by_text
 from app.modules.market.change_detection import DetectedChange, NoChangeDetected, detect_change
 from app.modules.market.freshness import STATE_CURRENT, compute_freshness
+from app.modules.market.instrument_resolver import (
+    EquityResolution,
+    ResolutionStatus,
+    find_equity_in_text,
+)
 from app.modules.market.models import (
     AcceptedFact,
     Dataset,
@@ -3221,73 +3226,43 @@ async def _fx_rate_reply(session: AsyncSession) -> ResearchAnswer:
 
 async def _match_equity_instrument(
     session: AsyncSession, query_text: str
-) -> tuple[Instrument, str] | None:
-    """Deterministic containment only (DATA-002: no fuzzy identity
-    matching), same doctrine _gilt_facts_reply's own name/ISIN matching
-    follows - checks every real onboarded equity's ticker or issuer's
-    first word (e.g. "Apple" from "Apple Inc.") for a whole-word match in
-    the query text, never a similarity/embedding match. Returns None for
-    zero or ambiguous (>1) matches - an ambiguous mention is a disambig-
-    uation case not yet built for equities, not something to guess at.
+) -> tuple[Instrument, str] | EquityResolution | None:
+    """The equity a question names, via the resolver Markets, Watchlists
+    and Compare also use (market/instrument_resolver.py, G02) - so a symbol
+    means the same listing on every page. Returns the instrument and its
+    exchange ticker, the AMBIGUOUS resolution when one mention matches
+    several priced listings (the caller asks which one), or None.
 
-    The ticker check is case-SENSITIVE (issuer-name words stay case-
-    insensitive) - a real, plausible collision found while building this:
-    "BP" is also common finance jargon for "basis points" ("what's 10 bp
-    mean"), and a case-insensitive match would route that straight into a
-    BP stock-price reply. Real tickers are conventionally typed in caps
-    ("BP", "AAPL"); jargon isn't, so requiring exact case filters out the
-    jargon case without losing genuine ticker mentions.
+    An ambiguous mention where no listing, or only one, has a price is not
+    a question worth asking: the resolver already settles the one-priced
+    case, and the no-price case falls through to the unsupported-ticker
+    reply, as it always has (DATA-002: never guess).
     """
-    rows = (
-        await session.execute(
-            select(Instrument, InstrumentAlias.alias_value, Issuer.name)
-            .join(InstrumentAlias, InstrumentAlias.instrument_id == Instrument.id)
-            .join(Issuer, Issuer.id == Instrument.issuer_id)
-            .where(
-                InstrumentAlias.alias_type == "TICKER",
-                Instrument.instrument_type == "EQUITY_COMMON",
-            )
-        )
-    ).all()
-
-    matches: list[tuple[Instrument, str]] = []
-    for instrument, alias_value, issuer_name in rows:
-        symbol = alias_value.split(":")[-1]
-        issuer_first_word = issuer_name.split()[0]
-        # "BP p.l.c." starts with its own ticker ("BP") - the exact-case
-        # requirement has to apply to this path too, not just the ticker
-        # check above, or the same jargon collision reopens through here.
-        issuer_word_needs_exact_case = issuer_first_word.upper() == symbol.upper()
-        issuer_flags = 0 if issuer_word_needs_exact_case else re.I
-        if re.search(rf"\b{re.escape(symbol)}\b", query_text) or re.search(
-            rf"\b{re.escape(issuer_first_word)}\b", query_text, issuer_flags
-        ):
-            matches.append((instrument, alias_value))
-
-    if len(matches) == 1:
-        return matches[0]
-    if len(matches) > 1:
-        # A real, previously-undiscovered collision: a dual-listed issuer
-        # (e.g. Vodafone on both LSE and, via ADR, NASDAQ) is onboarded as
-        # two separate instruments sharing the same bare ticker symbol
-        # ("VOD"), so a bare-symbol query matches both and was silently
-        # treated as ambiguous - even when only one listing is actually
-        # tracked (PILOT_EQUITIES only ingests the NASDAQ/NYSE line, never
-        # the LSE one). This is not fuzzy resolution: the symbol match
-        # itself is still exact on both candidates; this only breaks the
-        # tie by which one has real accepted_fact data, which is a fact
-        # about data availability, not a guess about identity.
-        with_data = [
-            m
-            for m in matches
-            if await latest_accepted_fact(
-                session, subject_id=m[0].id, metric_id=METRIC_EQUITY_EOD_PRICE
-            )
-            is not None
-        ]
-        if len(with_data) == 1:
-            return with_data[0]
+    resolution = await find_equity_in_text(session, query_text)
+    if (candidate := resolution.resolved) is not None:
+        return candidate.instrument, candidate.ticker
+    if resolution.status == ResolutionStatus.AMBIGUOUS and len(resolution.priced_candidates) > 1:
+        return resolution
     return None
+
+
+def _clarify_equity_reply(resolution: EquityResolution) -> ResearchAnswer:
+    """One mention, several listings with a price: ask, never pick (G02)."""
+    options = resolution.priced_candidates
+    listed = "; ".join(f"{c.instrument.name} ({c.ticker})" for c in options)
+    example = options[0].ticker
+    return ResearchAnswer(
+        text=(
+            f"“{resolution.mention}” matches more than one listing Talvrin "
+            f"covers: {listed}. Which one do you mean? Ask again with the "
+            f"exchange and ticker, for example “{example}”."
+        ),
+        facts=None,
+        citations=[],
+        note=None,
+        allowed_output_type=AllowedOutputType.NEUTRAL_EDUCATION,
+        evidence_bundle_id=None,
+    )
 
 
 async def _equity_price_reply(session: AsyncSession, query_text: str) -> ResearchAnswer | None:
@@ -3301,6 +3276,8 @@ async def _equity_price_reply(session: AsyncSession, query_text: str) -> Researc
     match = await _match_equity_instrument(session, query_text)
     if match is None:
         return None
+    if isinstance(match, EquityResolution):
+        return _clarify_equity_reply(match)
     instrument, alias_value = match
 
     if not await _display_allowed(session, "twelve-data.equity"):

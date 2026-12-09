@@ -903,11 +903,9 @@ interface EquityQuoteWire {
 /** Reads the same accepted_fact chat's equity-price answers already read
  * (EQUITY_EOD_PRICE) - never calls Twelve Data live itself (there is no
  * scheduler; ingestion is a manual backend script), so this is a plain,
- * cheap read with no rate-limit concern of its own. `tickers` must be the
- * backend's exact exchange-qualified aliases (e.g. "NYSE:BP") - see
- * hooks/useLiveQuotes.ts's LIVE_QUOTE_BACKEND_TICKERS. Not the
- * TradingView chart symbol, which can differ (AstraZeneca: NYSE:AZN on
- * TradingView, NASDAQ:AZN in the backend's Twelve Data feed). */
+ * cheap read with no rate-limit concern of its own. `tickers` are plain
+ * symbols ("BP") or exchange-qualified ones ("NYSE:BP"); the backend
+ * resolves them as chat does and echoes each one back as sent. */
 export const getEquityQuotes = (tickers: string[]): Promise<EquityQuote[]> =>
   apiFetch<EquityQuoteWire[]>(
     `/api/v1/market/quotes?tickers=${encodeURIComponent(tickers.join(','))}`

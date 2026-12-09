@@ -6,26 +6,12 @@ import {
   type EquityQuote,
 } from '@/lib/api'
 
-/** The only symbols GET /api/v1/market/quotes can ever answer for - the
- * Twelve Data pilot equities (see CLAUDE.md's PILOT_EQUITIES) - keyed by
- * catalog symbol, valued by the backend's exact TICKER alias
- * ("{EXCHANGE}:{SYMBOL}", scripts/seed_dev.py's PILOT_EQUITIES).
- *
- * Deliberately not derived from TradingViewWidget.tsx's
- * mapToTradingViewSymbol: chart symbols and backend aliases can differ.
- * AstraZeneca charts as NYSE:AZN on TradingView, but Twelve Data still
- * keys the same series as exchange NASDAQ (exchange=NYSE returns 404 -
- * verified live 2026-12-05), so the backend alias stays NASDAQ:AZN.
- *
- * Gilts, Treasuries, and GBP/USD come from GET /api/v1/market/benchmarks
- * instead, keyed by catalog symbol already (see useLiveQuotes). */
-export const LIVE_QUOTE_BACKEND_TICKERS: Readonly<Record<string, string>> = {
-  AAPL: 'NASDAQ:AAPL',
-  MSFT: 'NASDAQ:MSFT',
-  VOD: 'NASDAQ:VOD',
-  BP: 'NYSE:BP',
-  AZN: 'NASDAQ:AZN',
-}
+/** The catalog equities Talvrin has a price source for (Twelve Data's
+ * pilot equities). Sent as plain symbols: the backend resolves each one
+ * the same way chat does (market/instrument_resolver.py), so there is no
+ * second symbol-to-exchange map here to drift from it (G02). Gilts,
+ * Treasuries and GBP/USD come from GET /api/v1/market/benchmarks. */
+export const LIVE_EQUITY_SYMBOLS: readonly string[] = ['AAPL', 'MSFT', 'VOD', 'BP', 'AZN']
 
 export interface LiveQuote {
   price: string
@@ -109,17 +95,13 @@ export function useLiveQuotes(): Record<string, LiveQuote> {
     const merge = (found: Record<string, LiveQuote>) => {
       if (!cancelled) setQuotes((prev) => ({ ...prev, ...found }))
     }
-    const symbolByTicker = new Map(
-      Object.entries(LIVE_QUOTE_BACKEND_TICKERS).map(([symbol, ticker]) => [ticker, symbol])
-    )
-
-    getEquityQuotes([...symbolByTicker.keys()])
+    getEquityQuotes([...LIVE_EQUITY_SYMBOLS])
       .then((rows) => {
         const bySymbol: Record<string, LiveQuote> = {}
         for (const row of rows) {
-          const symbol = symbolByTicker.get(row.ticker)
+          // The backend echoes each symbol as sent.
           const quote = toLiveEquityQuote(row)
-          if (symbol && quote) bySymbol[symbol] = quote
+          if (quote) bySymbol[row.ticker] = quote
         }
         merge(bySymbol)
       })

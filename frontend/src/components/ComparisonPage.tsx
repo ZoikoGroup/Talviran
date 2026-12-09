@@ -39,7 +39,6 @@ import {
   comparisonMarkdownTable,
   formatChange,
   formatSeriesValue,
-  seriesKeyFor,
   type ChartMode,
 } from '@/lib/compareSeries'
 import { useEntitlement } from '../context/EntitlementContext'
@@ -235,14 +234,15 @@ export function ComparisonPage({
     }
     let cancelled = false
     setSeriesState({ loading: true, failed: false })
-    const keyToSymbol = new Map(selectedSymbols.map((sym) => [seriesKeyFor(sym), sym]))
-    getMarketSeries([...keyToSymbol.keys()], chartDays)
+    // Plain catalog symbols; the backend resolves them as chat does and
+    // echoes each key back as sent.
+    const wanted = new Set(selectedSymbols)
+    getMarketSeries(selectedSymbols, chartDays)
       .then((rows) => {
         if (cancelled) return
         const next: Record<string, MarketSeries> = {}
         for (const row of rows) {
-          const sym = keyToSymbol.get(row.key)
-          if (sym) next[sym] = row
+          if (wanted.has(row.key)) next[row.key] = row
         }
         setSeriesBySymbol(next)
         setSeriesState({ loading: false, failed: false })

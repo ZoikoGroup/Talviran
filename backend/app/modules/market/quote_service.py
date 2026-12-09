@@ -23,10 +23,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ErrorCode, TalvrinAPIError
 from app.modules.market.freshness import compute_freshness
+from app.modules.market.instrument_resolver import resolve_equity_symbol
 from app.modules.market.pipeline.equity_ingest import METRIC_EQUITY_EOD_PRICE
 from app.modules.market.queries import latest_accepted_fact
 from app.modules.policy.pdp import PolicyContext, evaluate
-from app.modules.reference.models import Instrument, InstrumentAlias
+from app.modules.reference.models import Instrument
 from app.modules.rights.models import RightsProfile
 
 # Same temporary stub as reference/service.py's _DEV_JURISDICTION - no real
@@ -88,26 +89,13 @@ async def _enforce_quote_access(session: AsyncSession) -> None:
 
 
 async def _resolve_equity(session: AsyncSession, ticker: str) -> Instrument | None:
-    """Exact (never fuzzy) match on an exchange-qualified ticker alias
-    (e.g. "NYSE:BP") - the frontend sends this exact string from its own
-    alias map (hooks/useLiveEquityQuotes.ts's LIVE_QUOTE_BACKEND_TICKERS),
-    so callers pass it straight through rather than this needing
-    evidence/service.py's _match_equity_instrument free-text/ambiguity-
-    tiebreak logic, which exists only to parse a chat question, not to
-    resolve an already-known symbol. That map is deliberately not the
-    TradingView chart symbol: AstraZeneca charts as NYSE:AZN, but this
-    backend's alias is NASDAQ:AZN (see seed_dev.py's PILOT_EQUITIES)."""
-    return (
-        await session.execute(
-            select(Instrument)
-            .join(InstrumentAlias, InstrumentAlias.instrument_id == Instrument.id)
-            .where(
-                InstrumentAlias.alias_type == "TICKER",
-                InstrumentAlias.alias_value == ticker,
-                Instrument.instrument_type == "EQUITY_COMMON",
-            )
-        )
-    ).scalar_one_or_none()
+    """The same resolver chat uses (instrument_resolver.py, G02): "AZN",
+    "$AZN" and "NASDAQ:AZN" all name the same listing here as in a chat
+    answer. A symbol that matches several priced listings returns None
+    rather than a guess; Markets shows it as not available."""
+    resolution = await resolve_equity_symbol(session, ticker)
+    candidate = resolution.resolved
+    return candidate.instrument if candidate is not None else None
 
 
 async def get_equity_quotes(

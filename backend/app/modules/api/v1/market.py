@@ -19,7 +19,7 @@ async def get_equity_quotes(
     session: SessionDep,
     tickers: str = Query(
         ...,
-        description="Comma-separated exchange-qualified tickers, e.g. 'NYSE:BP,NASDAQ:AZN'.",
+        description="Comma-separated tickers, bare or exchange-qualified, e.g. 'BP,NASDAQ:AZN'.",
     ),
 ) -> list[EquityQuoteOut]:
     requested = [t.strip() for t in tickers.split(",") if t.strip()][:_MAX_TICKERS]
@@ -83,8 +83,8 @@ async def get_series(
     keys: str = Query(
         ...,
         description=(
-            "Comma-separated benchmark symbols or exchange-qualified tickers, "
-            "e.g. 'UK 10Y Gilt,NASDAQ:AAPL'."
+            "Comma-separated benchmark symbols or tickers (bare or exchange-qualified), "
+            "e.g. 'UK 10Y Gilt,AAPL'."
         ),
     ),
     days: int = Query(365, ge=1, le=series_service.MAX_DAYS),

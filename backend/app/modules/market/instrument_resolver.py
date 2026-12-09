@@ -1,0 +1,234 @@
+"""The one equity resolver behind chat, Markets, Watchlists and Compare
+(TAL-GAP-001 G02, completion plan item 1.5).
+
+Before this, chat matched a question against its own rules in
+evidence/service.py and the frontend kept its own symbol -> exchange map
+(LIVE_QUOTE_BACKEND_TICKERS), so the same symbol could mean different
+things on different pages. Both now come here.
+
+Deterministic only, same doctrine as pipeline/identity_resolution.py: an
+exact ticker, exchange-qualified ticker, ISIN or issuer-name word matches,
+or nothing does. Never a similarity match, never a guess.
+
+When one mention matches more than one listing (VOD on LSE and NASDAQ,
+GOOGL and GOOG), the listings with an accepted price decide it if exactly
+one has one - that is a fact about data, not a guess about identity.
+Otherwise the result is AMBIGUOUS and the caller must ask which one, never
+pick.
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from dataclasses import dataclass
+from enum import StrEnum
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.market.models import AcceptedFact
+from app.modules.market.pipeline.equity_ingest import METRIC_EQUITY_EOD_PRICE
+from app.modules.reference.models import Instrument, InstrumentAlias, Issuer
+
+
+class ResolutionStatus(StrEnum):
+    RESOLVED = "resolved"
+    AMBIGUOUS = "ambiguous"
+    #: More than one different instrument named in one text ("AAPL vs
+    #: MSFT") - not an identity question, so nothing to clarify.
+    MULTIPLE = "multiple"
+    UNRESOLVED = "unresolved"
+
+
+@dataclass(frozen=True)
+class EquityCandidate:
+    instrument: Instrument
+    #: The exchange-qualified alias, e.g. "NASDAQ:VOD".
+    ticker: str
+    issuer_name: str
+    has_price: bool
+
+    @property
+    def instrument_id(self) -> uuid.UUID:
+        return self.instrument.id
+
+
+@dataclass(frozen=True)
+class EquityResolution:
+    status: ResolutionStatus
+    candidates: tuple[EquityCandidate, ...] = ()
+    #: The text that matched more than one listing, for a clarifying question.
+    mention: str | None = None
+
+    @property
+    def resolved(self) -> EquityCandidate | None:
+        return self.candidates[0] if self.status == ResolutionStatus.RESOLVED else None
+
+    @property
+    def priced_candidates(self) -> tuple[EquityCandidate, ...]:
+        return tuple(c for c in self.candidates if c.has_price)
+
+
+@dataclass(frozen=True)
+class _Row:
+    instrument: Instrument
+    ticker: str
+    issuer_name: str
+    isins: frozenset[str]
+
+    @property
+    def symbol(self) -> str:
+        return self.ticker.split(":")[-1]
+
+
+async def _equity_rows(session: AsyncSession) -> list[_Row]:
+    ticker_rows = (
+        await session.execute(
+            select(Instrument, InstrumentAlias.alias_value, Issuer.name)
+            .join(InstrumentAlias, InstrumentAlias.instrument_id == Instrument.id)
+            .join(Issuer, Issuer.id == Instrument.issuer_id)
+            .where(
+                InstrumentAlias.alias_type == "TICKER",
+                Instrument.instrument_type == "EQUITY_COMMON",
+            )
+            .order_by(InstrumentAlias.alias_value)
+        )
+    ).all()
+    isin_rows = (
+        await session.execute(
+            select(InstrumentAlias.instrument_id, InstrumentAlias.alias_value).where(
+                InstrumentAlias.alias_type == "ISIN",
+                InstrumentAlias.instrument_id.in_([row[0].id for row in ticker_rows]),
+            )
+        )
+    ).all()
+    isins: dict[uuid.UUID, set[str]] = {}
+    for instrument_id, isin in isin_rows:
+        isins.setdefault(instrument_id, set()).add(isin.upper())
+    return [
+        _Row(
+            instrument=instrument,
+            ticker=alias_value,
+            issuer_name=issuer_name,
+            isins=frozenset(isins.get(instrument.id, set())),
+        )
+        for instrument, alias_value, issuer_name in ticker_rows
+    ]
+
+
+async def _priced_ids(session: AsyncSession, ids: list[uuid.UUID]) -> set[uuid.UUID]:
+    if not ids:
+        return set()
+    rows = (
+        await session.execute(
+            select(AcceptedFact.subject_id)
+            .where(
+                AcceptedFact.subject_id.in_(ids),
+                AcceptedFact.metric_id == METRIC_EQUITY_EOD_PRICE,
+                AcceptedFact.status == "ACTIVE",
+            )
+            .distinct()
+        )
+    ).scalars()
+    return set(rows)
+
+
+async def _decide(session: AsyncSession, matched: list[_Row], mention: str) -> EquityResolution:
+    """One mention, the listings it matched: resolved, ambiguous or none."""
+    by_id = {row.instrument.id: row for row in matched}
+    if not by_id:
+        return EquityResolution(ResolutionStatus.UNRESOLVED)
+    priced = await _priced_ids(session, list(by_id))
+    candidates = tuple(
+        EquityCandidate(
+            instrument=row.instrument,
+            ticker=row.ticker,
+            issuer_name=row.issuer_name,
+            has_price=row.instrument.id in priced,
+        )
+        for row in by_id.values()
+    )
+    if len(candidates) == 1:
+        return EquityResolution(ResolutionStatus.RESOLVED, candidates)
+    with_price = tuple(c for c in candidates if c.has_price)
+    if len(with_price) == 1:
+        return EquityResolution(ResolutionStatus.RESOLVED, with_price)
+    return EquityResolution(ResolutionStatus.AMBIGUOUS, candidates, mention=mention)
+
+
+def _normalize(raw: str) -> str:
+    text = raw.strip()
+    if text.startswith("$"):
+        text = text[1:]
+    return text.upper()
+
+
+async def resolve_equity_symbol(session: AsyncSession, raw: str) -> EquityResolution:
+    """An already-isolated symbol - what Markets, Watchlists and Compare
+    send. Accepts "AAPL", "$AAPL", "nasdaq:aapl" or an ISIN; an exchange-
+    qualified ticker only ever matches that listing."""
+    key = _normalize(raw)
+    if not key:
+        return EquityResolution(ResolutionStatus.UNRESOLVED)
+    rows = await _equity_rows(session)
+    if ":" in key:
+        matched = [row for row in rows if row.ticker.upper() == key]
+    else:
+        matched = [row for row in rows if row.symbol.upper() == key or key in row.isins]
+    return await _decide(session, matched, mention=raw.strip())
+
+
+def _issuer_word(row: _Row) -> str:
+    return row.issuer_name.split()[0]
+
+
+def _mentions(row: _Row, text: str) -> set[str]:
+    """Every token in `text` that names this listing, uppercased.
+
+    The ticker is matched case-sensitively: "bp" in "10 bp" is basis
+    points, not BP p.l.c. An issuer word stays case-insensitive unless it
+    is the ticker itself ("BP p.l.c."), for the same reason."""
+    found: set[str] = set()
+    if re.search(rf"\b{re.escape(row.symbol)}\b", text):
+        found.add(row.symbol.upper())
+    word = _issuer_word(row)
+    flags = 0 if word.upper() == row.symbol.upper() else re.I
+    if re.search(rf"\b{re.escape(word)}\b", text, flags):
+        found.add(word.upper())
+    for isin in row.isins:
+        if re.search(rf"\b{re.escape(isin)}\b", text, re.I):
+            found.add(isin)
+    return found
+
+
+async def find_equity_in_text(session: AsyncSession, text: str) -> EquityResolution:
+    """A free-text chat question. An exchange-qualified ticker in the text
+    ("NASDAQ:VOD") names that listing only - it is how a user answers a
+    clarifying question."""
+    rows = await _equity_rows(session)
+
+    qualified = [row for row in rows if re.search(rf"\b{re.escape(row.ticker)}\b", text, re.I)]
+    if qualified:
+        if len({row.instrument.id for row in qualified}) > 1:
+            return EquityResolution(ResolutionStatus.MULTIPLE)
+        return await _decide(session, qualified, mention=qualified[0].ticker)
+
+    tokens_by_id: dict[uuid.UUID, set[str]] = {}
+    matched: list[_Row] = []
+    for row in rows:
+        tokens = _mentions(row, text)
+        if tokens:
+            tokens_by_id.setdefault(row.instrument.id, set()).update(tokens)
+            matched.append(row)
+    if not matched:
+        return EquityResolution(ResolutionStatus.UNRESOLVED)
+
+    # One mention, or several different companies? If every matched listing
+    # shares a token ("VOD"), it is one mention; otherwise the question names
+    # several companies, which is not an identity question at all.
+    shared = set.intersection(*tokens_by_id.values())
+    if not shared:
+        return EquityResolution(ResolutionStatus.MULTIPLE)
+    mention = sorted(shared)[0]
+    return await _decide(session, matched, mention=mention)

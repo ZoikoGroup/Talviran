@@ -5424,12 +5424,12 @@
         "operationId": "get_equity_quotes_api_v1_market_quotes_get",
         "parameters": [
           {
-            "description": "Comma-separated exchange-qualified tickers, e.g. 'NYSE:BP,NASDAQ:AZN'.",
+            "description": "Comma-separated tickers, bare or exchange-qualified, e.g. 'BP,NASDAQ:AZN'.",
             "in": "query",
             "name": "tickers",
             "required": true,
             "schema": {
-              "description": "Comma-separated exchange-qualified tickers, e.g. 'NYSE:BP,NASDAQ:AZN'.",
+              "description": "Comma-separated tickers, bare or exchange-qualified, e.g. 'BP,NASDAQ:AZN'.",
               "title": "Tickers",
               "type": "string"
             }
@@ -5473,12 +5473,12 @@
         "operationId": "get_series_api_v1_market_series_get",
         "parameters": [
           {
-            "description": "Comma-separated benchmark symbols or exchange-qualified tickers, e.g. 'UK 10Y Gilt,NASDAQ:AAPL'.",
+            "description": "Comma-separated benchmark symbols or tickers (bare or exchange-qualified), e.g. 'UK 10Y Gilt,AAPL'.",
             "in": "query",
             "name": "keys",
             "required": true,
             "schema": {
-              "description": "Comma-separated benchmark symbols or exchange-qualified tickers, e.g. 'UK 10Y Gilt,NASDAQ:AAPL'.",
+              "description": "Comma-separated benchmark symbols or tickers (bare or exchange-qualified), e.g. 'UK 10Y Gilt,AAPL'.",
               "title": "Keys",
               "type": "string"
             }
