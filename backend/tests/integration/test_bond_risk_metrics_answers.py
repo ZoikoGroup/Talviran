@@ -14,6 +14,7 @@
 import datetime as dt
 import uuid
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import Range
@@ -93,7 +94,12 @@ async def _instrument(
 
 
 async def _fact(
-    session: AsyncSession, *, subject_id: uuid.UUID, metric_id: str, value: dict, valid: Range
+    session: AsyncSession,
+    *,
+    subject_id: uuid.UUID,
+    metric_id: str,
+    value: dict[str, Any],
+    valid: Range[dt.datetime],
 ) -> AcceptedFact:
     fact = AcceptedFact(
         subject_type="INSTRUMENT",

@@ -261,7 +261,9 @@ def test_a_timeout_with_no_message_still_says_what_happened() -> None:
 # --- The alert email ---------------------------------------------------------
 
 
-def _stub_run(monkeypatch: pytest.MonkeyPatch, *, pages: list[str], stale: list[str]) -> list[dict]:
+def _stub_run(
+    monkeypatch: pytest.MonkeyPatch, *, pages: list[str], stale: list[str]
+) -> list[dict[str, object]]:
     from scripts import run_ingestion_worker as worker
 
     async def run_sources(factory: object) -> worker.SourceOutcome:
@@ -273,7 +275,7 @@ def _stub_run(monkeypatch: pytest.MonkeyPatch, *, pages: list[str], stale: list[
     async def check_freshness(factory: object, *, now: dt.datetime) -> list[str]:
         return list(stale)
 
-    alerts: list[dict] = []
+    alerts: list[dict[str, object]] = []
 
     async def send_ops_alert(**kwargs: object) -> bool:
         alerts.append(kwargs)
