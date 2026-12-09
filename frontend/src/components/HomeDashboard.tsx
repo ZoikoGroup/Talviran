@@ -23,7 +23,7 @@ import {
   type DashboardOverviewResponse,
 } from '@/lib/api'
 import type { Chat } from '@/components/Sidebar'
-import { useLiveMarket } from '@/hooks/useLiveMarket'
+import { useRealLiveMarket } from '@/hooks/useLiveMarket'
 import { GLOBAL_MARKET_ASSETS, withLiveQuoteOverrides, type MarketAsset } from '@/data/globalAssets'
 import { useLiveQuotes } from '@/hooks/useLiveQuotes'
 import { matchAssetSearch } from '@/lib/searchSynonyms'
@@ -135,7 +135,7 @@ export default function HomeDashboard({
   }, [searchQuery])
   const [currentTime, setCurrentTime] = useState(() => new Date())
   const [overview, setOverview] = useState<DashboardOverviewResponse | null>(null)
-  const { livePrices, isConnected, lastUpdated } = useLiveMarket()
+  const { livePrices, isConnected, lastUpdated, isSimulated } = useRealLiveMarket()
 
   useEffect(() => {
     // Load real aggregated data from backend API
@@ -985,7 +985,9 @@ const AVAILABLE_TIMEZONES = [
             }`}
           />
           <span>
-            {isConnected
+            {isSimulated
+              ? "No live feed in this environment · showing stored values"
+              : isConnected
               ? `Live \u00b7 as of ${formatLastUpdated(lastUpdated)}`
               : lastUpdated
                 ? `Delayed \u00b7 last update ${formatLastUpdated(lastUpdated)}`

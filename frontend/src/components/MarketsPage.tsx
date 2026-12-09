@@ -31,7 +31,7 @@ import SetAlertModal from '@/components/SetAlertModal'
 import { toast } from 'sonner'
 import TradingViewScreener from '@/components/TradingViewScreener'
 import type { TaggedAsset } from '@/data/mockReply'
-import { useLiveMarket } from '@/hooks/useLiveMarket'
+import { useRealLiveMarket } from '@/hooks/useLiveMarket'
 import { useLiveQuotes } from '@/hooks/useLiveQuotes'
 import { useTheme } from '@/theme/ThemeContext'
 import { Clock } from 'lucide-react'
@@ -110,7 +110,7 @@ export default function MarketsPage({
   const [dynamicSyncedAssets, setDynamicSyncedAssets] = useState<MarketAsset[]>([])
   const [isSyncing, setIsSyncing] = useState(false)
   const [lastSyncTime, setLastSyncTime] = useState<string | null>(null)
-  const { livePrices } = useLiveMarket()
+  const { livePrices } = useRealLiveMarket()
   const { theme } = useTheme()
 
   useEffect(() => {

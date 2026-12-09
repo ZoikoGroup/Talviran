@@ -29,7 +29,7 @@ import {
   UNVERIFIED_STATUS_LABEL,
   withLiveQuoteOverrides,
 } from '../data/globalAssets'
-import { useLiveMarket } from '../hooks/useLiveMarket'
+import { useRealLiveMarket } from '../hooks/useLiveMarket'
 import { useLiveQuotes } from '../hooks/useLiveQuotes'
 import CompareSeriesChart from './CompareSeriesChart'
 import { escapeHtml } from '@/lib/dossier'
@@ -205,7 +205,7 @@ export function ComparisonPage({
   const [isExportMenuOpen, setIsExportMenuOpen] = useState(false)
 
   // Live tick updates from websocket context
-  const { livePrices } = useLiveMarket()
+  const { livePrices } = useRealLiveMarket()
   const liveQuotes = useLiveQuotes()
   const liveOverriddenAssets = useMemo(
     () => withLiveQuoteOverrides(GLOBAL_MARKET_ASSETS, liveQuotes),
