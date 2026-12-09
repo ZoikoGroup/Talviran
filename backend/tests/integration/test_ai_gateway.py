@@ -98,7 +98,9 @@ async def _seed_capability_and_jurisdiction(db_session: AsyncSession) -> None:
     await db_session.commit()
 
 
-async def _seed_evidence_bundle(db_session: AsyncSession) -> uuid.UUID:
+async def _seed_evidence_bundle(
+    db_session: AsyncSession, *, value: dict[str, object] | None = None
+) -> uuid.UUID:
     """A minimal but real bundle: one FACT member backed by a real
     AcceptedFact row - enough for evidence_path.render_grounded_prompt to
     produce a non-empty grounded prompt.
@@ -111,7 +113,7 @@ async def _seed_evidence_bundle(db_session: AsyncSession) -> uuid.UUID:
         knowledge_range=Range(
             lower=dt.datetime(2026, 1, 1, tzinfo=dt.UTC), upper=None, bounds="[)"
         ),
-        value={"answer": "42"},
+        value=value if value is not None else {"answer": "42"},
     )
     db_session.add(fact)
     await db_session.flush()
@@ -608,6 +610,50 @@ async def test_invalid_citation_triggers_one_regeneration_then_succeeds(
     assert validations[0].passed is False
     assert "2" in str(validations[0].failure_reasons)
     assert validations[1].passed is True
+
+
+async def test_hedged_evidence_stated_as_certain_triggers_regeneration(
+    db_session: AsyncSession,
+) -> None:
+    """Item 1.7: the evidence only says issuance "may rise"; an answer
+    saying it rises is rejected and regenerated, and the hedged retry
+    passes - the item text reaches validation through the gateway.
+    """
+    await _seed_provider_and_model(db_session)
+    await _seed_capability_and_jurisdiction(db_session)
+    bundle_id = await _seed_evidence_bundle(
+        db_session, value={"outlook": "gilt issuance may rise next year"}
+    )
+
+    async with _scripted_gemini_client(
+        "Gilt issuance rises next year [1].", "Gilt issuance may rise next year [1]."
+    ) as http:
+        result = await _invoke(
+            db_session, http, evidence_bundle_id=bundle_id, api_keys={"gemini": "fake-key"},
+        )
+    await db_session.commit()
+
+    assert isinstance(result, InvokeResult)
+    assert result.text == "Gilt issuance may rise next year [1]."
+    executions = (
+        await db_session.execute(
+            select(AIModelExecution)
+            .where(AIModelExecution.evidence_bundle_id == bundle_id)
+            .order_by(AIModelExecution.request_started_at)
+        )
+    ).scalars().all()
+    validations = [
+        (
+            await db_session.execute(
+                select(AIValidationResult).where(
+                    AIValidationResult.ai_model_execution_id == e.id
+                )
+            )
+        ).scalar_one()
+        for e in executions
+    ]
+    assert [v.passed for v in validations] == [False, True]
+    assert "only hedges" in str(validations[0].failure_reasons)
 
 
 async def test_recommendation_language_fails_validation(db_session: AsyncSession) -> None:

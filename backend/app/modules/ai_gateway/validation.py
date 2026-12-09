@@ -1,5 +1,5 @@
 """AI-001 A2: validates a model's raw text response before invoke_model
-hands it back to a caller. Six checks, all deterministic and cheap
+hands it back to a caller. Seven checks, all deterministic and cheap
 (AI-001 §12.2 - a pattern-based perimeter scanner is explicitly
 defense-in-depth only, never the sole control; the primary control is
 that no recommendation output type exists for the model to be asked
@@ -62,6 +62,18 @@ for in the first place - see policy.allowed_output_type):
    the real one, invisible to check 2 because a date has no decimal.
    Matched on the calendar date, not the spelling, so a model may rewrite
    "2036-03-07" as "7 March 2036". Skipped when no evidence text is given.
+7. Hedge preservation (G06) - a claim must not state as certain what the
+   evidence it cites only hedges: a document saying yields "may rise"
+   restated as "yields rose", or a model-implied price restated as plain
+   fact. Per [N] claim window (the same unit check 2 uses), the cited
+   item's sentence that shares the most content words with the claim is
+   found; if that sentence carries a hedge (may, could, expected,
+   forecast, estimate, model-implied, if ...) and the claim carries none,
+   the response is rejected. Lenient by design: a hedge anywhere in the
+   claim window passes, as does a tie with an unhedged sentence, and fewer
+   than two shared content words is "not the same claim" - a false
+   rejection costs a regeneration and, after that, the rule-based answer.
+   Skipped when no per-item evidence text is given.
 
 gateway.invoke_model does exactly one regeneration attempt on failure,
 then rejects rather than serving invalid text (AI-001 §23).
@@ -295,6 +307,64 @@ def _date_failures(text: str, *, evidence_text: str | None) -> list[str]:
     return [f"date(s) not found anywhere in the evidence: {unsupported}"]
 
 
+_HEDGE_PATTERN = re.compile(
+    r"\b(?:may|might|could|would|should|likely|unlikely|possibl[ey]|potential(?:ly)?"
+    r"|expect\w*|anticipat\w*|project(?:ed|ion|ions)|forecast\w*|estimat\w*|assum\w*"
+    r"|if|unless|provisional\w*|preliminar\w*|propos\w*|plan(?:s|ned)? to"
+    r"|intend\w* to|aims? to|models?|modell?ed|implied|uncertain\w*|subject to)\b",
+    re.I,
+)
+# "7 May 2036" / "May 2036" is the month, not the hedge "may".
+_MONTH_MAY_PATTERN = re.compile(r"\b\d{1,2}(?:st|nd|rd|th)?\s+May\b|\bMay\.?\s+\d", re.I)
+_CONTENT_WORD_PATTERN = re.compile(r"[a-z]{4,}")
+_STOPWORDS = frozenset(
+    "this that with from have been were will than then they their there these those "
+    "which what when where while about into over under also only more most some such "
+    "each other being does done very just like both after before between based value "
+    "values evidence item items talvrin".split()
+)
+_MIN_SHARED_WORDS = 2
+
+
+def _content_stems(text: str) -> set[str]:
+    words = _CONTENT_WORD_PATTERN.findall(text.lower().replace("_", " "))
+    return {w[:6] for w in words if w not in _STOPWORDS and not _HEDGE_PATTERN.fullmatch(w)}
+
+
+def _is_hedged(text: str) -> bool:
+    return _HEDGE_PATTERN.search(_MONTH_MAY_PATTERN.sub(" ", text)) is not None
+
+
+def _hedge_failures(text: str, *, item_texts: Sequence[str]) -> list[str]:
+    if not item_texts:
+        return []
+    flattened: list[str] = []
+    window_start = 0
+    for match in _CITATION_PATTERN.finditer(text):
+        index = int(match.group(1))
+        window = text[window_start:match.start()]
+        window_start = match.end()
+        if index < 1 or index > len(item_texts) or _is_hedged(window):
+            continue
+        claim = _content_stems(window)
+        scored = [
+            (len(claim & _content_stems(sentence)), sentence)
+            for sentence in _SENTENCE_SPLIT.split(item_texts[index - 1])
+        ]
+        best = max((score for score, _ in scored), default=0)
+        if best < _MIN_SHARED_WORDS:
+            continue
+        best_sentences = [sentence for score, sentence in scored if score == best]
+        if all(_is_hedged(sentence) for sentence in best_sentences):
+            flattened.append(f"{window.strip()[-80:]!r} near [{index}]")
+    if not flattened:
+        return []
+    return [
+        "claim(s) state as certain what the cited evidence only hedges "
+        f"(may/expected/forecast/estimate/model-implied): {flattened}"
+    ]
+
+
 @dataclass(frozen=True)
 class ValidationResult:
     is_valid: bool
@@ -352,6 +422,7 @@ def validate_response(
     item_values: Sequence[Mapping[str, object]] = (),
     finish_reason: str | None = None,
     evidence_text: str | None = None,
+    item_texts: Sequence[str] = (),
 ) -> ValidationResult:
     reasons = _citation_failures(text, evidence_item_count=evidence_item_count)
     reasons += _numeric_claim_failures(text, item_values=item_values)
@@ -359,4 +430,5 @@ def validate_response(
     reasons += _perimeter_failures(text)
     reasons += _frequency_failures(text)
     reasons += _date_failures(text, evidence_text=evidence_text)
+    reasons += _hedge_failures(text, item_texts=item_texts)
     return ValidationResult(is_valid=not reasons, failure_reasons=reasons)

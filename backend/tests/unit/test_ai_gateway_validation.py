@@ -338,3 +338,68 @@ def test_month_year_and_bare_years_are_not_checked() -> None:
 
 def test_dates_are_not_checked_without_evidence_text() -> None:
     assert validate_response("It matured on 2007-03-07 [1].", evidence_item_count=1).is_valid
+
+
+# Hedge preservation (item 1.7): evidence that only says something "may"
+# happen, or is "expected"/"forecast"/a model estimate, must not come back
+# from the model stated as fact.
+_HEDGED_SPAN = (
+    "The Debt Management Office said gilt issuance may rise to 300 billion in "
+    "2027-28. The remit was published on 23 April 2026."
+)
+
+
+def test_a_hedged_span_restated_as_certain_is_rejected() -> None:
+    text = "Gilt issuance rises to 300 billion in 2027-28 [1]."
+    result = validate_response(text, evidence_item_count=1, item_texts=[_HEDGED_SPAN])
+    assert not result.is_valid
+    assert "state as certain what the cited evidence only hedges" in (
+        result.failure_reasons[0]
+    )
+
+
+def test_a_claim_that_keeps_the_hedge_passes() -> None:
+    for text in (
+        "Gilt issuance may rise to 300 billion in 2027-28 [1].",
+        "The DMO expects gilt issuance to rise to 300 billion in 2027-28 [1].",
+        "Gilt issuance could reach 300 billion in 2027-28 [1].",
+    ):
+        result = validate_response(text, evidence_item_count=1, item_texts=[_HEDGED_SPAN])
+        assert result.is_valid, (text, result.failure_reasons)
+
+
+def test_a_certain_claim_from_an_unhedged_sentence_passes() -> None:
+    # The span's other sentence is a plain fact - only the sentence the
+    # claim actually matches is compared.
+    text = "The remit was published in April 2026 [1]."
+    assert validate_response(text, evidence_item_count=1, item_texts=[_HEDGED_SPAN]).is_valid
+
+
+def test_a_claim_sharing_too_few_words_is_not_compared() -> None:
+    text = "Issuance figures are in the remit [1]."
+    assert validate_response(text, evidence_item_count=1, item_texts=[_HEDGED_SPAN]).is_valid
+
+
+def test_the_month_may_is_not_a_hedge() -> None:
+    span = "The 4 1/4% Treasury Gilt 2036 redeems on 7 May 2036 at par."
+    text = "The 4 1/4% Treasury Gilt 2036 redeems on 7 May 2036 [1]."
+    assert validate_response(text, evidence_item_count=1, item_texts=[span]).is_valid
+
+
+def test_a_model_estimate_must_be_described_as_one() -> None:
+    line = (
+        "[1] CALCULATION — GILT_MODEL_RISK_METRICS (basis: MODEL_IMPLIED), as of "
+        "2026-12-08: modified_duration: 7.4169 (Units: a MODEL ESTIMATE from "
+        "Talvrin's Bank of England curve model price, not a market price - say so; "
+        "durations in years.)"
+    )
+    bare = "The gilt's modified duration is 7.4169 years [1]."
+    result = validate_response(bare, evidence_item_count=1, item_texts=[line])
+    assert not result.is_valid
+    labelled = "The gilt's estimated modified duration, from the curve model, is 7.4169 years [1]."
+    assert validate_response(labelled, evidence_item_count=1, item_texts=[line]).is_valid
+
+
+def test_hedges_are_not_checked_without_item_texts() -> None:
+    text = "Gilt issuance rises to 300 billion in 2027-28 [1]."
+    assert validate_response(text, evidence_item_count=1).is_valid

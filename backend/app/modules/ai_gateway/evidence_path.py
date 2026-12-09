@@ -128,6 +128,11 @@ class GroundedPrompt:
     # a correctly-in-range citation). A DOCUMENT_SPAN item (no .value) is an
     # empty dict here, never None, so callers can iterate unconditionally.
     item_values: tuple[dict[str, object], ...]
+    # Positional too: the text the model saw for each item (a document
+    # span's excerpt, or a fact/calculation's rendered line with its basis
+    # and units), so validation.py can tell whether the cited evidence
+    # hedges what a claim states as certain.
+    item_texts: tuple[str, ...] = ()
 
 
 async def render_grounded_prompt(
@@ -144,7 +149,8 @@ async def render_grounded_prompt(
     if not items:
         return None
 
-    rendered_items = "\n".join(_render_item(i, item) for i, item in enumerate(items, start=1))
+    rendered = [_render_item(i, item) for i, item in enumerate(items, start=1)]
+    rendered_items = "\n".join(rendered)
     text = f"{_GROUNDING_INSTRUCTION}\n\nEvidence:\n{rendered_items}\n\nTask: {instruction}"
     if len(text) > _MAX_PROMPT_CHARS:
         raise BundleTooLarge(
@@ -152,4 +158,13 @@ async def render_grounded_prompt(
             f"{_MAX_PROMPT_CHARS}-char bounded-context limit"
         )
     item_values = tuple(item.value or {} for item in items)
-    return GroundedPrompt(text=text, evidence_item_count=len(items), item_values=item_values)
+    item_texts = tuple(
+        item.text or "" if item.kind == "DOCUMENT_SPAN" else line
+        for item, line in zip(items, rendered, strict=True)
+    )
+    return GroundedPrompt(
+        text=text,
+        evidence_item_count=len(items),
+        item_values=item_values,
+        item_texts=item_texts,
+    )

@@ -182,7 +182,7 @@ async def invoke_model(
         outcome = await _attempt_route(
             session, model=model, task_type=task_type, evidence_bundle_id=evidence_bundle_id,
             prompt=prompt, evidence_item_count=grounded.evidence_item_count,
-            item_values=grounded.item_values, http=http,
+            item_values=grounded.item_values, item_texts=grounded.item_texts, http=http,
             api_keys=api_keys,
         )
         if isinstance(outcome, _RouteUnavailable):
@@ -204,6 +204,7 @@ async def _attempt_route(
     prompt: str,
     evidence_item_count: int,
     item_values: tuple[dict[str, object], ...],
+    item_texts: tuple[str, ...],
     http: httpx.AsyncClient,
     api_keys: dict[str, str],
 ) -> InvokeResult | InvokeRejected | _RouteUnavailable:
@@ -298,7 +299,7 @@ async def _attempt_route(
     result, execution = outcome
     validation = validate_response(
         result.text, evidence_item_count=evidence_item_count, item_values=item_values,
-        finish_reason=result.finish_reason, evidence_text=prompt,
+        finish_reason=result.finish_reason, evidence_text=prompt, item_texts=item_texts,
     )
     session.add(
         AIValidationResult(
@@ -324,7 +325,7 @@ async def _attempt_route(
     regen_result, regen_execution = regen_outcome
     regen_validation = validate_response(
         regen_result.text, evidence_item_count=evidence_item_count, item_values=item_values,
-        finish_reason=regen_result.finish_reason, evidence_text=prompt,
+        finish_reason=regen_result.finish_reason, evidence_text=prompt, item_texts=item_texts,
     )
     session.add(
         AIValidationResult(
