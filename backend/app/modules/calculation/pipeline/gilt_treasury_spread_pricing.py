@@ -76,6 +76,9 @@ class SpreadComputed:
     spread_bp: Decimal
     uk_as_of: dt.date
     us_as_of: dt.date
+    #: The two inputs, so a reply can state the yields it compared.
+    uk_yield_pct: Decimal
+    us_yield_pct: Decimal
 
 
 async def _current_calculation_result(
@@ -165,6 +168,8 @@ async def compute_and_persist_gilt_treasury_spread(
             calculation_result_id=existing.id, decision="NO_CHANGE",
             spread_pct=result.spread_pct, spread_bp=result.spread_bp,
             uk_as_of=uk_as_of, us_as_of=us_as_of,
+            uk_yield_pct=Decimal(uk_fact.value["spot_rate_pct"]),
+            us_yield_pct=Decimal(us_fact.value["par_yield_pct"]),
         )
 
     new_result = CalculationResult(
@@ -200,4 +205,6 @@ async def compute_and_persist_gilt_treasury_spread(
         calculation_result_id=new_result.id, decision="ACCEPTED",
         spread_pct=result.spread_pct, spread_bp=result.spread_bp,
         uk_as_of=uk_as_of, us_as_of=us_as_of,
+        uk_yield_pct=Decimal(uk_fact.value["spot_rate_pct"]),
+        us_yield_pct=Decimal(us_fact.value["par_yield_pct"]),
     )

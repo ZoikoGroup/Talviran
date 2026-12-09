@@ -298,7 +298,7 @@ async def _attempt_route(
     result, execution = outcome
     validation = validate_response(
         result.text, evidence_item_count=evidence_item_count, item_values=item_values,
-        finish_reason=result.finish_reason,
+        finish_reason=result.finish_reason, evidence_text=prompt,
     )
     session.add(
         AIValidationResult(
@@ -324,7 +324,7 @@ async def _attempt_route(
     regen_result, regen_execution = regen_outcome
     regen_validation = validate_response(
         regen_result.text, evidence_item_count=evidence_item_count, item_values=item_values,
-        finish_reason=regen_result.finish_reason,
+        finish_reason=regen_result.finish_reason, evidence_text=prompt,
     )
     session.add(
         AIValidationResult(

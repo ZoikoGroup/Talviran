@@ -1,0 +1,6 @@
+{
+  "version": "v1",
+  "sha256": "78e69e8a4c248ed07c0797d46d400d7bbe01a0e22bfff6e8709ba18c174ccf0a",
+  "reason": "Initial corpus: 6 real conventional gilts (DMO Gilts in Issue, captured 2026-09-10) at fixed settlements and flat curves; on a flat curve this spec must reproduce approved gilt_risk_metrics_v1 at that yield.",
+  "created_at": "2026-12-08T13:01:18.687100+00:00"
+}

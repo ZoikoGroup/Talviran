@@ -10,7 +10,7 @@ export interface LiveTick {
   timestamp: string
 }
 
-interface LiveMarketContextType {
+export interface LiveMarketContextType {
   livePrices: Record<string, LiveTick>
   isConnected: boolean
   lastUpdated: string | null
@@ -134,4 +134,18 @@ export function LiveMarketProvider({ children }: { children: React.ReactNode }) 
 
 export function useLiveMarket() {
   return useContext(LiveMarketContext)
+}
+
+/** The live feed with simulated ticks removed. Outside production the backend
+ *  sends made-up ticks (marked `simulated`) for UI development; a page that
+ *  shows prices must never put those in place of Talvrin's stored values
+ *  without saying so. Only the Monitoring page, which labels them, should
+ *  read the raw feed. */
+export function realTicksOnly(feed: LiveMarketContextType): LiveMarketContextType {
+  if (!feed.isSimulated) return feed
+  return { livePrices: {}, isConnected: false, lastUpdated: null, isSimulated: true }
+}
+
+export function useRealLiveMarket(): LiveMarketContextType {
+  return realTicksOnly(useContext(LiveMarketContext))
 }

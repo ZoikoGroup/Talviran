@@ -94,8 +94,8 @@ export function mapToTradingViewSymbol(symbol: string): string {
   // "Invalid symbol" (its NASDAQ-AZN page 404s), while NYSE:AZN closed at
   // 189.13 USD, the same close as the backend's feed. That feed (Twelve
   // Data) still keys the series as exchange NASDAQ, so the backend alias
-  // stays NASDAQ:AZN. These are chart symbols, not backend aliases - see
-  // hooks/useLiveEquityQuotes.ts's LIVE_QUOTE_BACKEND_TICKERS.
+  // stays NASDAQ:AZN. These are chart symbols only; quotes and series send
+  // the plain symbol and the backend resolves it (instrument_resolver.py).
   if (s === 'AZN' || s.includes('ASTRAZENECA')) return 'NYSE:AZN'
   if (s === 'AZN.L') return 'LSE:AZN'
   if (s === 'SHEL' || s === 'SHEL.L' || s.includes('SHELL')) return 'LSE:SHEL'

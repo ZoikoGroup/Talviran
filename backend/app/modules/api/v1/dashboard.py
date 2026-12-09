@@ -28,21 +28,15 @@ from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.api.v1.deps import OptionalIdentityDep, SessionDep
+from app.modules.market import benchmark_service
 from app.modules.market.models import AcceptedFact
-from app.modules.market.pipeline.curve_ingest import (
-    METRIC_UK_GILT_NOMINAL_SPOT_CURVE,
-    SUBJECT_TYPE_YIELD_CURVE_POINT,
-    curve_point_subject_id,
-)
-from app.modules.market.pipeline.treasury_curve_ingest import (
-    METRIC_US_TREASURY_PAR_YIELD_CURVE,
-    SUBJECT_TYPE_TREASURY_CURVE_POINT,
-    treasury_curve_point_subject_id,
-)
 from app.modules.monitoring import models as monitoring_models
 from app.modules.research import watchlist_models
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
+
+#: Home's ticker row, by benchmark_service catalog symbol.
+_HOME_BENCHMARKS = ("UK 10Y Gilt", "US 10Y Treasury")
 
 
 class DashboardTicker(BaseModel):
@@ -57,7 +51,6 @@ class DashboardTicker(BaseModel):
 async def _latest_tenor_series(
     session: AsyncSession,
     *,
-    subject_type: str,
     subject_id: object,
     metric_id: str,
     value_key: str,
@@ -75,7 +68,6 @@ async def _latest_tenor_series(
         await session.execute(
             select(AcceptedFact)
             .where(
-                AcceptedFact.subject_type == subject_type,
                 AcceptedFact.subject_id == subject_id,
                 AcceptedFact.metric_id == metric_id,
                 AcceptedFact.status == "ACTIVE",
@@ -89,37 +81,25 @@ async def _latest_tenor_series(
     return values
 
 
-def _yield_ticker(title: str, values: list[Decimal]) -> DashboardTicker | None:
-    """A yield change is always shown in basis points, never percent - a
-    4.00% -> 4.10% move is +10 bp, not +10% (UAT gap analysis G06). A
-    single-point series has no prior-day reference to diff against at
-    all; showing "0.0 bps" for that case would claim an observed zero
-    change rather than the truth, that no change can be computed yet -
-    "missing reference is unavailable, not 0%" per the same audit. is_up
-    is left None (never True) in that case so a consumer can't render an
-    arrow implying a direction that wasn't actually observed.
+def _benchmark_ticker(
+    quote: benchmark_service.BenchmarkQuote, sparkline: list[Decimal]
+) -> DashboardTicker:
+    """Value and change come from benchmark_service, the same source and
+    spelling the Markets/Watchlists/Compare overlay uses, so Home can't
+    disagree with them (G03, live 2026-12-08). A yield change is always in
+    basis points, never percent - a 4.00% -> 4.10% move is +10 bp, not +10%
+    (UAT gap analysis G06). With no earlier day there is no change to show:
+    "0.0 bps" would claim an observed zero, and is_up stays False so no
+    arrow implies a direction that wasn't observed.
     """
-    if not values:
-        return None
-    latest = values[-1]
-    if len(values) < 2:
-        return DashboardTicker(
-            title=title,
-            value=f"{latest}%",
-            change="No prior session to compare",
-            is_up=False,
-            is_bps=True,
-            sparkline=[float(v) for v in values],
-        )
-    delta_bps = (latest - values[-2]) * 100
-    arrow = "▲" if delta_bps > 0 else "▼" if delta_bps < 0 else "▶"
+    change = benchmark_service.format_benchmark_change(quote)
     return DashboardTicker(
-        title=title,
-        value=f"{latest}%",
-        change=f"{arrow} {abs(delta_bps):.1f} bps",
-        is_up=delta_bps >= 0,
-        is_bps=True,
-        sparkline=[float(v) for v in values],
+        title=quote.symbol,
+        value=benchmark_service.format_benchmark_value(quote.value, quote.unit),
+        change=change or "No prior session to compare",
+        is_up=quote.previous_value is not None and quote.value >= quote.previous_value,
+        is_bps=quote.unit == benchmark_service.UNIT_PERCENT,
+        sparkline=[float(v) for v in sparkline],
     )
 
 
@@ -167,28 +147,19 @@ async def get_dashboard_overview(
     # 1. Benchmark tickers - only ever built from a real AcceptedFact (see
     # module docstring). No fallback literal for the five removed tickers
     # this platform has no connector for at all.
-    gilt_10y_series = await _latest_tenor_series(
-        session,
-        subject_type=SUBJECT_TYPE_YIELD_CURVE_POINT,
-        subject_id=curve_point_subject_id(Decimal("10")),
-        metric_id=METRIC_UK_GILT_NOMINAL_SPOT_CURVE,
-        value_key="spot_rate_pct",
+    quotes = await benchmark_service.get_benchmark_quotes(
+        session, symbols=list(_HOME_BENCHMARKS), now=now
     )
-    treasury_10y_series = await _latest_tenor_series(
-        session,
-        subject_type=SUBJECT_TYPE_TREASURY_CURVE_POINT,
-        subject_id=treasury_curve_point_subject_id("BC_10YEAR"),
-        metric_id=METRIC_US_TREASURY_PAR_YIELD_CURVE,
-        value_key="par_yield_pct",
-    )
-    tickers: list[DashboardTicker] = [
-        ticker
-        for ticker in (
-            _yield_ticker("UK 10Y Gilt", gilt_10y_series),
-            _yield_ticker("US 10Y Treasury", treasury_10y_series),
+    tickers: list[DashboardTicker] = []
+    for symbol in _HOME_BENCHMARKS:
+        quote = quotes[symbol]
+        if quote is None:
+            continue
+        spec = benchmark_service.BENCHMARKS_BY_SYMBOL[symbol]
+        sparkline = await _latest_tenor_series(
+            session, subject_id=spec.subject_id, metric_id=spec.metric_id, value_key=spec.value_key
         )
-        if ticker is not None
-    ]
+        tickers.append(_benchmark_ticker(quote, sparkline))
 
     # 2. Live Alerts from monitoring module
     alerts_list: list[DashboardAlert] = []
@@ -228,44 +199,12 @@ async def get_dashboard_overview(
     # indistinguishable from real account data once returned by this API
     # (2026-11-20 UAT gap analysis, T24).
 
-    # 3. Canonical Economic Calendar
-    calendar_events = [
-        DashboardEconomicEvent(
-            date=now.strftime("%d %b"),
-            time="13:30",
-            flag="🇺🇸",
-            code="US",
-            event="Initial Jobless Claims (DOL)",
-        ),
-        DashboardEconomicEvent(
-            date=now.strftime("%d %b"),
-            time="15:00",
-            flag="🇺🇸",
-            code="US",
-            event="Existing Home Sales (NAR)",
-        ),
-        DashboardEconomicEvent(
-            date=now.strftime("%d %b"),
-            time="07:00",
-            flag="🇬🇧",
-            code="UK",
-            event="Retail Sales Volumes (ONS)",
-        ),
-        DashboardEconomicEvent(
-            date=now.strftime("%d %b"),
-            time="09:00",
-            flag="🇪🇺",
-            code="EU",
-            event="ECB Monetary Policy Statement",
-        ),
-        DashboardEconomicEvent(
-            date=now.strftime("%d %b"),
-            time="13:30",
-            flag="🇺🇸",
-            code="US",
-            event="Federal Reserve Balance Sheet (H.4.1)",
-        ),
-    ]
+    # 3. Economic calendar: empty until a real calendar source exists. It
+    # used to be five fixed events stamped with today's date, so the same
+    # "ECB Monetary Policy Statement" appeared on every day of the year as
+    # if scheduled (live 2026-12-08, TAL-GAP-001 G24). The field stays so
+    # older frontends keep parsing the response.
+    calendar_events: list[DashboardEconomicEvent] = []
 
     # 4. User's Real Saved Watchlists
     watchlists_list: list[DashboardWatchlistSummary] = []

@@ -129,6 +129,8 @@ async def test_quotes_endpoint_returns_the_real_ingested_price(
     assert quote["currency_code"] == "USD"
     assert quote["freshness"] == "CURRENT"
     assert quote["source"] == "Twelve Data"
+    # The trading date the close belongs to, as chat states it.
+    assert quote["as_of"].startswith(dt.datetime.now(dt.UTC).date().isoformat() + "T00:00:00")
 
 
 async def test_quotes_endpoint_reports_unavailable_for_an_unonboarded_ticker(

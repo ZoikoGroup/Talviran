@@ -46,6 +46,14 @@ from app.modules.market.connectors.frankfurter_fx.mapping import FxRateCandidate
 from app.modules.market.connectors.frankfurter_fx.reference_connector import (
     FrankfurterFxConnector,
 )
+from app.modules.market.connectors.treasury_fedinvest.client import FedInvestFlowError
+from app.modules.market.connectors.treasury_fedinvest.mapping import TreasuryPriceCandidate
+from app.modules.market.connectors.treasury_fedinvest.reference_connector import (
+    DATASET_CODE as FEDINVEST_DATASET_CODE,
+)
+from app.modules.market.connectors.treasury_fedinvest.reference_connector import (
+    TreasuryFedInvestConnector,
+)
 from app.modules.market.connectors.treasury_yield_curve.mapping import (
     CurvePointCandidate as TreasuryCurvePointCandidate,
 )
@@ -79,12 +87,17 @@ from app.modules.market.pipeline.treasury_curve_ingest import (
     TreasuryCurveIngestSkipped,
     ingest_treasury_curve_point_candidate,
 )
+from app.modules.market.pipeline.treasury_price_ingest import (
+    TreasuryPriceIngestSkipped,
+    ingest_treasury_price_candidate,
+)
 from app.modules.rights.models import RightsProfile
 from scripts.seed_dev import (
     BOE_FX_RIGHTS_PROFILE_CODE,
     DBNOMICS_MACRO_RIGHTS_PROFILE_CODE,
     FRANKFURTER_FX_RIGHTS_PROFILE_CODE,
     PILOT_EQUITIES,
+    TREASURY_FEDINVEST_PRICES_RIGHTS_PROFILE_CODE,
     TWELVE_DATA_EQUITY_RIGHTS_PROFILE_CODE,
     US_TREASURY_YIELD_CURVE_RIGHTS_PROFILE_CODE,
 )
@@ -532,6 +545,99 @@ async def ingest_treasury_curve_pilot(
         print(
             f"US Treasury curve: ingested {report.ingested} point(s) for "
             f"{', '.join(d.isoformat() for d in sorted(wanted_dates))}."
+        )
+    return report
+
+
+#: FedInvest lists a date before its end-of-day column is filled: early on
+#: 2026-12-09 UTC, 2026-12-08 was the default date with buy/sell prices but
+#: 0.000000 end-of-day for all 465 securities. Step back this many weekdays,
+#: at most, to the newest complete file.
+FEDINVEST_MAX_LOOKBACK_DAYS = 5
+
+
+def _previous_weekday(day: dt.date) -> dt.date:
+    day -= dt.timedelta(days=1)
+    while day.weekday() >= 5:
+        day -= dt.timedelta(days=1)
+    return day
+
+
+async def ingest_treasury_prices_live(session: AsyncSession) -> SourceRunReport:
+    """US Treasury end-of-day prices from FedInvest, for the newest date that
+    has them. Every marketable CUSIP is in the file; only onboarded ones are
+    stored, the rest are counted as skipped (not a problem: Talvrin
+    onboards Notes, Bonds, TIPS and FRNs, not every Bill)."""
+    report = SourceRunReport(source="US Treasury prices (FedInvest)")
+    rights_id = await _rights_profile_id(session, TREASURY_FEDINVEST_PRICES_RIGHTS_PROFILE_CODE)
+    async with httpx.AsyncClient() as client:
+        price_date: dt.date | None = None
+        not_ready: list[dt.date] = []
+        for _ in range(FEDINVEST_MAX_LOOKBACK_DAYS + 1):
+            connector = TreasuryFedInvestConnector(client, price_date=price_date)
+            try:
+                payload = await connector.acquire()
+            except httpx.HTTPError as exc:
+                report.problem(f"live fetch failed ({fetch_error(exc)}).")
+                return report
+            except FedInvestFlowError as exc:
+                report.problem(f"the TreasuryDirect page flow changed ({exc}).")
+                return report
+
+            candidates_or_quarantine = validate_and_parse(connector, payload)
+            if isinstance(candidates_or_quarantine, Quarantined):
+                report.problem(f"quarantined ({candidates_or_quarantine.reasons}).")
+                return report
+            prices = [c for c in candidates_or_quarantine if isinstance(c, TreasuryPriceCandidate)]
+            if prices:
+                break
+            assert connector.price_date is not None  # set by acquire()
+            not_ready.append(connector.price_date)
+            price_date = _previous_weekday(connector.price_date)
+        else:
+            report.problem(
+                "no end-of-day prices in any file from "
+                f"{not_ready[-1]} to {not_ready[0]} - FedInvest's end-of-day column is empty."
+            )
+            return report
+        if not_ready:
+            print(
+                "US Treasury prices: no end-of-day prices yet for "
+                f"{', '.join(d.isoformat() for d in not_ready)}; using {connector.price_date}."
+            )
+
+        artifact = await _seed_source_artifact(
+            session,
+            source_code="fedinvest",
+            source_name="US Treasury FedInvest (TreasuryDirect)",
+            dataset_code=FEDINVEST_DATASET_CODE,
+            dataset_name="FedInvest end-of-day security prices",
+            media_type="text/csv",
+            raw_bytes=payload.raw_bytes,
+        )
+        for price in prices:
+            result = await ingest_treasury_price_candidate(
+                session,
+                candidate=price,
+                source_artifact_id=artifact.id,
+                source_code="fedinvest",
+                dataset_code=FEDINVEST_DATASET_CODE,
+                rights_profile_id=rights_id,
+                fetched_at=payload.fetched_at,
+            )
+            if isinstance(result, TreasuryPriceIngestSkipped):
+                report.skipped += 1
+            else:
+                report.ingested += 1
+        await session.commit()
+        print(
+            f"US Treasury prices: {report.ingested} onboarded security price(s) for "
+            f"{connector.price_date}, {report.skipped} not onboarded (skipped)."
+        )
+    if prices and report.ingested == 0:
+        report.problem(
+            f"none of {len(prices)} prices matched an onboarded CUSIP - "
+            "is onboard_all_treasury_securities run?"
         )
     return report
 

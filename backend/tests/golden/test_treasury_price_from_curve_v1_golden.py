@@ -66,8 +66,12 @@ def _standard_flat_rate_price(
     """
     with localcontext() as ctx:
         ctx.prec = 50
+        # US Treasury end-of-month rule: the 2029-02-28 case below pays on
+        # 31 Aug, not 28 Aug. Until 2026-12-08 this reference used the
+        # gilt schedule and so pinned 28 Aug; TreasuryDirect's own auction
+        # prices for month-end notes showed the error (schedule.py).
         timeline = timeline_for_settlement(
-            maturity_date=maturity_date, settlement_date=settlement_date
+            maturity_date=maturity_date, settlement_date=settlement_date, end_of_month=True
         )
         coupon_payment = coupon_per_100 / COUPONS_PER_YEAR
         r = (timeline.next_quasi_coupon_date - settlement_date).days

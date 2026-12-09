@@ -226,7 +226,7 @@ def test_annual_wording_with_two_payment_dates_is_rejected() -> None:
     )
     result = validate_response(text, evidence_item_count=1)
     assert not result.is_valid
-    assert "says annual but lists 2 dates" in result.failure_reasons[0]
+    assert "says annual but lists 2 payment months" in result.failure_reasons[0]
 
 
 def test_semi_annual_wording_with_two_dates_passes() -> None:
@@ -247,7 +247,7 @@ def test_quarterly_wording_with_two_dates_is_rejected() -> None:
     text = "Interest is paid quarterly on 1 January and 1 July [1]."
     result = validate_response(text, evidence_item_count=1)
     assert not result.is_valid
-    assert "says quarterly but lists 2 dates" in result.failure_reasons[0]
+    assert "says quarterly but lists 2 payment months" in result.failure_reasons[0]
 
 
 def test_dates_with_a_year_are_occurrences_not_a_schedule() -> None:
@@ -275,3 +275,66 @@ def test_unicode_hyphens_and_spaces_read_like_plain_ones() -> None:
     assert validate_response(correct, evidence_item_count=1).is_valid
     wrong = "Coupons are paid annually on 7 March and 7 September [1]."
     assert not validate_response(wrong, evidence_item_count=1).is_valid
+
+
+def test_a_month_listed_without_its_day_still_counts() -> None:
+    # From the 2026-12-08 dossier: the second date's day was left off.
+    text = "The dividend dates occur annually on 7 March and September [1]."
+    result = validate_response(text, evidence_item_count=1)
+    assert not result.is_valid
+    assert "says annual but lists 2 payment months" in result.failure_reasons[0]
+    fixed = "The dividend dates occur semi-annually on 7 March and September [1]."
+    assert validate_response(fixed, evidence_item_count=1).is_valid
+
+
+def test_month_year_occurrences_and_the_verb_may_are_not_schedule_months() -> None:
+    for text in (
+        "The annual coupon was first paid in March 2004 and the gilt redeems "
+        "in September 2036 [1].",
+        "Coupons are paid annually on 7 March, though amounts may differ [1].",
+    ):
+        assert validate_response(text, evidence_item_count=1).is_valid, text
+
+
+_GILT_EVIDENCE = (
+    "Evidence:\n[1] FACT — reference.fi_sovereign_terms, as of 2026-12-04T06:45:25+00:00: "
+    "maturity_date: 2036-03-07, coupon_rate: 4.25000"
+)
+
+
+def test_a_date_missing_from_the_evidence_is_rejected() -> None:
+    # Live 2026-12-08: the redemption date was invented beside the real one.
+    text = "The redemption date is 2007-03-07, based on a maturity of 2036-03-07 [1]."
+    result = validate_response(text, evidence_item_count=1, evidence_text=_GILT_EVIDENCE)
+    assert not result.is_valid
+    assert "date(s) not found anywhere in the evidence: ['2007-03-07']" in (
+        result.failure_reasons[0]
+    )
+
+
+def test_an_evidence_date_may_be_written_in_words() -> None:
+    for text in (
+        "The gilt matures on 7 March 2036 [1].",
+        "The gilt matures on March 7th, 2036 [1].",
+        "The terms are as of 4 December 2026 [1].",  # date part of a timestamp
+    ):
+        result = validate_response(text, evidence_item_count=1, evidence_text=_GILT_EVIDENCE)
+        assert result.is_valid, (text, result.failure_reasons)
+
+
+def test_a_wrong_date_written_in_words_is_rejected() -> None:
+    text = "The gilt matures on 7 September 2036 [1]."
+    result = validate_response(text, evidence_item_count=1, evidence_text=_GILT_EVIDENCE)
+    assert not result.is_valid
+    assert "7 September 2036" in result.failure_reasons[0]
+
+
+def test_month_year_and_bare_years_are_not_checked() -> None:
+    text = "The 2036 gilt redeems in March 2036 and has paid coupons since 2004 [1]."
+    assert validate_response(
+        text, evidence_item_count=1, evidence_text=_GILT_EVIDENCE
+    ).is_valid
+
+
+def test_dates_are_not_checked_without_evidence_text() -> None:
+    assert validate_response("It matured on 2007-03-07 [1].", evidence_item_count=1).is_valid

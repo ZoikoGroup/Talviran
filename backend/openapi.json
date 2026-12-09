@@ -224,6 +224,113 @@
         "title": "AlertOut",
         "type": "object"
       },
+      "BenchmarkQuoteOut": {
+        "description": "One benchmark from GET /api/v1/market/benchmarks (a gilt or\nTreasury curve point, or GBP/USD). `available` is the discriminator,\nas for EquityQuoteOut. `display_value` and `change` are the one\nspelling every surface shows (benchmark_service.format_*); `as_of` is\nthe market date the value applies to; `change` is null when there is\nno earlier day to compare against.",
+        "properties": {
+          "as_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "change": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change"
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction"
+          },
+          "display_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Value"
+          },
+          "freshness": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Freshness"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "symbol",
+          "available"
+        ],
+        "title": "BenchmarkQuoteOut",
+        "type": "object"
+      },
       "BillingCadence": {
         "enum": [
           "monthly",
@@ -2967,6 +3074,84 @@
         "title": "RuleOut",
         "type": "object"
       },
+      "SeriesOut": {
+        "description": "One key's daily history from GET /api/v1/market/series. `points`\nholds only days Talvrin has a fact for, oldest first; a missing day is\nabsent, never filled in. `available` is false (and points empty) for an\nunknown key, denied display rights, or no data in the window.",
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "currency_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency Code"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "points": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SeriesPointOut"
+            },
+            "title": "Points",
+            "type": "array"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          }
+        },
+        "required": [
+          "key",
+          "available"
+        ],
+        "title": "SeriesOut",
+        "type": "object"
+      },
+      "SeriesPointOut": {
+        "properties": {
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "value"
+        ],
+        "title": "SeriesPointOut",
+        "type": "object"
+      },
       "ShareIn": {
         "properties": {
           "expires_at": {
@@ -5208,17 +5393,43 @@
         ]
       }
     },
+    "/api/v1/market/benchmarks": {
+      "get": {
+        "description": "Every benchmark Markets lists as live, from the facts chat answers\nfrom - so Home, Markets, Watchlists and Compare show one value.",
+        "operationId": "get_benchmark_quotes_api_v1_market_benchmarks_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BenchmarkQuoteOut"
+                  },
+                  "title": "Response Get Benchmark Quotes Api V1 Market Benchmarks Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Benchmark Quotes",
+        "tags": [
+          "market"
+        ]
+      }
+    },
     "/api/v1/market/quotes": {
       "get": {
         "operationId": "get_equity_quotes_api_v1_market_quotes_get",
         "parameters": [
           {
-            "description": "Comma-separated exchange-qualified tickers, e.g. 'NYSE:BP,NASDAQ:AZN'.",
+            "description": "Comma-separated tickers, bare or exchange-qualified, e.g. 'BP,NASDAQ:AZN'.",
             "in": "query",
             "name": "tickers",
             "required": true,
             "schema": {
-              "description": "Comma-separated exchange-qualified tickers, e.g. 'NYSE:BP,NASDAQ:AZN'.",
+              "description": "Comma-separated tickers, bare or exchange-qualified, e.g. 'BP,NASDAQ:AZN'.",
               "title": "Tickers",
               "type": "string"
             }
@@ -5251,6 +5462,67 @@
           }
         },
         "summary": "Get Equity Quotes",
+        "tags": [
+          "market"
+        ]
+      }
+    },
+    "/api/v1/market/series": {
+      "get": {
+        "description": "Daily history for Compare's chart, table and exports - one payload\nfor all three (G05).",
+        "operationId": "get_series_api_v1_market_series_get",
+        "parameters": [
+          {
+            "description": "Comma-separated benchmark symbols or tickers (bare or exchange-qualified), e.g. 'UK 10Y Gilt,AAPL'.",
+            "in": "query",
+            "name": "keys",
+            "required": true,
+            "schema": {
+              "description": "Comma-separated benchmark symbols or tickers (bare or exchange-qualified), e.g. 'UK 10Y Gilt,AAPL'.",
+              "title": "Keys",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": 365,
+              "maximum": 3650,
+              "minimum": 1,
+              "title": "Days",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SeriesOut"
+                  },
+                  "title": "Response Get Series Api V1 Market Series Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Series",
         "tags": [
           "market"
         ]

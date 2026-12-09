@@ -23,9 +23,9 @@ import {
   type DashboardOverviewResponse,
 } from '@/lib/api'
 import type { Chat } from '@/components/Sidebar'
-import { useLiveMarket } from '@/hooks/useLiveMarket'
+import { useRealLiveMarket } from '@/hooks/useLiveMarket'
 import { GLOBAL_MARKET_ASSETS, withLiveQuoteOverrides, type MarketAsset } from '@/data/globalAssets'
-import { useLiveEquityQuotes } from '@/hooks/useLiveEquityQuotes'
+import { useLiveQuotes } from '@/hooks/useLiveQuotes'
 import { matchAssetSearch } from '@/lib/searchSynonyms'
 import TradingViewModal from '@/components/TradingViewModal'
 import SetAlertModal from '@/components/SetAlertModal'
@@ -45,6 +45,8 @@ interface HomeDashboardProps {
 }
 
 function MiniSparkline({ data, direction }: { data: number[]; direction: 'up' | 'down' | 'flat' }) {
+  // No series, no line: an empty one would draw a made-up shape.
+  if (data.length < 2) return null
   const min = Math.min(...data)
   const max = Math.max(...data)
   const range = max - min || 1
@@ -95,13 +97,13 @@ export default function HomeDashboard({
   const [selectedAssetForAlert, setSelectedAssetForAlert] = useState<MarketAsset | null>(null)
   const searchContainerRef = useRef<HTMLDivElement>(null)
 
-  const liveEquityQuotes = useLiveEquityQuotes()
+  const liveQuotes = useLiveQuotes()
 
   // Live filter matching assets based on search query and optional selected source
   const matchedAssets = useMemo(() => {
     const q = searchQuery.trim()
     if (!q) return []
-    return withLiveQuoteOverrides(GLOBAL_MARKET_ASSETS, liveEquityQuotes).filter((asset) => {
+    return withLiveQuoteOverrides(GLOBAL_MARKET_ASSETS, liveQuotes).filter((asset) => {
       if (!matchAssetSearch(asset, q)) return false
       if (selectedSource !== 'All sources') {
         const s = asset.source.toLowerCase()
@@ -114,7 +116,7 @@ export default function HomeDashboard({
       }
       return true
     }).slice(0, 8)
-  }, [searchQuery, selectedSource, liveEquityQuotes])
+  }, [searchQuery, selectedSource, liveQuotes])
 
   // Handle outside click to close search dropdown
   useEffect(() => {
@@ -133,7 +135,7 @@ export default function HomeDashboard({
   }, [searchQuery])
   const [currentTime, setCurrentTime] = useState(() => new Date())
   const [overview, setOverview] = useState<DashboardOverviewResponse | null>(null)
-  const { livePrices, isConnected, lastUpdated } = useLiveMarket()
+  const { livePrices, isConnected, lastUpdated, isSimulated } = useRealLiveMarket()
 
   useEffect(() => {
     // Load real aggregated data from backend API
@@ -327,10 +329,10 @@ const AVAILABLE_TIMEZONES = [
 
   const quickPills = [
     'Compare 10Y gilts vs 10Y Treasuries',
-    'Bitcoin market cap & volume (CoinMarketCap)',
-    'Gold spot price (LBMA)',
-    'NVIDIA financials & TradingView chart',
-    'S&P 500 & Global Equities benchmark',
+    'Latest closing price of BP',
+    'US Treasury par yield curve',
+    'GBP/USD exchange rate',
+    'Tell me about the 4¼% Treasury Stock 2036',
   ]
 
   // Helper to convert numerical sparkline array [1, 2, 3] to SVG path string
@@ -448,23 +450,16 @@ const AVAILABLE_TIMEZONES = [
     }
   })
 
-  const defaultCalendar = [
-    { date: '18 Sep', time: '13:30', flag: '🇺🇸', code: 'US', event: 'Initial Jobless Claims' },
-    { date: '18 Sep', time: '15:00', flag: '🇺🇸', code: 'US', event: 'Existing Home Sales' },
-    { date: '19 Sep', time: '07:00', flag: '🇬🇧', code: 'UK', event: 'Retail Sales (MoM)' },
-    { date: '19 Sep', time: '09:00', flag: '🇪🇺', code: 'EU', event: 'ECB President Speech' },
-    { date: '19 Sep', time: '13:30', flag: '🇺🇸', code: 'US', event: 'Fed Balance Sheet' },
-  ]
-
-  const economicCalendar = overview?.economic_calendar && overview.economic_calendar.length > 0
-    ? overview.economic_calendar.map((e) => ({
-        date: e.date,
-        time: e.time,
-        flag: e.flag,
-        code: e.code,
-        event: e.event,
-      }))
-    : defaultCalendar
+  // Only real events from the API. No calendar source is connected yet, so
+  // this is empty and the card is hidden - it used to fall back to five
+  // fixed "18 Sep" events shown as if scheduled (TAL-GAP-001 G24).
+  const economicCalendar = (overview?.economic_calendar ?? []).map((e) => ({
+    date: e.date,
+    time: e.time,
+    flag: e.flag,
+    code: e.code,
+    event: e.event,
+  }))
 
   // Map real user chats from Sidebar/App state. No fabricated fallback: an
   // account with zero chats sees an honest empty state, not invented
@@ -717,7 +712,7 @@ const AVAILABLE_TIMEZONES = [
               }}
               onFocus={() => setIsSearchFocused(true)}
               onKeyDown={handleSearchKeyDown}
-              placeholder="Search assets (BTC, Tata Steel, Gilts, NVDA), ticker aliases or research questions..."
+              placeholder="Search assets (gilts, Treasuries, AAPL, BP), tickers or research questions..."
               className="flex-1 bg-transparent text-[15px] text-foreground placeholder:text-muted-foreground focus:outline-none"
             />
             {searchQuery.trim().length > 0 && (
@@ -741,12 +736,9 @@ const AVAILABLE_TIMEZONES = [
               >
                 <option value="All sources">All sources (Global)</option>
                 <option value="TradingView">TradingView (Global Tape)</option>
-                <option value="CoinMarketCap">CoinMarketCap (Crypto)</option>
-                <option value="Primary Exchanges">Primary Exchanges (NYSE/NASDAQ/LSE/BSE/NSE)</option>
-                <option value="Commodities">Commodities (LBMA/CME/ICE)</option>
-                <option value="Central Banks">Central Banks (Fed/BoE/ECB/BoJ)</option>
+                <option value="Primary Exchanges">Primary Exchanges (NYSE/NASDAQ/LSE)</option>
+                <option value="Central Banks">Central Banks (Fed/BoE)</option>
                 <option value="UK DMO & Gilts">UK DMO & Gilts</option>
-                <option value="Tradeweb">Tradeweb</option>
                 <option value="Twelve Data">Twelve Data</option>
                 <option value="DBnomics">DBnomics</option>
               </select>
@@ -864,7 +856,7 @@ const AVAILABLE_TIMEZONES = [
                     No matching assets found for "{searchQuery}"
                   </h4>
                   <p className="text-xs text-muted-foreground mt-1 max-w-sm mx-auto">
-                    Try searching by asset ticker (e.g. BTC, ETH, TATASTEEL, AVGO), company name, or asset class.
+                    Try searching by ticker (e.g. AAPL, BP, VOD), company name, or asset class.
                   </p>
                 </div>
               )}
@@ -993,7 +985,9 @@ const AVAILABLE_TIMEZONES = [
             }`}
           />
           <span>
-            {isConnected
+            {isSimulated
+              ? "No live feed in this environment · showing stored values"
+              : isConnected
               ? `Live \u00b7 as of ${formatLastUpdated(lastUpdated)}`
               : lastUpdated
                 ? `Delayed \u00b7 last update ${formatLastUpdated(lastUpdated)}`
@@ -1129,6 +1123,7 @@ const AVAILABLE_TIMEZONES = [
             </div>
 
             {/* Economic Calendar */}
+            {economicCalendar.length > 0 && (
             <div className="rounded-2xl border border-border/70 bg-card/70 p-4 backdrop-blur-md">
               <div className="flex items-center justify-between pb-2 border-b border-border/50">
                 <h3 className="text-[13px] font-semibold text-foreground">Economic calendar (next 5)</h3>
@@ -1159,6 +1154,7 @@ const AVAILABLE_TIMEZONES = [
                 ))}
               </div>
             </div>
+            )}
           </div>
         </div>
 

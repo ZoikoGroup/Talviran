@@ -75,7 +75,7 @@ export const GUIDE_TOPICS: GuideTopic[] = [
           'Interactive Fact Table: Displays accepted canonical metrics with exact units, timestamps, and confidence states.',
           'Citation Badges ([1], [2]): Click any citation badge to view the exact excerpt, source institution, document name, and as-of timestamp.',
           'Evidence Drawer: Open the Evidence panel at the bottom of any message to inspect the full list of underlying SourceObservations, raw API payloads, and calculation inputs.',
-          'Direct Source Links: Click verified authority pills (e.g. SEC EDGAR, UK DMO, BSE/NSE) to open original filings directly.',
+          'Direct Source Links: Click a source pill (e.g. Bank of England, US Treasury, UK DMO) to open the original source.',
         ],
       },
       {
@@ -95,7 +95,7 @@ export const GUIDE_TOPICS: GuideTopic[] = [
       },
       {
         id: 'setting-alerts-step-by-step',
-        title: 'Arming Real-Time Price Alerts & Daemon Monitoring',
+        title: 'Arming Price Alerts & Background Monitoring',
         badge: 'Monitoring Engine',
         content: [
           'Talvrin features continuous autonomous background monitoring powered by a standing daemon loop so you never miss critical market threshold shifts.',
@@ -104,7 +104,7 @@ export const GUIDE_TOPICS: GuideTopic[] = [
           '1-Click Table Row Shortcuts: Arm alerts instantly from Watchlist rows, Global Screener search cards, or Market asset tables without opening chart modals.',
           'Threshold Conditions: Choose between CROSSES_ABOVE or CROSSES_BELOW against live quotes, yields, or spreads.',
           'Multi-Tenant Isolation: Every rule is scoped strictly to your account under PostgreSQL Row-Level Security (RLS).',
-          'Autonomous Sweeper Daemon: The background evaluator runs every 15 seconds, checks price observations, records heartbeats, and fires notifications.',
+          'Background Evaluator: A separate process checks every armed rule against the latest ingested data (daily closes and curves, refreshed four times a day), records a heartbeat, and fires notifications. A second watcher pages if the evaluator stops.',
           'Immediate Resend Delivery: Triggered alerts dispatch branded emails directly to your verified inbox (ALERTS_FROM_EMAIL) with asset breach summaries.',
         ],
       },
@@ -155,7 +155,7 @@ export const GUIDE_TOPICS: GuideTopic[] = [
           'Instead of asking an LLM to remember financial values, Talvrin retrieves or computes verified evidence first, and uses AI exclusively to explain pre-assembled evidence to the analyst.',
         ],
         keyPoints: [
-          '1. SourceObservation: The raw, immutable payload exactly as transmitted by the provider (SEC EDGAR, UK DMO, Bank of England, ECB, NSE/BSE). Contains transport metadata and SHA-256 checksums.',
+          '1. SourceObservation: The raw, immutable payload exactly as transmitted by the provider (UK DMO, Bank of England, US Treasury, Twelve Data, Frankfurter, DBnomics). Contains transport metadata and SHA-256 checksums.',
           '2. AcceptedFact: Reconciled canonical truth. Produced strictly via deterministic ingestion pipelines (reconcile_and_publish), never by heuristic AI.',
           '3. CalculationResult: Deterministic, golden-tested financial math executed via approved specification algorithms (FIN-001).',
           'EvidenceBundle: An immutable cryptographic bundle tying together every fact, calculation, and document span behind an answer.',
@@ -199,12 +199,12 @@ export const GUIDE_TOPICS: GuideTopic[] = [
         title: 'Home Dashboard (Command Center)',
         content: [
           'The Home Dashboard provides immediate situational awareness across global asset classes, active monitoring alerts, and pinned watchlists.',
-          'Key components include real-time market indices, benchmark gilt yields, active alert feeds, instant asset search, and quick-launch research queries.',
+          'Key components include benchmark gilt and Treasury yields, your alerts, asset search, and quick-launch research queries.',
         ],
         keyPoints: [
           'Live Sparklines: Instant visual trends for key sovereign yields, equities, and FX pairs.',
           'Instant Screener Search: Filter matching assets with 1-click Evidence research and Set Alert triggers.',
-          'Active Alerts Feed: Real-time trigger notifications from configured monitoring rules.',
+          'Active Alerts Feed: Recent triggers from your monitoring rules.',
           'Contextual Deep-Linking: Clicking any asset opens its institutional market page or initiates a targeted research session.',
         ],
       },
@@ -218,7 +218,7 @@ export const GUIDE_TOPICS: GuideTopic[] = [
         keyPoints: [
           'Dual Reasoning Engines: Seamlessly toggle between talvrin-go (Groq fast inference) and talvrin-pro (Gemini 2.5 deep research).',
           'Citation Chips: Hover or click on numerical citations to inspect the exact source observation and timestamp.',
-          'Dossier Export Toolbar: 1-click PDF download with unique Dossier ID and cryptographic SHA-256 fingerprint.',
+          'Dossier Export: Opens the answer, its facts and sources as a printable page (save as PDF), with the evidence bundle id and a SHA-256 of the answer text.',
           'Evidence Drawer: Expandable audit panel displaying every underlying accepted fact and calculation result.',
         ],
       },
@@ -226,19 +226,18 @@ export const GUIDE_TOPICS: GuideTopic[] = [
         id: 'surface-markets',
         title: 'Markets & Asset Screener',
         content: [
-          'Institutional directory across Indian Equities & IPOs, US Large-Cap Tech, UK Gilts, US Treasuries, FX Pairs, and Macroeconomic series.',
+          'Directory of UK and US instruments: UK gilts, US Treasuries, GBP/USD, and pilot equities. Rows marked UNVERIFIED have no Talvrin source and show no price.',
           'Features interactive TradingView chart widgets, native canvas charts with candlestick/area modes, depth details, issuer profiles, and direct 1-click alert buttons.',
         ],
         keyPoints: [
-          'Indian IPO & Equities Hub: Real-time post-listing quotes for Jio Platforms (₹1,436.00), Hyundai Motor India (₹2,028.00), Swiggy (₹179.20), NTPC Green (₹82.80), and Pre-IPO DRHP pipelines (NSE-IPO, PhonePe).',
-          'Global Equities & Debt: Comprehensive coverage of Apple, Microsoft, Nvidia, UK Gilt Benchmark, US 10Y Treasuries, and ECB Euro FX series.',
+          'Live coverage today: UK gilt and US Treasury yield curves, GBP/USD, and daily closes for AAPL, MSFT, BP, AZN and VOD. Charts for other symbols come from TradingView and are not Talvrin data.',
         ],
       },
       {
         id: 'surface-watchlists',
         title: 'Watchlists & Portfolio Tracking',
         content: [
-          'Create and organize custom observation portfolios across asset classes with live quote feeds, sparklines, and fast alert management.',
+          'Create and organize watchlists of instruments, with the latest ingested values and fast alert management.',
         ],
         keyPoints: [
           '1-Click Alert Shortcuts: Arm price alerts on any watchlist asset directly from the row without opening modal charts.',
@@ -344,34 +343,24 @@ export const GUIDE_TOPICS: GuideTopic[] = [
     sections: [
       {
         id: 'cookbook-equities-ipo',
-        title: 'Equities, IPOs & Corporate Valuation',
+        title: 'Equities',
         badge: 'Corporate Finance',
         content: [
-          'Extract audited financials, post-listing IPO valuations, and capital allocation metrics directly from SEC EDGAR and official exchange registries:',
+          'Look up the latest daily closing prices for the pilot UK and US equities (AAPL, MSFT, BP, AZN, VOD). Fundamentals such as P/E and filings are not available yet:',
         ],
         exampleQueries: [
           {
-            title: 'Jio Platforms (JPL) Post-Listing Valuation',
-            query:
-              'Provide fundamental valuation multiples, subscriber growth metrics, and market capitalization for Jio Platforms Limited (NSE: JPL).',
-            model: 'talvrin-pro',
-            description: 'Analyzes post-listing trading multiples and operating revenue.',
-            outputType: 'PROSE + FACTS_TABLE + DOSSIER_EXPORT',
-          },
-          {
-            title: 'Hyundai Motor India IPO Multiple Analysis',
-            query:
-              'Compare Hyundai Motor India (NSE: HYUNDAI) trailing P/E and operating margin against Maruti Suzuki and Tata Motors.',
-            model: 'talvrin-pro',
-            description: 'Generates a cross-sectional multiple comparison with authoritative filings.',
-            outputType: 'FACTS_TABLE + COMPARISON',
-          },
-          {
-            title: 'Apple Inc. Capital Return & Free Cash Flow',
-            query:
-              'What was Apple’s total share buyback expenditure and Free Cash Flow in their latest Form 10-K filing?',
+            title: 'Latest Close for a Pilot Equity',
+            query: 'What is the latest closing price of BP?',
             model: 'talvrin-go',
-            description: 'Extracts exact figures from SEC EDGAR with source citations.',
+            description: 'Returns the latest ingested daily close with its date and source.',
+            outputType: 'PROSE + FACTS_TABLE + CITATIONS',
+          },
+          {
+            title: 'Two Equities Side by Side',
+            query: 'Compare the latest closing prices of AAPL and MSFT',
+            model: 'talvrin-go',
+            description: 'Shows each latest daily close with its own date and source.',
             outputType: 'FACTS_TABLE + CITATIONS',
           },
         ],
@@ -481,7 +470,7 @@ export const GUIDE_TOPICS: GuideTopic[] = [
           'Bank of England: Official bank rates and continuous yield curves (nominal & real).',
           'Frankfurter (ECB): European Central Bank daily foreign exchange fixings.',
           'DBnomics: Global macro datasets (IMF, World Bank, OECD, ONS).',
-          'Twelve Data & Exchange Feeds: Global equities, Indian IPOs, and intraday price feeds.',
+          'Twelve Data: Daily closing prices for the pilot UK and US equities.',
         ],
       },
       {

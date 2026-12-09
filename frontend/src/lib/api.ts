@@ -903,11 +903,9 @@ interface EquityQuoteWire {
 /** Reads the same accepted_fact chat's equity-price answers already read
  * (EQUITY_EOD_PRICE) - never calls Twelve Data live itself (there is no
  * scheduler; ingestion is a manual backend script), so this is a plain,
- * cheap read with no rate-limit concern of its own. `tickers` must be the
- * backend's exact exchange-qualified aliases (e.g. "NYSE:BP") - see
- * hooks/useLiveEquityQuotes.ts's LIVE_QUOTE_BACKEND_TICKERS. Not the
- * TradingView chart symbol, which can differ (AstraZeneca: NYSE:AZN on
- * TradingView, NASDAQ:AZN in the backend's Twelve Data feed). */
+ * cheap read with no rate-limit concern of its own. `tickers` are plain
+ * symbols ("BP") or exchange-qualified ones ("NYSE:BP"); the backend
+ * resolves them as chat does and echoes each one back as sent. */
 export const getEquityQuotes = (tickers: string[]): Promise<EquityQuote[]> =>
   apiFetch<EquityQuoteWire[]>(
     `/api/v1/market/quotes?tickers=${encodeURIComponent(tickers.join(','))}`
@@ -921,6 +919,96 @@ export const getEquityQuotes = (tickers: string[]): Promise<EquityQuote[]> =>
       asOf: r.as_of,
       freshness: r.freshness,
       source: r.source,
+    }))
+  )
+
+// ------------------------------------------------------------------- benchmarks
+
+export interface BenchmarkQuote {
+  symbol: string
+  available: boolean
+  value: string | null
+  displayValue: string | null
+  unit: string | null
+  asOf: string | null
+  freshness: string | null
+  source: string | null
+  change: string | null
+  direction: 'up' | 'down' | 'flat' | null
+}
+
+interface BenchmarkQuoteWire {
+  symbol: string
+  available: boolean
+  value: string | null
+  display_value: string | null
+  unit: string | null
+  as_of: string | null
+  freshness: string | null
+  source: string | null
+  change: string | null
+  direction: 'up' | 'down' | 'flat' | null
+}
+
+/** The gilt and Treasury curve points and GBP/USD that the Markets catalog
+ * lists as live, keyed by catalog symbol ("UK 10Y Gilt"), from the same
+ * facts Home's tickers and chat read. `displayValue` and `change` are
+ * already formatted by the backend, the one spelling every page shows. */
+export const getBenchmarkQuotes = (): Promise<BenchmarkQuote[]> =>
+  apiFetch<BenchmarkQuoteWire[]>('/api/v1/market/benchmarks').then((rows) =>
+    rows.map((r) => ({
+      symbol: r.symbol,
+      available: r.available,
+      value: r.value,
+      displayValue: r.display_value,
+      unit: r.unit,
+      asOf: r.as_of,
+      freshness: r.freshness,
+      source: r.source,
+      change: r.change,
+      direction: r.direction,
+    }))
+  )
+
+// ------------------------------------------------------------------- series
+
+export interface SeriesPoint {
+  date: string
+  value: string
+}
+
+export interface MarketSeries {
+  key: string
+  available: boolean
+  unit: string | null
+  currencyCode: string | null
+  source: string | null
+  points: SeriesPoint[]
+}
+
+interface MarketSeriesWire {
+  key: string
+  available: boolean
+  unit: string | null
+  currency_code: string | null
+  source: string | null
+  points: SeriesPoint[]
+}
+
+/** Daily history from the same facts chat and the quote overlays read.
+ * `keys` are benchmark symbols ("UK 10Y Gilt") or exchange tickers
+ * ("NASDAQ:AAPL"); a day with no fact is absent, never filled in. */
+export const getMarketSeries = (keys: string[], days: number): Promise<MarketSeries[]> =>
+  apiFetch<MarketSeriesWire[]>(
+    `/api/v1/market/series?keys=${encodeURIComponent(keys.join(','))}&days=${days}`
+  ).then((rows) =>
+    rows.map((r) => ({
+      key: r.key,
+      available: r.available,
+      unit: r.unit,
+      currencyCode: r.currency_code,
+      source: r.source,
+      points: r.points,
     }))
   )
 

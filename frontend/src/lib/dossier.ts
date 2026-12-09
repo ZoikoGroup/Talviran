@@ -123,13 +123,15 @@ export function buildDossierHtml(input: DossierInput): string {
   const factsHtml =
     input.facts && input.facts.rows.length > 0
       ? `
+        <section class="keep">
         <div class="section-title">Facts</div>
-        <table>
+        <table class="data">
           <caption>${escapeHtml(input.facts.title)}</caption>
           <tbody>${input.facts.rows
             .map(([k, v]) => `<tr><th scope="row">${escapeHtml(k)}</th><td>${escapeHtml(v)}</td></tr>`)
             .join('')}</tbody>
-        </table>`
+        </table>
+        </section>`
       : ''
 
   // Column order follows the in-app Evidence component: pill is the
@@ -137,8 +139,9 @@ export function buildDossierHtml(input: DossierInput): string {
   const citationsHtml =
     input.citations.length > 0
       ? `
+        <section class="keep">
         <div class="section-title">Sources</div>
-        <table>
+        <table class="data">
           <thead>
             <tr>
               <th>Source</th>
@@ -159,7 +162,8 @@ export function buildDossierHtml(input: DossierInput): string {
             </tr>`
             })
             .join('')}</tbody>
-        </table>`
+        </table>
+        </section>`
       : ''
 
   const noteHtml = input.note ? `<div class="note">${escapeHtml(input.note)}</div>` : ''
@@ -179,29 +183,43 @@ export function buildDossierHtml(input: DossierInput): string {
   <meta charset="utf-8">
   <title>${escapeHtml(dossierTitle(input.subject))}</title>
   <style>
-    @page { size: A4; margin: 18mm; }
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #090d16; margin: 0; padding: 24px; font-size: 11pt; line-height: 1.5; }
+    /* Zero page margin: the browser has nowhere to print its own header and
+       footer (the window title, date, "about:blank", page numbers). The
+       .sheet table's empty thead/tfoot repeat on every printed page and
+       give the margin back. */
+    @page { size: A4; margin: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #090d16; margin: 0; font-size: 11pt; line-height: 1.5; }
+    .sheet { width: 100%; border-collapse: collapse; }
+    .sheet > thead > tr > td, .sheet > tfoot > tr > td { height: 16mm; padding: 0; border: 0; }
+    .sheet > tbody > tr > td { padding: 0 18mm; border: 0; }
+    @media screen { .sheet > tbody > tr > td { padding: 24px; } .sheet > thead, .sheet > tfoot { display: none; } }
     .header { border-bottom: 2.5px solid #090d16; padding-bottom: 14px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; }
     .brand { font-size: 22pt; font-weight: 900; letter-spacing: -0.5px; }
     .subtitle { font-size: 9pt; color: #4b5563; text-transform: uppercase; letter-spacing: 1px; margin-top: 3px; font-weight: 600; }
     .meta { font-size: 8pt; color: #6b7280; text-align: right; font-family: monospace; word-break: break-all; }
     .badge-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
-    .badge { display: inline-block; padding: 3px 8px; font-size: 8.5pt; font-weight: 700; border-radius: 4px; background: #f3f4f6; color: #1f2937; border: 1px solid #e5e7eb; }
-    .section-title { font-size: 12pt; font-weight: 800; border-bottom: 1.5px solid #d1d5db; padding-bottom: 4px; margin-top: 24px; margin-bottom: 12px; text-transform: uppercase; letter-spacing: 0.5px; color: #111827; }
+    .badge { display: inline-block; padding: 3px 8px; font-size: 8.5pt; font-weight: 700; border-radius: 4px; background: #f3f4f6; color: #1f2937; border: 1px solid #e5e7eb; white-space: nowrap; word-break: normal; }
+    .section-title { font-size: 12pt; font-weight: 800; border-bottom: 1.5px solid #d1d5db; padding-bottom: 4px; margin-top: 24px; margin-bottom: 12px; text-transform: uppercase; letter-spacing: 0.5px; color: #111827; break-after: avoid; page-break-after: avoid; }
     .prose { font-size: 10.5pt; line-height: 1.6; color: #1f2937; }
     .prose h3 { font-size: 11pt; margin: 14px 0 6px; }
     .prose p { margin: 0 0 8px; }
     .prose ul { margin: 0 0 8px; padding-left: 20px; }
     .note { margin-top: 12px; padding: 8px 12px; border-left: 3px solid #d97706; background: #fffbeb; font-size: 9.5pt; color: #78350f; }
-    table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 8.5pt; }
-    caption { text-align: left; font-weight: 700; padding-bottom: 6px; font-size: 9.5pt; }
-    th, td { border: 1px solid #d1d5db; padding: 7px 10px; text-align: left; vertical-align: top; word-break: break-word; }
-    th { background-color: #f9fafb; font-weight: 700; font-size: 8pt; color: #374151; }
+    .data { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 8.5pt; break-before: avoid; page-break-before: avoid; }
+    .keep { break-inside: avoid; page-break-inside: avoid; }
+    .data tr, .data caption { break-inside: avoid; page-break-inside: avoid; }
+    .data caption { text-align: left; font-weight: 700; padding-bottom: 6px; font-size: 9.5pt; }
+    .data th, .data td { border: 1px solid #d1d5db; padding: 7px 10px; text-align: left; vertical-align: top; word-break: break-word; }
+    .data th { background-color: #f9fafb; font-weight: 700; font-size: 8pt; color: #374151; }
     .footer { margin-top: 40px; border-top: 1px solid #e5e7eb; padding-top: 14px; font-size: 8pt; color: #6b7280; }
     .footer p { margin: 0 0 4px; }
   </style>
 </head>
 <body>
+<table class="sheet">
+<thead><tr><td></td></tr></thead>
+<tfoot><tr><td></td></tr></tfoot>
+<tbody><tr><td>
   <div class="header">
     <div>
       <div class="brand">TALVRIN<span style="font-size: 12pt; vertical-align: super; font-weight: 400;">&trade;</span></div>
@@ -226,6 +244,8 @@ export function buildDossierHtml(input: DossierInput): string {
     <p>Source-linked research output from Talvrin. Factual information only: not investment advice and not a recommendation to buy, sell or hold any instrument.</p>
     <p>Findings SHA-256 is computed over the answer text as Talvrin returned it (UTF-8, before formatting), so the same answer always gives the same value. The evidence bundle identifies the stored facts and calculations behind this answer.</p>
   </div>
+</td></tr></tbody>
+</table>
 
   <script>window.onload = function () { window.print(); };</script>
 </body>

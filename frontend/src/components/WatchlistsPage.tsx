@@ -42,7 +42,7 @@ import {
   withLiveQuoteOverrides,
   type LiveQuoteOverride,
 } from '@/data/globalAssets'
-import { useLiveEquityQuotes } from '@/hooks/useLiveEquityQuotes'
+import { useLiveQuotes } from '@/hooks/useLiveQuotes'
 
 interface WatchlistsPageProps {
   onBack?: () => void
@@ -145,7 +145,7 @@ export default function WatchlistsPage({
   onOpenMonitoringForRule,
   onOpenPricing,
 }: WatchlistsPageProps) {
-  const liveEquityQuotes = useLiveEquityQuotes()
+  const liveQuotes = useLiveQuotes()
   const [watchlists, setWatchlists] = useState<Watchlist[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -303,7 +303,7 @@ export default function WatchlistsPage({
     if (!currentList) return
     const headers = ['Symbol', 'Name', 'Asset Class', 'Last Price/Yield', 'Change', '% Change', 'Source', 'Bitemporal Status']
     const rows = (currentList.items || []).map((it) => {
-      const q = getQuoteFor(it.symbol, liveEquityQuotes)
+      const q = getQuoteFor(it.symbol, liveQuotes)
       return [
         `"${it.symbol.replace(/"/g, '""')}"`,
         `"${it.name.replace(/"/g, '""')}"`,
@@ -526,7 +526,7 @@ export default function WatchlistsPage({
                   </tr>
                 ) : (
                   filteredItems.map((item) => {
-                    const quote = getQuoteFor(item.symbol, liveEquityQuotes)
+                    const quote = getQuoteFor(item.symbol, liveQuotes)
                     const isUp = quote.direction === 'up'
                     const isDown = quote.direction === 'down'
 
@@ -799,7 +799,7 @@ export default function WatchlistsPage({
 
       {/* TradingView Interactive Chart Modal */}
       {selectedTradeViewItem && (() => {
-        const quote = getQuoteFor(selectedTradeViewItem.symbol, liveEquityQuotes)
+        const quote = getQuoteFor(selectedTradeViewItem.symbol, liveQuotes)
         return (
           <TradingViewModal
             symbol={selectedTradeViewItem.symbol}

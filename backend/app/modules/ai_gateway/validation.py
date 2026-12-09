@@ -1,5 +1,5 @@
 """AI-001 A2: validates a model's raw text response before invoke_model
-hands it back to a caller. Five checks, all deterministic and cheap
+hands it back to a caller. Six checks, all deterministic and cheap
 (AI-001 §12.2 - a pattern-based perimeter scanner is explicitly
 defense-in-depth only, never the sole control; the primary control is
 that no recommendation output type exists for the model to be asked
@@ -16,7 +16,7 @@ for in the first place - see policy.allowed_output_type):
    correctly-in-range citation. For each `[N]` marker, every decimal
    number in the text between it and the previous marker (its "claim
    window") must match - within a small rounding tolerance, since the
-   grounding instruction asks the model to round to 4 decimal places for
+   grounding instruction asks the model to round to at most 4 decimal places for
    readability - a numeric value actually present in evidence item N's
    own value dict. A number is only checked if it contains a decimal
    point: bare integers are overwhelmingly years/dates/list markers in
@@ -50,9 +50,18 @@ for in the first place - see policy.allowed_output_type):
    monthly 12). Seen in an exported dossier on 2026-12-07: "Dividend dates
    for the instrument occur annually on March 7 and September 7" - two
    dates, so semi-annual, and the numeric check can't see it because no
-   decimal is involved. Only recurring day-month dates count ("7 March",
-   "March 7th"); a date with a year ("7 March 2036") is a single
+   decimal is involved. What is counted is distinct months: a day-month
+   date ("7 March", "March 7th") or a full month name on its own, because
+   the next day's dossier wrote "annually on 7 March and September". A
+   date with a year ("7 March 2036", "March 2036") is a single
    occurrence, not a schedule, and is ignored.
+6. Date binding - every full date in the response (2036-03-07, 7 March
+   2036, March 7, 2036) must appear somewhere in the grounded prompt the
+   model was given (evidence_text). Seen live on 2026-12-08: "redemption
+   date ... 2007-03-07, based on 2036-03-07" - an invented date next to
+   the real one, invisible to check 2 because a date has no decimal.
+   Matched on the calendar date, not the spelling, so a model may rewrite
+   "2036-03-07" as "7 March 2036". Skipped when no evidence text is given.
 
 gateway.invoke_model does exactly one regeneration attempt on failure,
 then rejects rather than serving invalid text (AI-001 §23).
@@ -71,7 +80,7 @@ _DECIMAL_NUMBER_PATTERN = re.compile(r"-?\d[\d,]*\.\d+")
 _TIME_OF_DAY_PATTERN = re.compile(r"\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?")
 
 # A rounding tolerance, not a hallucination threshold: the grounding
-# instruction tells the model to round to 4 decimal places, so a number
+# instruction tells the model to round to at most 4 decimal places, so a number
 # that's a faithful rounding of a real evidence value must never fail this
 # check. Relative so it scales with large values (market cap-style figures)
 # as well as small ones (a 0.0710 DV01).
@@ -189,22 +198,101 @@ _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
 _HYPHEN_VARIANTS = re.compile("[‐‑‒–—−]")
 
 
+# A one-off date with a year - "7 March 2036", "March 7, 2036", "March
+# 2036" - names an occurrence, not a point in a schedule. Blanked out
+# before months are counted.
+_DATED_OCCURRENCE_PATTERN = re.compile(
+    rf"\b(?:{_DAY}\s+(?:of\s+)?{_MONTH}\.?,?\s+\d{{4}}|{_MONTH}\.?\s+(?:{_DAY},?\s+)?\d{{4}})\b",
+    re.I,
+)
+_MONTH_PATTERN = re.compile(rf"\b{_MONTH}\b", re.I)
+# A month named on its own, with no day: "7 March and September" lists two
+# payment months, though only one has a day. Full names only, and never
+# "May", which is far more often the verb.
+_BARE_MONTH_PATTERN = re.compile(
+    r"\b(?:january|february|march|april|june|july|august|september|october|"
+    r"november|december)\b",
+    re.I,
+)
+
+
+def _schedule_months(sentence: str) -> set[str]:
+    """The distinct months a sentence lists as recurring dates, each as its
+    first three letters."""
+    undated = _DATED_OCCURRENCE_PATTERN.sub(" ", sentence)
+    months = set()
+    for date in _RECURRING_DATE_PATTERN.finditer(undated):
+        month = _MONTH_PATTERN.search(date.group(0))
+        if month:
+            months.add(month.group(0)[:3].lower())
+    months.update(m.group(0)[:3].lower() for m in _BARE_MONTH_PATTERN.finditer(undated))
+    return months
+
+
 def _frequency_failures(text: str) -> list[str]:
     failures: list[str] = []
     for sentence in _SENTENCE_SPLIT.split(_HYPHEN_VARIANTS.sub("-", text)):
-        dates = {m.group(0).lower() for m in _RECURRING_DATE_PATTERN.finditer(sentence)}
-        if len(dates) < 2:
-            continue  # one date fits any frequency's wording; nothing to compare
+        months = _schedule_months(sentence)
+        if len(months) < 2:
+            continue  # one month fits any frequency's wording; nothing to compare
         for word, expected, pattern in _FREQUENCY_PATTERNS:
             if pattern.search(sentence):
-                if len(dates) != expected:
+                if len(months) != expected:
                     failures.append(
-                        f"says {word} but lists {len(dates)} dates: {sentence.strip()!r}"
+                        f"says {word} but lists {len(months)} payment months: "
+                        f"{sentence.strip()!r}"
                     )
                 break
     if not failures:
         return []
     return [f"payment frequency contradicts the dates given: {failures}"]
+
+
+# A full calendar date the reader would take at face value: ISO
+# ("2036-03-07", also inside a timestamp), day-month-year ("7 March 2036")
+# or month-day-year ("March 7, 2036"). Month-year and bare years aren't
+# checked: "the 2036 gilt" and "March 2036" are too loose to bind.
+_ISO_DATE_PATTERN = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
+_DAY_MONTH_YEAR_PATTERN = re.compile(
+    rf"\b({_DAY})\s+(?:of\s+)?({_MONTH})\.?,?\s+(\d{{4}})\b", re.I
+)
+_MONTH_DAY_YEAR_PATTERN = re.compile(rf"\b({_MONTH})\.?\s+({_DAY}),?\s+(\d{{4}})\b", re.I)
+_MONTH_NUMBERS = {
+    name: number
+    for number, name in enumerate(
+        ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"),
+        start=1,
+    )
+}
+
+
+def _full_dates(text: str) -> dict[tuple[int, int, int], str]:
+    """Every full date in the text as (year, month, day), mapped to how it
+    was written."""
+    found: dict[tuple[int, int, int], str] = {}
+    for m in _ISO_DATE_PATTERN.finditer(text):
+        found[(int(m.group(1)), int(m.group(2)), int(m.group(3)))] = m.group(0)
+    for m in _DAY_MONTH_YEAR_PATTERN.finditer(text):
+        day = int(m.group(1).rstrip("stndrh"))
+        month = _MONTH_NUMBERS[m.group(2)[:3].lower()]
+        found[(int(m.group(3)), month, day)] = m.group(0)
+    for m in _MONTH_DAY_YEAR_PATTERN.finditer(text):
+        day = int(m.group(2).rstrip("stndrh"))
+        month = _MONTH_NUMBERS[m.group(1)[:3].lower()]
+        found[(int(m.group(3)), month, day)] = m.group(0)
+    return found
+
+
+def _date_failures(text: str, *, evidence_text: str | None) -> list[str]:
+    if evidence_text is None:
+        return []
+    known = _full_dates(evidence_text)
+    unsupported = [
+        written for date, written in _full_dates(text).items() if date not in known
+    ]
+    if not unsupported:
+        return []
+    return [f"date(s) not found anywhere in the evidence: {unsupported}"]
 
 
 @dataclass(frozen=True)
@@ -263,10 +351,12 @@ def validate_response(
     evidence_item_count: int,
     item_values: Sequence[Mapping[str, object]] = (),
     finish_reason: str | None = None,
+    evidence_text: str | None = None,
 ) -> ValidationResult:
     reasons = _citation_failures(text, evidence_item_count=evidence_item_count)
     reasons += _numeric_claim_failures(text, item_values=item_values)
     reasons += _completion_failures(text, finish_reason=finish_reason)
     reasons += _perimeter_failures(text)
     reasons += _frequency_failures(text)
+    reasons += _date_failures(text, evidence_text=evidence_text)
     return ValidationResult(is_valid=not reasons, failure_reasons=reasons)

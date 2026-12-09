@@ -41,9 +41,15 @@ _GROUNDING_INSTRUCTION = (
     # date at all. Each item already carries its effective/as-of time.
     "Whenever you state a value, also state the date it applies to (the day, "
     "not the time of day), taken from that evidence item's effective or as-of time. "
+    # 2026-12-08 export: a nine-tenor curve answer repeated "as of
+    # 2026-12-07" after every value and wrote "4.2800 percent".
+    "When several values share the same date, state that date once for the "
+    "group, not after each value; every value still keeps its own citation. "
     "Format your response professionally: use bold headings for different sections, "
     "write in structured paragraphs instead of raw bullet lists, "
-    "and round long decimals to 4 decimal places for readability. "
+    "and round long decimals to at most 4 decimal places for readability. "
+    "Write numbers the way a reader expects: drop trailing zeros (4.2800 becomes "
+    "4.28) and write percentages with the % sign (4.28%), not the word percent. "
     "DO NOT output markdown tables; the system already renders a structured facts "
     "table separately, so provide only a brief prose summary."
 )
@@ -56,6 +62,33 @@ _MAX_PROMPT_CHARS = 20_000
 class BundleTooLarge(Exception):
     """The bundle rendered to more than _MAX_PROMPT_CHARS - refuse rather
     than silently truncate (see module docstring)."""
+
+
+# Stored values carry no units, and without them a model wrote a gilt's
+# 7.42-year duration as "7.4169 days" and its DV01 as "pence per £1,000"
+# (local check, 2026-12-09). Per metric, so every other item renders as before.
+_METRIC_UNITS: dict[str, str] = {
+    "GILT_RISK_METRICS": (
+        "durations in years; dv01 = GBP price change per GBP 100 nominal for a "
+        "1 basis point fall in yield; convexity in years squared"
+    ),
+    "GILT_MODEL_RISK_METRICS": (
+        "a MODEL ESTIMATE from Talvrin's Bank of England curve model price, not a "
+        "market price - say so; yield_pct in percent; durations in years; dv01 = GBP "
+        "price change per GBP 100 nominal for a 1 basis point fall in yield; "
+        "convexity in years squared"
+    ),
+    "TREASURY_EOD_PRICE": (
+        "prices are clean prices per USD 100 face value - the US Treasury's own "
+        "end-of-day valuation (FedInvest), not an exchange close"
+    ),
+    "TREASURY_RISK_METRICS": (
+        "calculated from the FedInvest end-of-day price; yield_pct in percent; "
+        "prices per USD 100 face value; durations in years; dv01 = USD price change "
+        "per USD 100 face value for a 1 basis point fall in yield; convexity in "
+        "years squared"
+    ),
+}
 
 
 def _render_item(index: int, item: EvidenceItem) -> str:
@@ -77,7 +110,9 @@ def _render_item(index: int, item: EvidenceItem) -> str:
         timing = f"effective {item.effective_time} (known to Talvrin {item.as_of})"
     else:
         timing = f"as of {item.as_of}"
-    return f"[{index}] {item.kind} — {item.metric_id}{basis}, {timing}: {value_text}"
+    units = _METRIC_UNITS.get(item.metric_id or "")
+    units_text = f" (Units: {units}.)" if units else ""
+    return f"[{index}] {item.kind} — {item.metric_id}{basis}, {timing}: {value_text}{units_text}"
 
 
 @dataclass(frozen=True)

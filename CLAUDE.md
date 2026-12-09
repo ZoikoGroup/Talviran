@@ -27,6 +27,7 @@ uv run python -m scripts.seed_dev          # seed governance/reference/pilot dat
 uv run python -m scripts.seed_ai_gateway   # seed the AI provider/model registry (idempotent)
 uv run python -m scripts.ingest_dev_data   # run real connectors against live sources into accepted_fact
 uv run python -m scripts.run_ingestion_worker   # one production-style refresh (exit 1 + PAGE: lines on a problem)
+uv run python -m scripts.run_ingestion_worker --test-alert   # send one test alert email (SMTP from .env) and exit
 uv run uvicorn app.main:app --port 8000 --reload   # GET /healthz -> {"status": "ok"}
 
 # Both of these are separate, manually-started background processes - uvicorn alone does not
@@ -93,7 +94,7 @@ Identity resolution (`pipeline/identity_resolution.py`) is deterministic-only: e
 
 Freshness (`market/freshness.py`) is computed per-call from a `FreshnessProfile` keyed by `metric_id`; an unregistered `metric_id` **raises `KeyError`** rather than silently defaulting to "current" — every new metric's `FreshnessProfile` must ship in the same change as the metric itself.
 
-Production refresh is `scripts/run_ingestion_worker.py`, started four times a day by the systemd timer in `infra/systemd/`. The timer is installed once, by hand, on the server (see that folder's README); deploys neither install nor update it. Until 2026-12-05 there was no scheduler at all, and prod data had silently gone five weeks stale. One run fetches every live UK/US source (each isolated, so one failure never stops the rest), re-prices already-priced, unmatured bonds whose model price is older than their curve's newest date, then exits 1 with `PAGE:` lines on stderr if a source failed or a watched daily series is past its metric's `stale_after` (DBnomics' annual macro data only logs `WARN:`). `scripts/ingest_dev_data.py` (BoE curve with a captured-fixture fallback, plus the seed gilt's pricing job) remains the manual dev path; both share `scripts/_connector_registry.py`.
+Production refresh is `scripts/run_ingestion_worker.py`, started four times a day by the systemd timer in `infra/systemd/`. The timer is installed once, by hand, on the server (see that folder's README); deploys neither install nor update it. Until 2026-12-05 there was no scheduler at all, and prod data had silently gone five weeks stale. One run fetches every live UK/US source (each isolated, so one failure never stops the rest), re-prices already-priced, unmatured bonds whose model price is older than their curve's newest date, then exits 1 with `PAGE:` lines on stderr if a source failed or a watched daily series is past its metric's `stale_after` (DBnomics' annual macro data only logs `WARN:`). The same problems are emailed by `scripts/_ops_alert.py` through `monitoring.delivery.send_transactional_email`, to `OPS_ALERT_EMAIL`, falling back to the SMTP mailbox. A failed send is printed, never raised. `scripts/ingest_dev_data.py` (BoE curve with a captured-fixture fallback, plus the seed gilt's pricing job) remains the manual dev path; both share `scripts/_connector_registry.py`.
 
 ### The AI Gateway (`ai_gateway/`)
 

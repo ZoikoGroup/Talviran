@@ -12,6 +12,12 @@ must be clarified, never collapsed to "the first one" or "the most liquid
 one" - that collapsing is exactly the G02 defect this contract exists to
 close.
 
+Not yet called by any request path. Chat, Markets, Watchlists and Compare
+resolve equities through market/instrument_resolver.py (item 1.5), which
+also matches bare tickers against the exchange-qualified aliases the
+pipeline stores ("AAPL" -> "NASDAQ:AAPL") - this module's exact-alias match
+does not. Fold this into that resolver before wiring it anywhere.
+
 This module intentionally does NOT yet wire rights.evaluate_action into
 decide_capability (RESTRICTED is a defined state but never returned) -
 that needs a real PolicyContext (jurisdiction, account) this module has no

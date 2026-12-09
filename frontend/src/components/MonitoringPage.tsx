@@ -24,7 +24,6 @@ import {
 import SetAlertModal from '@/components/SetAlertModal'
 import { toast } from 'sonner'
 import { useLiveMarket } from '@/hooks/useLiveMarket'
-import { useEntitlement } from '@/context/EntitlementContext'
 import { Clock } from 'lucide-react'
 import { useAuth } from '@/auth/AuthContext'
 import { accountScopedKey } from '@/lib/accountStorage'
@@ -118,8 +117,7 @@ function DirectionBadge({ predicate }: { predicate: string }) {
   )
 }
 
-export default function MonitoringPage({ onBack, initialRuleSymbol: _initialRuleSymbol, onOpenPricing }: MonitoringPageProps) {
-  const { isRealtimePermitted } = useEntitlement()
+export default function MonitoringPage({ onBack, initialRuleSymbol: _initialRuleSymbol }: MonitoringPageProps) {
   const navigate = useNavigate()
   const [tab, setTab] = useState<Tab>('active_alerts')
   const [backendAlerts, setBackendAlerts] = useState<ApiAlert[] | null>(null)
@@ -312,33 +310,20 @@ export default function MonitoringPage({ onBack, initialRuleSymbol: _initialRule
             </div>
             <div>
               <h1 className="text-xl font-bold tracking-tight text-foreground sm:text-2xl">
-                Real-Time Alerts & Triggers
+                Alerts & Triggers
               </h1>
             </div>
           </div>
           <div className="flex items-center gap-2">
-            {!isRealtimePermitted ? (
-              <button
-                type="button"
-                onClick={onOpenPricing}
-                title="Explorer Plan: Surveillance sweeps run at 15-minute polling latency. Upgrade to enable tick-level evaluation."
-                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs font-semibold text-amber-300 hover:bg-amber-500/20 transition-all shadow-xs cursor-pointer"
-              >
-                <Clock className="h-3.5 w-3.5 text-amber-400" />
-                <span>15m Latency</span>
-                <span className="ml-1 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-200 font-bold uppercase tracking-wider">
-                  Upgrade
-                </span>
-              </button>
-            ) : (
-              <div
-                title="Real-Time Tick Surveillance Active"
-                className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-400 shadow-xs"
-              >
-                <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-                <span>Tick-Level Realtime</span>
-              </div>
-            )}
+            {/* Rules run on the data Talvrin ingests: daily closes and
+                curves. It used to claim "Tick-Level Realtime" (G24). */}
+            <div
+              title="Rules are checked against the latest ingested data: daily closing prices and yield curves, refreshed four times a day. Not tick-level."
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-border/80 bg-muted/40 px-2.5 py-1 text-xs font-semibold text-muted-foreground shadow-xs"
+            >
+              <Clock className="h-3.5 w-3.5" />
+              <span>Runs on daily data</span>
+            </div>
             <Link
               to="/guides?topic=how-to-use#setting-alerts-step-by-step"
               className="inline-flex items-center gap-1.5 rounded-lg border border-border/80 bg-background px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground transition"

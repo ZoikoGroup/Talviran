@@ -36,6 +36,7 @@ needs the exact same value - one shared constant, not two literals that
 could silently drift apart.
 """
 
+import dataclasses
 import datetime as dt
 import logging
 import re
@@ -60,10 +61,16 @@ from app.modules.calculation.pipeline.gilt_holding_period_return_pricing import 
     HoldingPeriodReturnComputed,
     compute_and_persist_holding_period_return,
 )
+from app.modules.calculation.pipeline.gilt_model_risk_metrics_pricing import (
+    METRIC_GILT_MODEL_RISK_METRICS,
+)
 from app.modules.calculation.pipeline.gilt_risk_metrics_pricing import METRIC_GILT_RISK_METRICS
 from app.modules.calculation.pipeline.gilt_treasury_spread_pricing import (
     SpreadComputed,
     compute_and_persist_gilt_treasury_spread,
+)
+from app.modules.calculation.pipeline.treasury_risk_metrics_pricing import (
+    METRIC_TREASURY_RISK_METRICS,
 )
 from app.modules.calculation.queries import latest_calculation_result
 from app.modules.evidence.embeddings.gemini_client import GeminiEmbeddingError
@@ -80,6 +87,11 @@ from app.modules.evidence.pipeline.embed import search_chunks_by_semantic_query
 from app.modules.evidence.queries import search_chunks_by_text
 from app.modules.market.change_detection import DetectedChange, NoChangeDetected, detect_change
 from app.modules.market.freshness import STATE_CURRENT, compute_freshness
+from app.modules.market.instrument_resolver import (
+    EquityResolution,
+    ResolutionStatus,
+    find_equity_in_text,
+)
 from app.modules.market.models import (
     AcceptedFact,
     Dataset,
@@ -107,6 +119,10 @@ from app.modules.market.pipeline.treasury_curve_ingest import (
     METRIC_US_TREASURY_PAR_YIELD_CURVE,
     SUBJECT_TYPE_TREASURY_CURVE_POINT,
     treasury_curve_point_subject_id,
+)
+from app.modules.market.pipeline.treasury_price_ingest import METRIC_TREASURY_EOD_PRICE
+from app.modules.market.pipeline.treasury_securities_ingest import (
+    METRIC_TREASURY_SECURITY_REFERENCE_TERMS,
 )
 from app.modules.market.queries import (
     accepted_fact_as_of,
@@ -879,6 +895,11 @@ class ResearchAnswer:
     note: str | None
     allowed_output_type: AllowedOutputType
     evidence_bundle_id: uuid.UUID | None
+    #: Parts of the question this answer does not cover, each a full
+    #: sentence naming the part and why (see _unanswered_parts). research.py
+    #: adds them to the final text after any AI composition, so a model
+    #: rewrite can never drop them.
+    unanswered: tuple[str, ...] = ()
 
 
 def _advice_reply() -> ResearchAnswer:
@@ -1866,15 +1887,20 @@ async def _gilt_treasury_spread_reply(session: AsyncSession, query_text: str) ->
         if same_date
         else f"UK as of {result.uk_as_of.isoformat()}, US as of {result.us_as_of.isoformat()}"
     )
-    direction = "wider" if result.spread_bp >= 0 else "tighter"
+    # "higher/lower", not "wider/tighter": this compares two yields, it
+    # is not a credit spread widening or tightening.
+    direction = "higher" if result.spread_bp >= 0 else "lower"
     return ResearchAnswer(
         text=(
-            f"The {tenor_years}-year UK gilt yield is currently {abs(result.spread_bp):.2f}bp "
-            f"{direction} than the matching US Treasury yield ({dates_text})."
+            f"The {tenor_years}-year UK gilt yield was {result.uk_yield_pct:.3f}% and the "
+            f"{tenor_years}-year US Treasury yield {result.us_yield_pct:.3f}% ({dates_text}), "
+            f"so the UK yield is {abs(result.spread_bp):.2f}bp {direction}."
         ),
         facts=FactTable(
             title=f"{tenor_years}-year UK gilt vs US Treasury spread",
             rows=[
+                (f"UK gilt {tenor_years}-year yield", f"{result.uk_yield_pct:.3f}%"),
+                (f"US Treasury {tenor_years}-year yield", f"{result.us_yield_pct:.3f}%"),
                 ("Spread (percentage points)", f"{result.spread_pct:+.4f}"),
                 ("Spread (basis points)", f"{result.spread_bp:+.2f}"),
                 ("UK gilt curve as of", result.uk_as_of.isoformat()),
@@ -1891,7 +1917,9 @@ async def _gilt_treasury_spread_reply(session: AsyncSession, query_text: str) ->
         ],
         note=(
             "A straightforward subtraction of two already-published, reconciled "
-            "benchmark yields — no AI model is involved in this calculation."
+            "benchmark yields — no AI model is involved in this calculation. The UK "
+            "figure is the Bank of England's zero-coupon (spot) rate and the US figure "
+            "is the Treasury's par yield, so the two curves are built differently."
         ),
         allowed_output_type=AllowedOutputType.FACTUAL_EVIDENCE,
         evidence_bundle_id=bundle.id,
@@ -2278,41 +2306,97 @@ async def _gilt_reference_reply(
                 )
             )
 
+    risk_metrics_result = None
     if await _display_allowed(session, "talvrin.gilt-risk-metrics"):
         risk_metrics_result = await latest_calculation_result(
             session, subject_id=instrument.id, metric_id=METRIC_GILT_RISK_METRICS
         )
-        if risk_metrics_result is not None:
-            outputs = risk_metrics_result.value["outputs"]
-            # Table 13's suppressed statuses (UNAVAILABLE_FINAL_SETTLEMENT,
-            # CALCULATION_UNAVAILABLE) carry zeroed, not real, output
-            # values - never display those as if they were genuine numbers.
-            if outputs["calculation_status"] in ("OK", "EX_DIVIDEND"):
-                rows.append(
-                    ("Modified duration", f"{Decimal(outputs['modified_duration_full']):.2f} yrs")
+    model_risk_result = None
+    if await _display_allowed(session, "boe.yield-curve"):
+        model_risk_result = await latest_calculation_result(
+            session, subject_id=instrument.id, metric_id=METRIC_GILT_MODEL_RISK_METRICS
+        )
+    # Duration/DV01 from an observed market price wins only when it is at
+    # least as recent as the model estimate - a months-old market-price
+    # figure is not better than today's model one (decided 2026-12-08:
+    # gilts show the labelled model estimate until a gilt price licence).
+    if (
+        risk_metrics_result is not None
+        and model_risk_result is not None
+        and (
+            model_risk_result.as_of_date > risk_metrics_result.as_of_date
+            or risk_metrics_result.value["outputs"]["calculation_status"]
+            not in ("OK", "EX_DIVIDEND")
+        )
+    ):
+        risk_metrics_result = None
+    if risk_metrics_result is None and model_risk_result is not None:
+        model_outputs = model_risk_result.value["outputs"]
+        rows.append(("Yield (model estimate)", f"{Decimal(model_outputs['yield_pct']):.3f}%"))
+        rows.append(
+            (
+                "Modified duration (model estimate)",
+                f"{Decimal(model_outputs['modified_duration']):.2f} yrs",
+            )
+        )
+        rows.append(
+            (
+                "DV01 (model estimate)",
+                f"£{Decimal(model_outputs['dv01']):.4f} per £100 nominal",
+            )
+        )
+        rows.append(
+            ("Convexity (model estimate)", f"{Decimal(model_outputs['convexity']):.2f} yr²")
+        )
+        citations.append(
+            Citation(
+                label="Talvrin model estimate — duration and DV01 from the BoE-curve model price",
+                meta=(
+                    f"As of {model_risk_result.as_of_date.isoformat()} — a model estimate, "
+                    "not calculated from a market price"
+                ),
+                pill="SOURCE",
+                kind="book",
+            )
+        )
+        session.add(
+            EvidenceMember(
+                evidence_bundle_id=bundle.id,
+                kind="CALCULATION",
+                calculation_result_id=model_risk_result.id,
+            )
+        )
+    if risk_metrics_result is not None:
+        outputs = risk_metrics_result.value["outputs"]
+        # Table 13's suppressed statuses (UNAVAILABLE_FINAL_SETTLEMENT,
+        # CALCULATION_UNAVAILABLE) carry zeroed, not real, output
+        # values - never display those as if they were genuine numbers.
+        if outputs["calculation_status"] in ("OK", "EX_DIVIDEND"):
+            rows.append(
+                ("Modified duration", f"{Decimal(outputs['modified_duration_full']):.2f} yrs")
+            )
+            rows.append(("DV01", f"£{Decimal(outputs['dv01_full']):.4f} per £100 nominal"))
+            rows.append(("Convexity", f"{Decimal(outputs['convexity_full']):.2f} yr²"))
+            if outputs["calculation_status"] == "EX_DIVIDEND":
+                rows.append(("Settlement status", "Ex-dividend"))
+            citations.append(
+                Citation(
+                    label="Calculated by Talvrin — TAL-FI-GILT-001 v1.0",
+                    meta=(
+                        f"As of {risk_metrics_result.as_of_date.isoformat()} — "
+                        "derived analytic, not a published market figure"
+                    ),
+                    pill="SOURCE",
+                    kind="book",
                 )
-                rows.append(("DV01", f"£{Decimal(outputs['dv01_full']):.4f} per £100 nominal"))
-                rows.append(("Convexity", f"{Decimal(outputs['convexity_full']):.2f} yr²"))
-                if outputs["calculation_status"] == "EX_DIVIDEND":
-                    rows.append(("Settlement status", "Ex-dividend"))
-                citations.append(
-                    Citation(
-                        label="Calculated by Talvrin — TAL-FI-GILT-001 v1.0",
-                        meta=(
-                            f"As of {risk_metrics_result.as_of_date.isoformat()} — "
-                            "derived analytic, not a published market figure"
-                        ),
-                        pill="SOURCE",
-                        kind="book",
-                    )
+            )
+            session.add(
+                EvidenceMember(
+                    evidence_bundle_id=bundle.id,
+                    kind="CALCULATION",
+                    calculation_result_id=risk_metrics_result.id,
                 )
-                session.add(
-                    EvidenceMember(
-                        evidence_bundle_id=bundle.id,
-                        kind="CALCULATION",
-                        calculation_result_id=risk_metrics_result.id,
-                    )
-                )
+            )
 
     return ResearchAnswer(
         text=(
@@ -3208,73 +3292,43 @@ async def _fx_rate_reply(session: AsyncSession) -> ResearchAnswer:
 
 async def _match_equity_instrument(
     session: AsyncSession, query_text: str
-) -> tuple[Instrument, str] | None:
-    """Deterministic containment only (DATA-002: no fuzzy identity
-    matching), same doctrine _gilt_facts_reply's own name/ISIN matching
-    follows - checks every real onboarded equity's ticker or issuer's
-    first word (e.g. "Apple" from "Apple Inc.") for a whole-word match in
-    the query text, never a similarity/embedding match. Returns None for
-    zero or ambiguous (>1) matches - an ambiguous mention is a disambig-
-    uation case not yet built for equities, not something to guess at.
+) -> tuple[Instrument, str] | EquityResolution | None:
+    """The equity a question names, via the resolver Markets, Watchlists
+    and Compare also use (market/instrument_resolver.py, G02) - so a symbol
+    means the same listing on every page. Returns the instrument and its
+    exchange ticker, the AMBIGUOUS resolution when one mention matches
+    several priced listings (the caller asks which one), or None.
 
-    The ticker check is case-SENSITIVE (issuer-name words stay case-
-    insensitive) - a real, plausible collision found while building this:
-    "BP" is also common finance jargon for "basis points" ("what's 10 bp
-    mean"), and a case-insensitive match would route that straight into a
-    BP stock-price reply. Real tickers are conventionally typed in caps
-    ("BP", "AAPL"); jargon isn't, so requiring exact case filters out the
-    jargon case without losing genuine ticker mentions.
+    An ambiguous mention where no listing, or only one, has a price is not
+    a question worth asking: the resolver already settles the one-priced
+    case, and the no-price case falls through to the unsupported-ticker
+    reply, as it always has (DATA-002: never guess).
     """
-    rows = (
-        await session.execute(
-            select(Instrument, InstrumentAlias.alias_value, Issuer.name)
-            .join(InstrumentAlias, InstrumentAlias.instrument_id == Instrument.id)
-            .join(Issuer, Issuer.id == Instrument.issuer_id)
-            .where(
-                InstrumentAlias.alias_type == "TICKER",
-                Instrument.instrument_type == "EQUITY_COMMON",
-            )
-        )
-    ).all()
-
-    matches: list[tuple[Instrument, str]] = []
-    for instrument, alias_value, issuer_name in rows:
-        symbol = alias_value.split(":")[-1]
-        issuer_first_word = issuer_name.split()[0]
-        # "BP p.l.c." starts with its own ticker ("BP") - the exact-case
-        # requirement has to apply to this path too, not just the ticker
-        # check above, or the same jargon collision reopens through here.
-        issuer_word_needs_exact_case = issuer_first_word.upper() == symbol.upper()
-        issuer_flags = 0 if issuer_word_needs_exact_case else re.I
-        if re.search(rf"\b{re.escape(symbol)}\b", query_text) or re.search(
-            rf"\b{re.escape(issuer_first_word)}\b", query_text, issuer_flags
-        ):
-            matches.append((instrument, alias_value))
-
-    if len(matches) == 1:
-        return matches[0]
-    if len(matches) > 1:
-        # A real, previously-undiscovered collision: a dual-listed issuer
-        # (e.g. Vodafone on both LSE and, via ADR, NASDAQ) is onboarded as
-        # two separate instruments sharing the same bare ticker symbol
-        # ("VOD"), so a bare-symbol query matches both and was silently
-        # treated as ambiguous - even when only one listing is actually
-        # tracked (PILOT_EQUITIES only ingests the NASDAQ/NYSE line, never
-        # the LSE one). This is not fuzzy resolution: the symbol match
-        # itself is still exact on both candidates; this only breaks the
-        # tie by which one has real accepted_fact data, which is a fact
-        # about data availability, not a guess about identity.
-        with_data = [
-            m
-            for m in matches
-            if await latest_accepted_fact(
-                session, subject_id=m[0].id, metric_id=METRIC_EQUITY_EOD_PRICE
-            )
-            is not None
-        ]
-        if len(with_data) == 1:
-            return with_data[0]
+    resolution = await find_equity_in_text(session, query_text)
+    if (candidate := resolution.resolved) is not None:
+        return candidate.instrument, candidate.ticker
+    if resolution.status == ResolutionStatus.AMBIGUOUS and len(resolution.priced_candidates) > 1:
+        return resolution
     return None
+
+
+def _clarify_equity_reply(resolution: EquityResolution) -> ResearchAnswer:
+    """One mention, several listings with a price: ask, never pick (G02)."""
+    options = resolution.priced_candidates
+    listed = "; ".join(f"{c.instrument.name} ({c.ticker})" for c in options)
+    example = options[0].ticker
+    return ResearchAnswer(
+        text=(
+            f"“{resolution.mention}” matches more than one listing Talvrin "
+            f"covers: {listed}. Which one do you mean? Ask again with the "
+            f"exchange and ticker, for example “{example}”."
+        ),
+        facts=None,
+        citations=[],
+        note=None,
+        allowed_output_type=AllowedOutputType.NEUTRAL_EDUCATION,
+        evidence_bundle_id=None,
+    )
 
 
 async def _equity_price_reply(session: AsyncSession, query_text: str) -> ResearchAnswer | None:
@@ -3288,6 +3342,8 @@ async def _equity_price_reply(session: AsyncSession, query_text: str) -> Researc
     match = await _match_equity_instrument(session, query_text)
     if match is None:
         return None
+    if isinstance(match, EquityResolution):
+        return _clarify_equity_reply(match)
     instrument, alias_value = match
 
     if not await _display_allowed(session, "twelve-data.equity"):
@@ -3457,6 +3513,379 @@ _TAGGED_ASSET_CONTEXT_PREFIX = re.compile(r"^\[Context: Tagged Asset [^\]]*\]\.\
 logger = logging.getLogger(__name__)
 
 
+_COMPARE_PATTERN = re.compile(r"\b(?:compare[sd]?|comparison|vs\.?|versus|against)\b", re.I)
+#: Gilt names that contain "Treasury" ("4¼% Treasury Stock 2036") and so
+#: must not count as a mention of US Treasuries.
+_UK_TREASURY_NAME_PATTERN = re.compile(r"\btreasury\s+(?:stock|gilt)\b", re.I)
+
+
+def _mentions_us_treasury_anywhere(text: str) -> bool:
+    """_TREASURY_PATTERN without _mentions_treasury's "not if gilts are
+    mentioned too" guard, which is what a two-market question needs."""
+    return bool(_TREASURY_PATTERN.search(_UK_TREASURY_NAME_PATTERN.sub(" ", text)))
+
+
+def _is_uk_us_yield_comparison(text: str) -> bool:
+    return (
+        bool(_COMPARE_PATTERN.search(text))
+        and _mentions_gilt(text)
+        and _mentions_us_treasury_anywhere(text)
+    )
+
+
+# What a question can ask for that an answer may lack (TAL-GAP-001 G03/G06,
+# plan item 1.4). Live 2026-12-08, each came back as a nearby answer with no
+# word about the missing part: duration/DV01 (gilt terms only), a 50 bp
+# shock (gilt terms only), Apple's P/E (the close price only).
+_RISK_METRIC_TERMS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("modified duration", re.compile(r"\bmodified\s+duration\b", re.I)),
+    ("Macaulay duration", re.compile(r"\bmacaulay\b", re.I)),
+    ("duration", re.compile(r"(?<!modified )(?<!macaulay )\bduration\b", re.I)),
+    ("DV01", re.compile(r"\b(?:dv01|pv01|dollar\s+duration)\b", re.I)),
+    ("convexity", re.compile(r"\bconvexity\b", re.I)),
+)
+_SCENARIO_PATTERN = re.compile(
+    r"\b(?:what\s+if|if|suppose|scenario|shock(?:ed|s)?|stress)\b"
+    r".*?(?:[+-]?\d+(?:\.\d+)?\s*(?:bp|bps|basis\s+points?)\b|\bshock)",
+    re.I | re.S,
+)
+_SCENARIO_SIZE_PATTERN = re.compile(r"[+-]?\d+(?:\.\d+)?\s*(?:bp|bps|basis\s+points?)\b", re.I)
+_FUNDAMENTAL_TERMS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("P/E ratio", re.compile(r"\bp\s*/\s*e\b|\bpe\s+ratio\b|price[\s-]+to[\s-]+earnings", re.I)),
+    ("earnings per share", re.compile(r"\beps\b|earnings\s+per\s+share", re.I)),
+    # Not "sales": "UK retail sales" is a macro question.
+    ("revenue", re.compile(r"\brevenues?\b", re.I)),
+    ("market capitalisation", re.compile(r"\bmarket\s+cap(?:itali[sz]ation)?\b", re.I)),
+    ("dividend yield", re.compile(r"\bdividend\s+yield\b", re.I)),
+    ("margins", re.compile(r"\b(?:gross|operating|net|profit)\s+margins?\b", re.I)),
+    ("EBITDA", re.compile(r"\bebitda\b", re.I)),
+    ("free cash flow", re.compile(r"\bfree\s+cash\s+flow\b|\bfcf\b", re.I)),
+    ("buybacks", re.compile(r"\bbuy\s*backs?\b|share\s+repurchases?", re.I)),
+)
+
+
+def _join_terms(terms: list[str]) -> str:
+    """"P/E ratio", "P/E ratio and revenue", "a, b and c" - with the first
+    letter capitalised, since it starts a sentence."""
+    joined = terms[0] if len(terms) == 1 else f"{', '.join(terms[:-1])} and {terms[-1]}"
+    return joined[:1].upper() + joined[1:]
+
+
+def _answer_mentions(answer: ResearchAnswer, needle: str) -> bool:
+    haystack = " ".join(
+        [answer.facts.title if answer.facts else ""]
+        + [label for label, _ in (answer.facts.rows if answer.facts else [])]
+        + [c.label for c in answer.citations]
+    ).lower()
+    return needle.lower() in haystack
+
+
+def _unanswered_parts(query_text: str, answer: ResearchAnswer) -> tuple[str, ...]:
+    """Sentences naming each part of the question the answer leaves out.
+    Only for an answer with facts: a refusal or "not connected" reply
+    already says it can't answer, and has nothing partial to qualify."""
+    if answer.facts is None:
+        return ()
+    parts: list[str] = []
+
+    risk = [
+        name for name, pattern in _RISK_METRIC_TERMS
+        if pattern.search(query_text) and not _answer_mentions(answer, name.split()[-1])
+    ]
+    if "modified duration" in risk or "Macaulay duration" in risk:
+        risk = [r for r in risk if r != "duration"]
+    if risk:
+        parts.append(
+            f"{_join_terms(risk)} {'is' if len(risk) == 1 else 'are'} not in this answer: "
+            "Talvrin has no calculated risk metrics for this instrument yet."
+        )
+
+    if _SCENARIO_PATTERN.search(query_text) and not _answer_mentions(answer, "scenario"):
+        size = _SCENARIO_SIZE_PATTERN.search(query_text)
+        move = f"a {size.group(0).strip()} move" if size else "the scenario you describe"
+        parts.append(
+            f"The effect of {move} is not calculated: Talvrin does not run scenario "
+            "calculations yet, so this answer shows current data only."
+        )
+
+    fundamentals = [
+        name for name, pattern in _FUNDAMENTAL_TERMS
+        if pattern.search(query_text) and not _answer_mentions(answer, name)
+    ]
+    if fundamentals:
+        parts.append(
+            f"{_join_terms(fundamentals)} {'is' if len(fundamentals) == 1 else 'are'} not "
+            "available: Talvrin holds daily closing prices for equities, not company "
+            "fundamentals."
+        )
+
+    if _mentions_gilt(query_text) and _mentions_us_treasury_anywhere(query_text):
+        has_uk = _answer_mentions(answer, "gilt") or _answer_mentions(answer, "Bank of England")
+        has_us = _answer_mentions(answer, "Treasury")
+        if has_uk and not has_us:
+            parts.append(
+                "The US Treasury side is not in this answer, which covers the UK gilt "
+                "curve only. Ask about the US Treasury curve separately."
+            )
+        elif has_us and not has_uk:
+            parts.append(
+                "The UK gilt side is not in this answer, which covers the US Treasury "
+                "curve only. Ask about the UK gilt curve separately."
+            )
+    return tuple(parts)
+
+
+_TREASURY_CUSIP_PATTERN = re.compile(r"\b(912[0-9A-Z]{6})\b")
+_COUPON_PATTERN = re.compile(r"(\d{1,2})(?:\.(\d{1,4}))?\s*([¼½¾⅛⅜⅝⅞])?\s*(?:%|percent\b)", re.I)
+_UNICODE_FRACTIONS = {
+    "¼": Decimal("0.25"),
+    "½": Decimal("0.5"),
+    "¾": Decimal("0.75"),
+    "⅛": Decimal("0.125"),
+    "⅜": Decimal("0.375"),
+    "⅝": Decimal("0.625"),
+    "⅞": Decimal("0.875"),
+}
+_MATURITY_YEAR_PATTERN = re.compile(r"\b(20[2-9]\d)\b")
+_MONTHS = (
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+)
+_TREASURY_RISK_TYPES = frozenset({"Note", "Bond"})
+
+
+def _mentioned_coupon(text: str) -> Decimal | None:
+    match = _COUPON_PATTERN.search(text)
+    if match is None:
+        return None
+    whole, decimals, fraction = match.groups()
+    value = Decimal(f"{whole}.{decimals}" if decimals else whole)
+    if fraction:
+        value += _UNICODE_FRACTIONS[fraction]
+    return value
+
+
+def _mentioned_month(text: str) -> int | None:
+    lower = text.lower()
+    for index, name in enumerate(_MONTHS, start=1):
+        if re.search(rf"\b{name[:3]}(?:{name[3:]})?\b", lower):
+            return index
+    return None
+
+
+async def _treasury_security_matches(
+    session: AsyncSession, query_text: str
+) -> list[tuple[uuid.UUID, str, AcceptedFact]]:
+    """(instrument_id, CUSIP, reference-terms fact) for every onboarded US
+    Treasury the question names: by CUSIP, or by coupon plus maturity year
+    (and month, when given). Deterministic exact matching only."""
+    cusip_match = _TREASURY_CUSIP_PATTERN.search(query_text.upper())
+    coupon = _mentioned_coupon(query_text)
+    year_match = _MATURITY_YEAR_PATTERN.search(query_text)
+    if cusip_match is None and not (
+        _mentions_treasury(query_text) and coupon is not None and year_match is not None
+    ):
+        return []
+
+    query = (
+        select(InstrumentAlias.instrument_id, InstrumentAlias.alias_value, AcceptedFact)
+        .join(AcceptedFact, AcceptedFact.subject_id == InstrumentAlias.instrument_id)
+        .where(
+            InstrumentAlias.alias_type == "CUSIP",
+            AcceptedFact.metric_id == METRIC_TREASURY_SECURITY_REFERENCE_TERMS,
+            AcceptedFact.status == "ACTIVE",
+        )
+    )
+    if cusip_match is not None:
+        query = query.where(InstrumentAlias.alias_value == cusip_match.group(1))
+    rows = [(r[0], r[1], r[2]) for r in (await session.execute(query)).all()]
+    if cusip_match is not None:
+        return rows[:1]
+
+    assert coupon is not None and year_match is not None
+    month = _mentioned_month(query_text)
+    found = []
+    for instrument_id, cusip, fact in rows:
+        try:
+            fact_coupon = Decimal(str(fact.value.get("coupon_rate")))
+        except InvalidOperation:
+            continue
+        maturity = str(fact.value.get("maturity_date", ""))
+        if fact_coupon != coupon or not maturity.startswith(f"{year_match.group(1)}-"):
+            continue
+        if month is not None and int(maturity[5:7]) != month:
+            continue
+        found.append((instrument_id, cusip, fact))
+    return sorted(found, key=lambda row: str(row[2].value.get("maturity_date")))
+
+
+def _treasury_security_name(terms: dict[str, Any]) -> str:
+    return (
+        f"{Decimal(str(terms['coupon_rate'])).normalize():f}% US Treasury "
+        f"{terms.get('security_type', 'security')}, maturing {terms['maturity_date']}"
+    )
+
+
+async def _treasury_security_reply(session: AsyncSession, query_text: str) -> ResearchAnswer | None:
+    """One named US Treasury: its terms, FedInvest end-of-day price, and
+    yield/duration/DV01 calculated from that price. None when the question
+    names no specific onboarded Treasury, so the caller falls through to
+    the curve answer."""
+    if session is None:
+        return None
+    matches = await _treasury_security_matches(session, query_text)
+    if not matches:
+        return None
+    if not await _display_allowed(session, "treasurydirect.securities"):
+        return _default_reply("US Treasury security terms")
+    if len(matches) > 1:
+        listed = "; ".join(
+            f"{_treasury_security_name(fact.value)} (CUSIP {cusip})"
+            for _, cusip, fact in matches[:10]
+        )
+        return ResearchAnswer(
+            text=(
+                f"That matches {len(matches)} US Treasuries Talvrin covers: {listed}. "
+                "Which one do you mean? Ask again with its CUSIP or maturity month."
+            ),
+            facts=None,
+            citations=[],
+            note=None,
+            allowed_output_type=AllowedOutputType.NEUTRAL_EDUCATION,
+            evidence_bundle_id=None,
+        )
+
+    instrument_id, cusip, terms = matches[0]
+    now = dt.datetime.now(dt.UTC)
+    security_type = str(terms.value.get("security_type"))
+    rows: list[tuple[str, str]] = [
+        ("Security", _treasury_security_name(terms.value)),
+        ("CUSIP", cusip),
+        ("Type", security_type),
+        ("Original term", str(terms.value.get("security_term", "unknown"))),
+        ("Coupon", f"{Decimal(str(terms.value['coupon_rate'])).normalize():f}% semi-annual"),
+        ("Maturity", str(terms.value["maturity_date"])),
+        ("Day count", "Actual/Actual"),
+        ("Currency", "USD"),
+    ]
+    assert terms.knowledge_range.lower is not None  # our own rows always set this
+    citations = [
+        Citation(
+            label="TreasuryDirect — securities data",
+            meta=f"Accepted fact, knowledge-time {terms.knowledge_range.lower.isoformat()}",
+            pill=compute_freshness(
+                metric_id=METRIC_TREASURY_SECURITY_REFERENCE_TERMS,
+                knowledge_time=terms.knowledge_range.lower,
+                now=now,
+            ),
+            kind="doc",
+            url="https://www.treasurydirect.gov/auctions/auction-query/",
+        )
+    ]
+    bundle = EvidenceBundle(
+        purpose_type="FACTUAL_EXPLANATION", knowledge_time=now, status="ASSEMBLING"
+    )
+    session.add(bundle)
+    await session.flush()
+    session.add(
+        EvidenceMember(evidence_bundle_id=bundle.id, kind="FACT", accepted_fact_id=terms.id)
+    )
+
+    note = None
+    if await _display_allowed(session, "treasurydirect.fedinvest-prices"):
+        price = await latest_accepted_fact(
+            session, subject_id=instrument_id, metric_id=METRIC_TREASURY_EOD_PRICE
+        )
+        if price is not None:
+            rows.append(
+                (
+                    "End-of-day price (FedInvest)",
+                    f"{Decimal(str(price.value['clean_price'])):.6f} per $100 face",
+                )
+            )
+            rows.append(("Price date", str(price.value.get("price_date"))))
+            assert price.knowledge_range.lower is not None
+            citations.append(
+                Citation(
+                    label="US Treasury end-of-day price (TreasuryDirect FedInvest)",
+                    meta=(
+                        f"Price date {price.value.get('price_date')} — the Treasury's own "
+                        "end-of-day valuation, not an exchange close"
+                    ),
+                    pill=compute_freshness(
+                        metric_id=METRIC_TREASURY_EOD_PRICE,
+                        knowledge_time=price.knowledge_range.lower,
+                        now=now,
+                    ),
+                    kind="link",
+                    url="https://www.treasurydirect.gov/GA-FI/FedInvest/selectSecurityPriceDate",
+                )
+            )
+            session.add(
+                EvidenceMember(evidence_bundle_id=bundle.id, kind="FACT", accepted_fact_id=price.id)
+            )
+            risk = await latest_calculation_result(
+                session, subject_id=instrument_id, metric_id=METRIC_TREASURY_RISK_METRICS
+            )
+            if risk is not None and risk.as_of_date.isoformat() == price.value.get("price_date"):
+                outputs = risk.value["outputs"]
+                rows.append(("Yield to maturity", f"{Decimal(outputs['yield_pct']):.3f}%"))
+                rows.append(
+                    ("Modified duration", f"{Decimal(outputs['modified_duration']):.2f} yrs")
+                )
+                rows.append(
+                    ("Macaulay duration", f"{Decimal(outputs['macaulay_duration']):.2f} yrs")
+                )
+                rows.append(("DV01", f"${Decimal(outputs['dv01']):.4f} per $100 face"))
+                rows.append(("Convexity", f"{Decimal(outputs['convexity']):.2f} yr²"))
+                citations.append(
+                    Citation(
+                        label="Calculated by Talvrin — treasury_risk_metrics_v1",
+                        meta=(
+                            f"As of {risk.as_of_date.isoformat()} — from the FedInvest "
+                            "price, Treasury price/yield formula (31 CFR 356 App. B)"
+                        ),
+                        pill="SOURCE",
+                        kind="book",
+                    )
+                )
+                session.add(
+                    EvidenceMember(
+                        evidence_bundle_id=bundle.id,
+                        kind="CALCULATION",
+                        calculation_result_id=risk.id,
+                    )
+                )
+            elif security_type not in _TREASURY_RISK_TYPES:
+                note = (
+                    f"Yield, duration and DV01 are calculated for Treasury Notes and "
+                    f"Bonds only, not {security_type}s."
+                )
+
+    return ResearchAnswer(
+        text=(
+            f"Here are the accepted terms for the {_treasury_security_name(terms.value)}"
+            f" (CUSIP {cusip}). Each value below resolves to its source — open Evidence "
+            "to trace any of them."
+        ),
+        facts=FactTable(title="US Treasury security", rows=rows),
+        citations=citations,
+        note=note,
+        allowed_output_type=AllowedOutputType.FACTUAL_EVIDENCE,
+        evidence_bundle_id=bundle.id,
+    )
+
+
 async def _dispatch_answer(
     session: AsyncSession, query_text: str, http: httpx.AsyncClient | None
 ) -> ResearchAnswer:
@@ -3499,6 +3928,16 @@ async def _dispatch_answer(
         _mentions_treasury(query_text) or _mentions_gilt(query_text)
     ):
         answer = await _gilt_treasury_spread_reply(session, query_text)
+    elif _is_uk_us_yield_comparison(query_text):
+        # "Compare the UK 10-year gilt yield with the US 10-year Treasury
+        # yield" used to reach the UK curve branch and come back UK-only
+        # (live 2026-12-08). The spread reply states both yields; if it
+        # can't (spec not approved, a curve missing), the UK curve answer
+        # it used to get is still better than nothing, and
+        # _unanswered_parts then names the missing US side.
+        answer = await _gilt_treasury_spread_reply(session, query_text)
+        if answer.facts is None:
+            answer = await _yield_curve_reply(session, query_text)
     elif _mentions_day_count(query_text):
         answer = await _day_count_reply(session)
     elif _mentions_ex_dividend(query_text):
@@ -3527,6 +3966,11 @@ async def _dispatch_answer(
         answer = await _gilt_inventory_reply(session, query_text)
     elif _mentions_accrued(query_text):
         answer = await _document_backed_accrued_reply(session) or _accrued_reply()
+    elif (treasury_security := await _treasury_security_reply(session, query_text)) is not None:
+        # A named Treasury (CUSIP, or coupon + maturity year) gets its own
+        # terms/price/duration answer; everything else Treasury-shaped
+        # still reaches the curve reply below.
+        answer = treasury_security
     elif _mentions_treasury(query_text):
         # Checked before _mentions_yield_curve: that pattern's generic
         # "<N> year ... yield" fallback (added for a UK gilt-tenor miss)
@@ -3637,7 +4081,8 @@ async def assemble_research_answer(
     if not permitted:
         return _POLICY_BLOCKED_REPLY
 
-    return answer
+    unanswered = _unanswered_parts(query_text, answer)
+    return dataclasses.replace(answer, unanswered=unanswered) if unanswered else answer
 
 
 # ------------------------------------------------------------------ GET evidence

@@ -11,28 +11,34 @@ One run does three things, in order:
 
 1. Fetches every live UK/US source: the BoE gilt curve, the US Treasury
    curve, GBP/USD from Frankfurter and the BoE, the pilot equities from
-   Twelve Data, and UK/US GDP and CPI from DBnomics. Each source runs in
+   Twelve Data, US Treasury end-of-day prices from FedInvest, and UK/US
+   GDP and CPI from DBnomics. Each source runs in
    its own session, so one failing (an HTTP error, a quarantined payload,
    an unexpected exception) never stops the others. Curves re-ingest their
    last CURVE_RECENT_DATES published days, so a missed run leaves no hole
    in the history; re-ingesting a day already held is a NO_CHANGE.
-2. Re-prices bonds whose curve-derived model price is older than their
-   curve's newest date, through the calculation job queue (never
-   compute_and_persist_* directly), so a gilt's model-implied price doesn't
-   stay weeks behind a fresh curve. Only instruments that already have a
-   model price and haven't matured: which instruments get priced at all is
-   the onboarding and pricing scripts' decision, not this job's.
+2. Prices bonds against their curve's newest date, through the
+   calculation job queue (never compute_and_persist_* directly): every
+   onboarded, unmatured bond its spec can price (conventional gilts;
+   Treasury Notes and Bonds) whose model price is missing or older than
+   that date. Onboarding decides which bonds exist; this job keeps all of
+   them priced, including the first time - until 8 Dec 2026 it only
+   re-priced bonds that already had a price, so a fresh production
+   database never got one ("queued 0 of 0"). Nothing is queued under a
+   spec that isn't APPROVED; the run says so in a WARN line instead.
 3. Checks freshness. The newest value of each watched daily series (the
-   UK and US 10-year curve points, GBP/USD, each pilot equity) must have
+   UK and US 10-year curve points, GBP/USD, each pilot equity, the newest
+   US Treasury price of any security) must have
    been recorded within its metric's own stale_after boundary in
    market/freshness.py, 7 days for all of them. The longest normal gap
    between two publications is about 5 days, over Easter or Christmas, so
    this never fires on a holiday and still catches a feed that froze.
 
-Any problem goes to stderr as a "PAGE:" line and the exit code is 1, the
-same convention as scripts/run_deadman_watcher.py (no third-party paging
-integration exists; a non-zero exit is what a scheduler or monitoring
-stack can act on). A failed source counts, not only staleness: a fetch
+Any problem goes to stderr as a "PAGE:" line, the exit code is 1, and the
+same problems are emailed (scripts/_ops_alert.py: to OPS_ALERT_EMAIL, else
+the SMTP mailbox in .env), since nobody reads the journal unprompted.
+`--test-alert` sends one test email and exits, to check delivery.
+A failed source counts, not only staleness: a fetch
 that failed means this run's data did not update. The one exception is
 DBnomics (annual World Bank data, see SOURCE_STEPS): its problems are
 "WARN:" lines that leave the exit code alone.
@@ -61,6 +67,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.db import get_session_factory
 from app.modules.calculation.models import (
+    STATUS_APPROVED,
     CalculationJob,
     CalculationResult,
     CalculationSpecification,
@@ -69,15 +76,25 @@ from app.modules.calculation.pipeline.curve_pricing import (
     METRIC_MODEL_IMPLIED_CLEAN_PRICE,
     ModelImpliedPriceSkipped,
 )
+from app.modules.calculation.pipeline.gilt_model_risk_metrics_pricing import (
+    METRIC_GILT_MODEL_RISK_METRICS,
+    GiltModelRiskMetricsSkipped,
+)
 from app.modules.calculation.pipeline.gilt_risk_metrics_pricing import GiltRiskMetricsSkipped
 from app.modules.calculation.pipeline.job_queue import (
+    enqueue_gilt_model_risk_metrics_job,
     enqueue_model_implied_price_job,
     enqueue_treasury_model_implied_price_job,
+    enqueue_treasury_risk_metrics_job,
     run_next_job,
 )
 from app.modules.calculation.pipeline.treasury_curve_pricing import (
     METRIC_TREASURY_MODEL_IMPLIED_CLEAN_PRICE,
     TreasuryModelImpliedPriceSkipped,
+)
+from app.modules.calculation.pipeline.treasury_risk_metrics_pricing import (
+    METRIC_TREASURY_RISK_METRICS,
+    TreasuryRiskMetricsSkipped,
 )
 from app.modules.market.freshness import DEFAULT_PROFILES
 from app.modules.market.models import AcceptedFact
@@ -96,6 +113,7 @@ from app.modules.market.pipeline.treasury_curve_ingest import (
     METRIC_US_TREASURY_PAR_YIELD_CURVE,
     treasury_curve_point_subject_id,
 )
+from app.modules.market.pipeline.treasury_price_ingest import METRIC_TREASURY_EOD_PRICE
 from app.modules.market.pipeline.treasury_securities_ingest import (
     METRIC_TREASURY_SECURITY_REFERENCE_TERMS,
 )
@@ -110,7 +128,9 @@ from scripts._connector_registry import (
     ingest_fx_pilot,
     ingest_macro_pilot,
     ingest_treasury_curve_pilot,
+    ingest_treasury_prices_live,
 )
+from scripts._ops_alert import send_ops_alert
 from scripts.seed_dev import PILOT_EQUITIES
 
 SessionFactory = async_sessionmaker[AsyncSession]
@@ -157,6 +177,7 @@ SOURCE_STEPS: tuple[SourceStep, ...] = (
     SourceStep("Frankfurter FX", lambda s: ingest_fx_pilot(s, queries=UK_US_FX_QUERIES)),
     SourceStep("BoE FX", ingest_boe_fx_pilot),
     SourceStep("Twelve Data equities", ingest_equity_pilot),
+    SourceStep("US Treasury prices", ingest_treasury_prices_live),
     # World Bank annual GDP and CPI: new values arrive about twice a year,
     # and DBnomics times out and rate-limits (HTTP 429) often enough that
     # paging on it would be noise - seen on this worker's first live run,
@@ -206,11 +227,16 @@ class RepricingTarget:
     spec_code: str
     result_metric_id: str
     curve_metric_id: str
-    curve_anchor_subject_id: uuid.UUID
+    #: The series whose newest date is the pricing date. None: the newest
+    #: date of curve_metric_id across every subject (a per-security price
+    #: file such as FedInvest, where no single security lasts for ever).
+    curve_anchor_subject_id: uuid.UUID | None
     enqueue: Callable[..., Awaitable[uuid.UUID]]
     #: Where an instrument's maturity lives: its reference-terms fact.
     terms_metric_id: str
     maturity_field: str
+    #: Whether the spec can price a bond with these reference terms.
+    priceable: Callable[[Mapping[str, object]], bool] = lambda _terms: True
 
 
 REPRICING_TARGETS: tuple[RepricingTarget, ...] = (
@@ -224,6 +250,19 @@ REPRICING_TARGETS: tuple[RepricingTarget, ...] = (
         terms_metric_id=METRIC_GILT_REFERENCE_TERMS,
         maturity_field="redemption_date",
     ),
+    # After "Gilt model prices" on purpose: every job is queued before the
+    # queue is drained, oldest first, so a date's model price always exists
+    # by the time its duration job runs.
+    RepricingTarget(
+        label="Gilt duration and DV01 (model estimate)",
+        spec_code="gilt_model_risk_metrics_v1",
+        result_metric_id=METRIC_GILT_MODEL_RISK_METRICS,
+        curve_metric_id=METRIC_UK_GILT_NOMINAL_SPOT_CURVE,
+        curve_anchor_subject_id=_UK_CURVE_ANCHOR,
+        enqueue=enqueue_gilt_model_risk_metrics_job,
+        terms_metric_id=METRIC_GILT_REFERENCE_TERMS,
+        maturity_field="redemption_date",
+    ),
     RepricingTarget(
         label="Treasury model prices",
         spec_code="treasury_price_from_curve_v1",
@@ -233,6 +272,20 @@ REPRICING_TARGETS: tuple[RepricingTarget, ...] = (
         enqueue=enqueue_treasury_model_implied_price_job,
         terms_metric_id=METRIC_TREASURY_SECURITY_REFERENCE_TERMS,
         maturity_field="maturity_date",
+        # treasury_price_from_curve_v1 prices Notes and Bonds only (TIPS,
+        # Bills and FRNs are out of its scope, see its docstring).
+        priceable=lambda terms: terms.get("security_type") in {"Note", "Bond"},
+    ),
+    RepricingTarget(
+        label="Treasury duration and DV01",
+        spec_code="treasury_risk_metrics_v1",
+        result_metric_id=METRIC_TREASURY_RISK_METRICS,
+        curve_metric_id=METRIC_TREASURY_EOD_PRICE,
+        curve_anchor_subject_id=None,
+        enqueue=enqueue_treasury_risk_metrics_job,
+        terms_metric_id=METRIC_TREASURY_SECURITY_REFERENCE_TERMS,
+        maturity_field="maturity_date",
+        priceable=lambda terms: terms.get("security_type") in {"Note", "Bond"},
     ),
 )
 
@@ -240,31 +293,37 @@ _SKIPPED_OUTCOMES = (
     ModelImpliedPriceSkipped,
     GiltRiskMetricsSkipped,
     TreasuryModelImpliedPriceSkipped,
+    TreasuryRiskMetricsSkipped,
+    GiltModelRiskMetricsSkipped,
 )
 
 
-def instruments_behind_curve(
+def instruments_to_price(
+    priceable: Iterable[uuid.UUID],
     latest_priced: Iterable[tuple[uuid.UUID, dt.date]],
     *,
     curve_date: dt.date,
     already_attempted: set[uuid.UUID],
     maturity_dates: Mapping[uuid.UUID, dt.date],
 ) -> list[uuid.UUID]:
-    """Instruments whose newest model price predates the curve's newest
-    date, minus:
+    """Bonds whose newest model price is missing or predates the curve's
+    newest date - every priceable onboarded bond plus every bond priced
+    before - minus:
       - any that already had a job for that date. A job that ran and was
-        skipped (e.g. an unapproved spec) or failed is not re-queued every
-        run; its reason is on its calculation_job row.
+        skipped or failed is not re-queued every run; its reason is on its
+        calculation_job row.
       - any that have matured by that date. Both pricing specs settle on
         the curve date itself, and the bond math refuses a settlement on or
         after maturity ("settlement_date must be strictly before
         maturity_date"), so such a job could only fail - every day, for
         every bond that has ever matured. Five did on the first live run.
     """
+    priced_as_of = dict(latest_priced)
+    candidates = set(priceable) | set(priced_as_of)
     return sorted(
         subject_id
-        for subject_id, priced_as_of in latest_priced
-        if priced_as_of < curve_date
+        for subject_id in candidates
+        if (subject_id not in priced_as_of or priced_as_of[subject_id] < curve_date)
         and subject_id not in already_attempted
         and not (subject_id in maturity_dates and maturity_dates[subject_id] <= curve_date)
     )
@@ -284,7 +343,9 @@ def _maturity_dates(
     return dates
 
 
-async def queue_repricing(session: AsyncSession, target: RepricingTarget) -> int:
+async def queue_repricing(
+    session: AsyncSession, target: RepricingTarget, warnings: list[str] | None = None
+) -> int:
     spec = (
         await session.execute(
             select(CalculationSpecification).where(
@@ -295,25 +356,54 @@ async def queue_repricing(session: AsyncSession, target: RepricingTarget) -> int
     if spec is None:
         print(f"{target.label}: no {target.spec_code} specification, nothing to re-price.")
         return 0
+    if spec.status != STATUS_APPROVED:
+        # Every job would only be skipped by the pricing code's own
+        # APPROVED gate, so queue none and say why.
+        message = (
+            f"{target.label}: {target.spec_code} is {spec.status}, so no bond is priced. "
+            f"Approve it with: uv run python -m scripts.approve_calculation_spec "
+            f"{target.spec_code}"
+        )
+        print(message)
+        if warnings is not None:
+            warnings.append(message)
+        return 0
 
-    anchor = await latest_accepted_fact(
-        session, subject_id=target.curve_anchor_subject_id, metric_id=target.curve_metric_id
-    )
+    if target.curve_anchor_subject_id is None:
+        anchor = (
+            await session.execute(
+                select(AcceptedFact)
+                .where(
+                    AcceptedFact.metric_id == target.curve_metric_id,
+                    AcceptedFact.status == "ACTIVE",
+                )
+                .order_by(func.lower(AcceptedFact.valid_range).desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+    else:
+        anchor = await latest_accepted_fact(
+            session, subject_id=target.curve_anchor_subject_id, metric_id=target.curve_metric_id
+        )
     if anchor is None or anchor.valid_range.lower is None:
-        print(f"{target.label}: no curve data held, nothing to re-price.")
+        print(f"{target.label}: no {target.curve_metric_id} data held, nothing to price.")
         return 0
     curve_date = anchor.valid_range.lower.date()
 
     latest_priced = (
-        await session.execute(
-            select(CalculationResult.subject_id, func.max(CalculationResult.as_of_date))
-            .where(
-                CalculationResult.metric_id == target.result_metric_id,
-                CalculationResult.status == "ACTIVE",
+        (
+            await session.execute(
+                select(CalculationResult.subject_id, func.max(CalculationResult.as_of_date))
+                .where(
+                    CalculationResult.metric_id == target.result_metric_id,
+                    CalculationResult.status == "ACTIVE",
+                )
+                .group_by(CalculationResult.subject_id)
             )
-            .group_by(CalculationResult.subject_id)
         )
-    ).tuples().all()
+        .tuples()
+        .all()
+    )
     already_attempted = set(
         (
             await session.execute(
@@ -325,14 +415,20 @@ async def queue_repricing(session: AsyncSession, target: RepricingTarget) -> int
         ).scalars()
     )
     terms_facts = (
-        await session.execute(
-            select(AcceptedFact).where(
-                AcceptedFact.metric_id == target.terms_metric_id,
-                AcceptedFact.status == "ACTIVE",
+        (
+            await session.execute(
+                select(AcceptedFact).where(
+                    AcceptedFact.metric_id == target.terms_metric_id,
+                    AcceptedFact.status == "ACTIVE",
+                )
             )
         )
-    ).scalars()
-    behind = instruments_behind_curve(
+        .scalars()
+        .all()
+    )
+    priceable = {fact.subject_id for fact in terms_facts if target.priceable(fact.value)}
+    behind = instruments_to_price(
+        priceable,
         latest_priced,
         curve_date=curve_date,
         already_attempted=already_attempted,
@@ -347,8 +443,8 @@ async def queue_repricing(session: AsyncSession, target: RepricingTarget) -> int
         )
     await session.commit()
     print(
-        f"{target.label}: queued {len(behind)} of {len(latest_priced)} priced "
-        f"instrument(s) for the {curve_date} curve."
+        f"{target.label}: queued {len(behind)} of {len(priceable | {s for s, _ in latest_priced})} "
+        f"bond(s) for the {curve_date} curve ({len(latest_priced)} priced before)."
     )
     return len(behind)
 
@@ -375,12 +471,12 @@ async def drain_calculation_queue(factory: SessionFactory) -> None:
         print(f"  {count:4d}  {reason}")
 
 
-async def reprice(factory: SessionFactory) -> list[str]:
+async def reprice(factory: SessionFactory, warnings: list[str] | None = None) -> list[str]:
     problems: list[str] = []
     for target in REPRICING_TARGETS:
         try:
             async with factory() as session:
-                await queue_repricing(session, target)
+                await queue_repricing(session, target, warnings)
         except Exception as exc:  # noqa: BLE001 - same isolation as the sources
             traceback.print_exc()
             problems.append(f"{target.label}: {_describe(exc)}")
@@ -455,6 +551,29 @@ async def _series_state(
     )
 
 
+async def _newest_state(session: AsyncSession, *, label: str, metric_id: str) -> SeriesState:
+    """The newest value of a metric across every subject - for a file
+    source like FedInvest, where no single CUSIP is watched for ever
+    (each one matures)."""
+    fact = (
+        await session.execute(
+            select(AcceptedFact)
+            .where(AcceptedFact.metric_id == metric_id, AcceptedFact.status == "ACTIVE")
+            .order_by(func.lower(AcceptedFact.valid_range).desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if fact is None:
+        return SeriesState(label, metric_id, newest_value_date=None, recorded_at=None)
+    valid_from = fact.valid_range.lower
+    return SeriesState(
+        label,
+        metric_id,
+        newest_value_date=valid_from.date() if valid_from is not None else None,
+        recorded_at=fact.knowledge_range.lower,
+    )
+
+
 async def check_freshness(factory: SessionFactory, *, now: dt.datetime) -> list[str]:
     problems: list[str] = []
     async with factory() as session:
@@ -471,10 +590,17 @@ async def check_freshness(factory: SessionFactory, *, now: dt.datetime) -> list[
                 continue
             watched.append((f"{alias} close", METRIC_EQUITY_EOD_PRICE, instrument_id))
 
-        for label, metric_id, subject_id in watched:
-            state = await _series_state(
-                session, label=label, metric_id=metric_id, subject_id=subject_id
+        states = [
+            await _series_state(session, label=label, metric_id=metric_id, subject_id=subject_id)
+            for label, metric_id, subject_id in watched
+        ]
+        states.append(
+            await _newest_state(
+                session, label="US Treasury prices", metric_id=METRIC_TREASURY_EOD_PRICE
             )
+        )
+        for state in states:
+            label = state.label
             problem = staleness_problem(state, now=now)
             if problem is not None:
                 problems.append(problem)
@@ -495,7 +621,7 @@ async def run_once() -> int:
     print(f"Ingestion run started {dt.datetime.now(dt.UTC):%Y-%m-%d %H:%M:%S} UTC.")
     sources = await run_sources(factory)
     problems = sources.pages
-    problems += await reprice(factory)
+    problems += await reprice(factory, sources.warnings)
     try:
         problems += await check_freshness(factory, now=dt.datetime.now(dt.UTC))
     except Exception as exc:  # noqa: BLE001 - report it like any other problem
@@ -510,7 +636,29 @@ async def run_once() -> int:
     for problem in problems:
         print(f"PAGE: {problem}", file=sys.stderr)
     print(f"Run finished with {len(problems)} problem(s), listed on stderr.")
+    await send_ops_alert(
+        job=ALERT_JOB_NAME,
+        problems=problems,
+        warnings=sources.warnings,
+        how_to_check=ALERT_HOW_TO_CHECK,
+    )
     return 1
+
+
+ALERT_JOB_NAME = "Market-data refresh"
+ALERT_HOW_TO_CHECK = "sudo journalctl -u talvrin-ingestion.service -n 100 --no-pager"
+
+
+async def send_test_alert() -> int:
+    """--test-alert: one email with a made-up problem, to prove delivery
+    works end to end without waiting for a real failure."""
+    sent = await send_ops_alert(
+        job=ALERT_JOB_NAME,
+        problems=["This is a test alert sent with --test-alert. No action needed."],
+        how_to_check=ALERT_HOW_TO_CHECK,
+        test=True,
+    )
+    return 0 if sent else 1
 
 
 async def run(*, loop: bool, poll_seconds: float) -> int:
@@ -529,7 +677,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--loop", action="store_true", help="keep running instead of exiting")
     parser.add_argument("--poll-seconds", type=float, default=6 * 3600.0)
+    parser.add_argument(
+        "--test-alert",
+        action="store_true",
+        help="send one test alert email and exit, without fetching anything",
+    )
     args = parser.parse_args()
+    if args.test_alert:
+        sys.exit(asyncio.run(send_test_alert()))
     sys.exit(asyncio.run(run(loop=args.loop, poll_seconds=args.poll_seconds)))
 
 

@@ -1,0 +1,6 @@
+{
+  "version": "v1",
+  "sha256": "a9e87a3928c6020287aedb42df66d880f293df7800631db0194f3cde6b279aef",
+  "reason": "Initial corpus: 12 real US Treasury Note/Bond auctions (TreasuryDirect, fetched 2026-12-08) - published high yield and the price the Treasury computed from it (31 CFR 356 App. B). External truth for price<->yield; risk measures are checked analytic-vs-finite-difference.",
+  "created_at": "2026-12-08T12:49:16.823115+00:00"
+}

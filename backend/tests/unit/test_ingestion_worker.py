@@ -14,12 +14,13 @@ import pytest
 from app.modules.market.models import AcceptedFact
 from scripts._connector_registry import SourceRunReport, fetch_error, most_recent_dates
 from scripts.run_ingestion_worker import (
+    REPRICING_TARGETS,
     SOURCE_STEPS,
     UK_US_FX_QUERIES,
     UK_US_MACRO_SERIES,
     SeriesState,
     _maturity_dates,
-    instruments_behind_curve,
+    instruments_to_price,
     staleness_problem,
 )
 
@@ -69,8 +70,9 @@ def test_production_macro_series_are_uk_and_us_gdp_and_cpi() -> None:
 
 def test_every_source_runs_once_per_run() -> None:
     names = [step.name for step in SOURCE_STEPS]
-    assert len(names) == len(set(names)) == 6
+    assert len(names) == len(set(names)) == 7
     assert "BoE gilt curve" in names
+    assert "US Treasury prices" in names
 
 
 def test_only_the_annual_macro_source_is_exempt_from_paging() -> None:
@@ -82,9 +84,7 @@ def test_only_the_annual_macro_source_is_exempt_from_paging() -> None:
 
 
 def _state(*, recorded_days_ago: float | None, metric_id: str = "EQUITY_EOD_PRICE") -> SeriesState:
-    recorded_at = (
-        None if recorded_days_ago is None else _NOW - dt.timedelta(days=recorded_days_ago)
-    )
+    recorded_at = None if recorded_days_ago is None else _NOW - dt.timedelta(days=recorded_days_ago)
     return SeriesState(
         label="NYSE:BP close",
         metric_id=metric_id,
@@ -101,9 +101,9 @@ def test_the_longest_holiday_gap_is_not_an_alert() -> None:
     # Easter: Wednesday's curve is recorded Thursday, Thursday's not until
     # Tuesday afternoon - about five days, plus up to six hours between runs.
     for metric_id in ("UK_GILT_NOMINAL_SPOT_CURVE", "US_TREASURY_PAR_YIELD_CURVE", "FX_SPOT_RATE"):
-        assert staleness_problem(
-            _state(recorded_days_ago=5.25, metric_id=metric_id), now=_NOW
-        ) is None
+        assert (
+            staleness_problem(_state(recorded_days_ago=5.25, metric_id=metric_id), now=_NOW) is None
+        )
 
 
 def test_a_value_older_than_the_stale_limit_is_an_alert() -> None:
@@ -139,7 +139,8 @@ def test_an_unregistered_metric_fails_loudly() -> None:
 def test_only_instruments_priced_before_the_curve_date_and_not_yet_tried_are_queued() -> None:
     behind, current, tried = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     curve_date = dt.date(2026, 12, 4)
-    queued = instruments_behind_curve(
+    queued = instruments_to_price(
+        [],
         [
             (behind, dt.date(2026, 10, 27)),
             (current, curve_date),
@@ -156,8 +157,12 @@ def test_nothing_is_queued_when_every_price_is_current() -> None:
     curve_date = dt.date(2026, 12, 4)
     priced = [(uuid.uuid4(), curve_date) for _ in range(3)]
     assert (
-        instruments_behind_curve(
-            priced, curve_date=curve_date, already_attempted=set(), maturity_dates={}
+        instruments_to_price(
+            [s for s, _ in priced],
+            priced,
+            curve_date=curve_date,
+            already_attempted=set(),
+            maturity_dates={},
         )
         == []
     )
@@ -169,7 +174,8 @@ def test_bonds_matured_by_the_curve_date_are_not_queued() -> None:
     matured, maturing_today, live, terms_unknown = (uuid.uuid4() for _ in range(4))
     curve_date = dt.date(2026, 12, 3)
     old_price = dt.date(2026, 10, 27)
-    queued = instruments_behind_curve(
+    queued = instruments_to_price(
+        [],
         [(s, old_price) for s in (matured, maturing_today, live, terms_unknown)],
         curve_date=curve_date,
         already_attempted=set(),
@@ -183,6 +189,45 @@ def test_bonds_matured_by_the_curve_date_are_not_queued() -> None:
     assert sorted(queued) == sorted([live, terms_unknown])
 
 
+def test_onboarded_bonds_never_priced_are_queued_for_their_first_price() -> None:
+    # Production on 7 Dec 2026: 70 gilts onboarded, none ever priced, and
+    # re-pricing queued "0 of 0". The first price is this job's too.
+    never_priced, matured, tried, current = (uuid.uuid4() for _ in range(4))
+    curve_date = dt.date(2026, 12, 4)
+    queued = instruments_to_price(
+        [never_priced, matured, tried, current],
+        [(current, curve_date)],
+        curve_date=curve_date,
+        already_attempted={tried},
+        maturity_dates={matured: dt.date(2026, 3, 7)},
+    )
+    assert queued == [never_priced]
+
+
+def test_a_bond_priced_before_stays_queued_even_without_priceable_terms() -> None:
+    # Re-pricing what was priced before never depends on today's filter.
+    old = uuid.uuid4()
+    queued = instruments_to_price(
+        [],
+        [(old, dt.date(2026, 10, 27))],
+        curve_date=dt.date(2026, 12, 4),
+        already_attempted=set(),
+        maturity_dates={},
+    )
+    assert queued == [old]
+
+
+def test_treasury_pricing_covers_notes_and_bonds_only() -> None:
+    treasury = next(t for t in REPRICING_TARGETS if t.spec_code == "treasury_price_from_curve_v1")
+    gilt = next(t for t in REPRICING_TARGETS if t.spec_code == "gilt_price_from_curve_v1")
+    assert treasury.priceable({"security_type": "Note"})
+    assert treasury.priceable({"security_type": "Bond"})
+    for other in ("Bill", "TIPS", "FRN", None):
+        assert not treasury.priceable({"security_type": other})
+    # Only conventional gilts are onboarded (onboard_all_gilts.py).
+    assert gilt.priceable({"coupon_rate": "4.25"})
+
+
 def test_maturity_dates_are_read_from_each_reference_terms_fact() -> None:
     gilt, treasury, unreadable = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     facts = [
@@ -190,9 +235,7 @@ def test_maturity_dates_are_read_from_each_reference_terms_fact() -> None:
         AcceptedFact(subject_id=treasury, value={"maturity_date": "2026-11-30"}),
         AcceptedFact(subject_id=unreadable, value={"redemption_date": "not a date"}),
     ]
-    assert _maturity_dates(facts, maturity_field="redemption_date") == {
-        gilt: dt.date(2036, 3, 7)
-    }
+    assert _maturity_dates(facts, maturity_field="redemption_date") == {gilt: dt.date(2036, 3, 7)}
     assert _maturity_dates(facts, maturity_field="maturity_date") == {
         treasury: dt.date(2026, 11, 30)
     }
@@ -213,3 +256,60 @@ def test_a_timeout_with_no_message_still_says_what_happened() -> None:
     # timeouts: httpx timeouts have an empty str().
     assert fetch_error(httpx.ReadTimeout("")) == "ReadTimeout"
     assert fetch_error(httpx.ConnectError("refused")) == "ConnectError: refused"
+
+
+# --- The alert email ---------------------------------------------------------
+
+
+def _stub_run(
+    monkeypatch: pytest.MonkeyPatch, *, pages: list[str], stale: list[str]
+) -> list[dict[str, object]]:
+    from scripts import run_ingestion_worker as worker
+
+    async def run_sources(factory: object) -> worker.SourceOutcome:
+        return worker.SourceOutcome(pages=list(pages), warnings=["DBnomics: ReadTimeout"])
+
+    async def reprice(factory: object, warnings: list[str] | None = None) -> list[str]:
+        return []
+
+    async def check_freshness(factory: object, *, now: dt.datetime) -> list[str]:
+        return list(stale)
+
+    alerts: list[dict[str, object]] = []
+
+    async def send_ops_alert(**kwargs: object) -> bool:
+        alerts.append(kwargs)
+        return True
+
+    monkeypatch.setattr(worker, "get_session_factory", lambda: None)
+    monkeypatch.setattr(worker, "run_sources", run_sources)
+    monkeypatch.setattr(worker, "reprice", reprice)
+    monkeypatch.setattr(worker, "check_freshness", check_freshness)
+    monkeypatch.setattr(worker, "send_ops_alert", send_ops_alert)
+    return alerts
+
+
+async def test_a_failing_run_emails_every_problem(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts.run_ingestion_worker import run_once
+
+    alerts = _stub_run(
+        monkeypatch,
+        pages=["Twelve Data BP: HTTPStatusError"],
+        stale=["NYSE:BP close: newest value 9 days old"],
+    )
+    assert await run_once() == 1
+    assert len(alerts) == 1
+    assert alerts[0]["problems"] == [
+        "Twelve Data BP: HTTPStatusError",
+        "NYSE:BP close: newest value 9 days old",
+    ]
+    assert alerts[0]["warnings"] == ["DBnomics: ReadTimeout"]
+
+
+async def test_a_clean_run_sends_no_email(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A DBnomics warning alone is not a problem: no email, exit 0.
+    from scripts.run_ingestion_worker import run_once
+
+    alerts = _stub_run(monkeypatch, pages=[], stale=[])
+    assert await run_once() == 0
+    assert alerts == []

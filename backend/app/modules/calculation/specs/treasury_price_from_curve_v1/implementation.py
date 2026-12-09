@@ -102,8 +102,10 @@ def model_implied_price(
     """
     with localcontext() as ctx:
         ctx.prec = _PRECISION
+        # US Treasury end-of-month rule (schedule.py): a month-end
+        # maturity pays on each coupon month's last day.
         timeline = timeline_for_settlement(
-            maturity_date=maturity_date, settlement_date=settlement_date
+            maturity_date=maturity_date, settlement_date=settlement_date, end_of_month=True
         )
         coupon_payment = coupon_per_100 / COUPONS_PER_YEAR
 
