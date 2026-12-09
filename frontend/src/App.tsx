@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
-import { PanelLeft } from 'lucide-react'
+import { PanelLeft, Share2 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { Toaster, toast } from 'sonner'
 import Sidebar, { type Chat, type Project } from '@/components/Sidebar'
@@ -12,6 +12,7 @@ import MarketsPage, { GLOBAL_MARKET_ASSETS } from '@/components/MarketsPage'
 import HomeDashboard from '@/components/HomeDashboard'
 import { ComparisonPage } from '@/components/ComparisonPage'
 import SearchModal from '@/components/SearchModal'
+import ShareDialog from '@/components/ShareDialog'
 import GuidesPanel from '@/components/GuidesPanel'
 import TalvrinMoonChat from '@/components/ui/talvrin-moon-chat'
 import { buildReply, type ChatMessage, type TaggedAsset } from '@/data/mockReply'
@@ -191,6 +192,7 @@ export default function App() {
   const [showCompare, setShowCompare] = useState(initialView === 'compare')
   const [showHome, setShowHome] = useState(initialView === 'home')
   const [showSearch, setShowSearch] = useState(false)
+  const [shareChatId, setShareChatId] = useState<string | null>(null)
   const [settingsInitialSection, setSettingsInitialSection] = useState<'account' | 'appearance' | 'security' | 'billing' | 'usage' | 'data'>('appearance')
   const [showGuides, setShowGuides] = useState(false)
   const [guidesTopicId, setGuidesTopicId] = useState<string | null>(null)
@@ -828,6 +830,9 @@ export default function App() {
       <div aria-hidden className="app-ambient" />
       
       <Toaster position="top-center" theme={theme === 'dark' ? 'dark' : 'light'} closeButton richColors />
+      {shareChatId && (
+        <ShareDialog chatId={shareChatId} onClose={() => setShareChatId(null)} />
+      )}
 
       <Sidebar
         collapsed={collapsed}
@@ -1009,6 +1014,20 @@ export default function App() {
           />
         ) : (
           <>
+            {active.backendId && !USE_MOCK && (
+              <div className="flex shrink-0 items-center justify-end px-4 pt-3 sm:px-6">
+                <button
+                  type="button"
+                  onClick={() => setShareChatId(active.backendId ?? null)}
+                  disabled={thinking}
+                  title="Create a read-only link to this chat"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 px-2.5 py-1 text-[12px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  Share
+                </button>
+              </div>
+            )}
             <div ref={scrollRef} className="flex-1 overflow-y-auto scrollbar-slim">
               <div className="mx-auto max-w-3xl px-4 pb-3 pt-6 sm:px-6 lg:pt-16">
                 {active.messages.map((m, i) => (

@@ -155,6 +155,16 @@ async def _seed_activation_record(session: AsyncSession) -> None:
         print(f"  + activation_record {_JURISDICTION} -> ACTIVE")
 
 
+#: Export (a dossier) and redistribute (a public share link) for the
+#: sources whose terms allow reuse with attribution: Bank of England and UK
+#: DMO (Open Government Licence v3.0), US Treasury and TreasuryDirect (US
+#: government works), Frankfurter (ECB reference rates), DBnomics, and
+#: Talvrin's own calculations. Decided by the product owner 2026-12-09 (item
+#: 1.8). Twelve Data and Tradeweb are left out: their terms do not grant
+#: redistribution, so an answer citing them cannot be exported or shared.
+_SHAREABLE_ACTIONS = ["export", "redistribute"]
+
+
 async def _seed_rights_profile(session: AsyncSession, code: str, actions: list[str]) -> None:
     profile = (
         await session.execute(select(RightsProfile).where(RightsProfile.code == code))
@@ -305,27 +315,33 @@ async def seed() -> None:
         await _seed_rights_profile(session, REFERENCE_RIGHTS_PROFILE_CODE, ["retrieve"])
         await _seed_rights_profile(session, CALCULATION_RIGHTS_PROFILE_CODE, ["retrieve"])
         await _seed_rights_profile(
-            session, UK_DMO_GILTS_RIGHTS_PROFILE_CODE, ["retrieve", "store", "display"]
+            session,
+            UK_DMO_GILTS_RIGHTS_PROFILE_CODE,
+            ["retrieve", "store", "display", *_SHAREABLE_ACTIONS],
         )
         await _seed_rights_profile(
-            session, BOE_YIELD_CURVE_RIGHTS_PROFILE_CODE, ["retrieve", "store", "display"]
+            session,
+            BOE_YIELD_CURVE_RIGHTS_PROFILE_CODE,
+            ["retrieve", "store", "display", *_SHAREABLE_ACTIONS],
         )
         # A real, public, free US government feed (home.treasury.gov) - no
         # license terms restricting reuse, same openness as the BoE curve.
         await _seed_rights_profile(
-            session, US_TREASURY_YIELD_CURVE_RIGHTS_PROFILE_CODE, ["retrieve", "store", "display"]
+            session,
+            US_TREASURY_YIELD_CURVE_RIGHTS_PROFILE_CODE,
+            ["retrieve", "store", "display", *_SHAREABLE_ACTIONS],
         )
         # treasurydirect.gov's own auctioned-securities feed - same open,
         # free, public US government data as the yield curve above.
         await _seed_rights_profile(
             session,
             TREASURY_DIRECT_SECURITIES_RIGHTS_PROFILE_CODE,
-            ["retrieve", "store", "display"],
+            ["retrieve", "store", "display", *_SHAREABLE_ACTIONS],
         )
         await _seed_rights_profile(
             session,
             TREASURY_FEDINVEST_PRICES_RIGHTS_PROFILE_CODE,
-            ["retrieve", "store", "display"],
+            ["retrieve", "store", "display", *_SHAREABLE_ACTIONS],
         )
         # Document rights are evaluated independently of whatever profile
         # governs price data from the same publisher (EVID-001 doctrine) -
@@ -334,13 +350,17 @@ async def seed() -> None:
         await _seed_rights_profile(
             session,
             UK_DMO_METHODOLOGY_RIGHTS_PROFILE_CODE,
-            ["retrieve", "store", "index", "embed", "ai", "display"],
+            ["retrieve", "store", "index", "embed", "ai", "display", *_SHAREABLE_ACTIONS],
         )
         await _seed_rights_profile(
-            session, FRANKFURTER_FX_RIGHTS_PROFILE_CODE, ["retrieve", "store", "display"]
+            session,
+            FRANKFURTER_FX_RIGHTS_PROFILE_CODE,
+            ["retrieve", "store", "display", *_SHAREABLE_ACTIONS],
         )
         await _seed_rights_profile(
-            session, DBNOMICS_MACRO_RIGHTS_PROFILE_CODE, ["retrieve", "store", "display"]
+            session,
+            DBNOMICS_MACRO_RIGHTS_PROFILE_CODE,
+            ["retrieve", "store", "display", *_SHAREABLE_ACTIONS],
         )
         await _seed_rights_profile(
             session, TWELVE_DATA_EQUITY_RIGHTS_PROFILE_CODE, ["retrieve", "store", "display"]
@@ -349,9 +369,13 @@ async def seed() -> None:
             session, TRADEWEB_GILT_PRICES_RIGHTS_PROFILE_CODE, ["retrieve", "store", "display"]
         )
         await _seed_rights_profile(
-            session, BOE_FX_RIGHTS_PROFILE_CODE, ["retrieve", "store", "display"]
+            session,
+            BOE_FX_RIGHTS_PROFILE_CODE,
+            ["retrieve", "store", "display", *_SHAREABLE_ACTIONS],
         )
-        await _seed_rights_profile(session, GILT_RISK_METRICS_RIGHTS_PROFILE_CODE, ["display"])
+        await _seed_rights_profile(
+            session, GILT_RISK_METRICS_RIGHTS_PROFILE_CODE, ["display", *_SHAREABLE_ACTIONS]
+        )
         await _seed_gilt_reference_data(session)
         await _seed_equity_reference_data(session)
         await _seed_calculation_specification(

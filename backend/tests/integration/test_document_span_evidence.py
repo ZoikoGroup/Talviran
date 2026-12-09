@@ -137,6 +137,8 @@ async def test_document_span_bundle_now_renders_a_real_grounded_prompt(
     assert prompt.evidence_item_count == 1
     assert "GEMM Guidebook (test)" in prompt.text
     assert "All GEMMs must be authorised by the FCA." in prompt.text
+    # The bare excerpt, for validation's hedge check (item 1.7).
+    assert prompt.item_texts == ("All GEMMs must be authorised by the FCA.",)
 
 
 async def test_document_chunk_with_no_page_omits_the_page_suffix(db_session: AsyncSession) -> None:

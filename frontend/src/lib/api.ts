@@ -336,6 +336,88 @@ export const patchChat = (
 export const deleteChat = (chatId: string): Promise<void> =>
   apiFetch<void>(`/api/v1/chats/${chatId}`, { method: 'DELETE' })
 
+// ------------------------------------------------------------------- shares
+
+export interface CreatedShare {
+  id: string
+  /** Returned once, at creation. The server keeps only its hash. */
+  token: string
+  expiresAt: string | null
+  /** Answers the link will not show, because a source they cite does not
+   * allow sharing. Rechecked every time the link is opened. */
+  withheldAnswers: number
+}
+
+export interface ShareSummary {
+  id: string
+  createdAt: string
+  expiresAt: string | null
+}
+
+export interface SharedChat {
+  title: string | null
+  createdAt: string
+  messages: ChatMessageWire[]
+}
+
+/** The link a viewer opens. Built from the current origin, so it points at
+ * whichever Talvrin deployment the owner is using. */
+export const shareUrl = (token: string): string =>
+  `${window.location.origin}/shared/${encodeURIComponent(token)}`
+
+export const createShare = (chatId: string, expiresAt?: string | null): Promise<CreatedShare> =>
+  apiFetch<{ id: string; token: string; expires_at: string | null; withheld_answers?: number }>(
+    `/api/v1/chats/${chatId}/share`,
+    { method: 'POST', body: JSON.stringify({ expires_at: expiresAt ?? null }) }
+  ).then((s) => ({
+    id: s.id,
+    token: s.token,
+    expiresAt: s.expires_at,
+    withheldAnswers: s.withheld_answers ?? 0,
+  }))
+
+export const listShares = (chatId: string): Promise<ShareSummary[]> =>
+  apiFetch<{ id: string; created_at: string; expires_at: string | null }[]>(
+    `/api/v1/chats/${chatId}/shares`
+  ).then((rows) => rows.map((r) => ({ id: r.id, createdAt: r.created_at, expiresAt: r.expires_at })))
+
+export const revokeShare = (shareId: string): Promise<void> =>
+  apiFetch<void>(`/api/v1/shares/${shareId}`, { method: 'DELETE' })
+
+/** Public: works signed out. Sends no session on purpose. */
+export const getSharedChat = async (token: string): Promise<SharedChat> => {
+  const res = await fetch(`${API_BASE}/api/v1/shared/${encodeURIComponent(token)}`, {
+    credentials: 'omit',
+  })
+  const body = await res.json().catch(() => null)
+  if (!res.ok) {
+    throw new ApiError(
+      body?.error?.code ?? 'INTERNAL_ERROR',
+      body?.error?.message ?? 'This link could not be opened.',
+      res.status
+    )
+  }
+  return {
+    title: body.title,
+    createdAt: body.created_at,
+    messages: (body.messages as { id: string; seq: number; role: string; content: string; created_at: string }[]).map(
+      (m) => ({ id: m.id, seq: m.seq, role: m.role, content: m.content, createdAt: m.created_at })
+    ),
+  }
+}
+
+export interface ExportPermission {
+  permitted: boolean
+  reason: string | null
+}
+
+/** Asked at the moment of export, never cached: a source's rights can be
+ * withdrawn between the answer and the export. */
+export const getExportPermission = (messageId: string): Promise<ExportPermission> =>
+  apiFetch<{ permitted: boolean; reason: string | null }>(
+    `/api/v1/research/${messageId}/export-permission`
+  ).then((r) => ({ permitted: r.permitted, reason: r.reason }))
+
 // ----------------------------------------------------------------- projects
 
 interface ProjectWire {

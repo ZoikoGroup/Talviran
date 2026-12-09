@@ -7,12 +7,14 @@ read the other's conversation by its identifier.
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -22,7 +24,10 @@ from sqlalchemy.ext.asyncio import (
 from app.core.config import get_settings
 from app.core.db import get_session
 from app.main import app
+from app.modules.api.v1.chats import WITHHELD_FROM_SHARE
+from app.modules.evidence.models import EvidenceBundle, EvidenceMember
 from app.modules.research.crypto import DEK_BYTES, LocalKeyWrapper
+from tests.integration.test_evidence_traceability import _seed_fact_with_observation
 
 PASSWORD = "correct-horse-9"
 
@@ -298,6 +303,125 @@ async def test_a_forged_share_token_is_rejected(
     async with make_client() as anonymous:
         r = await anonymous.get("/api/v1/shared/not-a-real-token")
         assert r.status_code == 404
+
+
+async def test_listing_shares_of_someone_elses_chat_is_not_found(
+    make_client: ClientFactory,
+) -> None:
+    async with make_client() as alice:
+        await _signed_in(alice)
+        chat_id = await _new_chat(alice)
+        await alice.post(f"/api/v1/chats/{chat_id}/share", json={})
+        assert len((await alice.get(f"/api/v1/chats/{chat_id}/shares")).json()) == 1
+
+        async with make_client() as bob:
+            await _signed_in(bob)
+            foreign = await bob.get(f"/api/v1/chats/{chat_id}/shares")
+            absent = await bob.get(f"/api/v1/chats/{uuid.uuid4()}/shares")
+            assert foreign.status_code == 404
+            def _error(response: object) -> tuple[str, str]:
+                error = response.json()["error"]  # type: ignore[attr-defined]
+                return error["code"], error["message"]
+
+            assert _error(foreign) == _error(absent)
+
+
+async def _answer_citing(
+    client: AsyncClient,
+    chat_id: str,
+    db_session: AsyncSession,
+    *,
+    rights_actions: dict[str, str],
+) -> str:
+    """An assistant answer in the chat whose evidence comes from a source with
+    the given grants. The API only writes user messages, so the role is
+    changed with an admin connection (research.message is under RLS)."""
+    posted = await client.post(
+        f"/api/v1/chats/{chat_id}/messages", json={"content": "The answer."}
+    )
+    message_id = posted.json()["id"]
+    admin = create_async_engine(get_settings().test_admin_database_url)
+    async with admin.begin() as conn:
+        await conn.execute(
+            text("UPDATE research.message SET role = 'ASSISTANT' WHERE id = :id"),
+            {"id": message_id},
+        )
+    await admin.dispose()
+
+    fact = await _seed_fact_with_observation(
+        db_session, source_name="Test publisher", rights_actions=rights_actions
+    )
+    bundle = EvidenceBundle(
+        purpose_type="FACTUAL_EXPLANATION",
+        knowledge_time=dt.datetime.now(dt.UTC),
+        status="ASSEMBLING",
+        research_message_id=uuid.UUID(message_id),
+    )
+    db_session.add(bundle)
+    await db_session.flush()
+    db_session.add(
+        EvidenceMember(
+            evidence_bundle_id=bundle.id, kind="FACT", accepted_fact_id=fact.id
+        )
+    )
+    await db_session.commit()
+    return str(message_id)
+
+
+async def test_a_shared_link_withholds_an_answer_whose_source_forbids_sharing(
+    make_client: ClientFactory, db_session: AsyncSession
+) -> None:
+    async with make_client() as alice:
+        await _signed_in(alice)
+        chat_id = await _new_chat(alice)
+        await alice.post(
+            f"/api/v1/chats/{chat_id}/messages", json={"content": "My question"}
+        )
+        await _answer_citing(
+            alice, chat_id, db_session,
+            rights_actions={"display": "ALLOW", "redistribute": "ALLOW"},
+        )
+        await _answer_citing(
+            alice, chat_id, db_session, rights_actions={"display": "ALLOW"}
+        )
+        share = await alice.post(f"/api/v1/chats/{chat_id}/share", json={})
+        assert share.json()["withheld_answers"] == 1
+        token = share.json()["token"]
+
+    async with make_client() as anonymous:
+        view = await anonymous.get(f"/api/v1/shared/{token}")
+        assert view.status_code == 200
+        assert [m["content"] for m in view.json()["messages"]] == [
+            "My question",
+            "The answer.",
+            WITHHELD_FROM_SHARE,
+        ]
+
+
+async def test_export_permission_is_rechecked_per_answer(
+    make_client: ClientFactory, db_session: AsyncSession
+) -> None:
+    async with make_client() as alice:
+        await _signed_in(alice)
+        chat_id = await _new_chat(alice)
+        exportable = await _answer_citing(
+            alice, chat_id, db_session,
+            rights_actions={"display": "ALLOW", "export": "ALLOW"},
+        )
+        restricted = await _answer_citing(
+            alice, chat_id, db_session, rights_actions={"display": "ALLOW"}
+        )
+
+        ok = await alice.get(f"/api/v1/research/{exportable}/export-permission")
+        assert ok.json() == {"permitted": True, "reason": None}
+        blocked = await alice.get(f"/api/v1/research/{restricted}/export-permission")
+        assert blocked.json()["permitted"] is False
+        assert "licence" in blocked.json()["reason"]
+
+        async with make_client() as bob:
+            await _signed_in(bob)
+            foreign = await bob.get(f"/api/v1/research/{exportable}/export-permission")
+            assert foreign.status_code == 404
 
 
 # --------------------------------------------------------------- projects
