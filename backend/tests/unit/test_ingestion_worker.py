@@ -70,9 +70,10 @@ def test_production_macro_series_are_uk_and_us_gdp_and_cpi() -> None:
 
 def test_every_source_runs_once_per_run() -> None:
     names = [step.name for step in SOURCE_STEPS]
-    assert len(names) == len(set(names)) == 7
+    assert len(names) == len(set(names)) == 8
     assert "BoE gilt curve" in names
     assert "US Treasury prices" in names
+    assert "DMO documents" in names
 
 
 def test_only_the_annual_macro_source_is_exempt_from_paging() -> None:
