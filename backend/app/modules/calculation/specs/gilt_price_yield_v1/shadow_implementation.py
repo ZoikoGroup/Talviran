@@ -43,6 +43,14 @@ def cash_flow_schedule(inputs: ConventionalGiltInputs) -> list[Decimal]:
     date: maturity).
     """
     n = inputs.full_quasi_coupon_periods_remaining
+    if n == 1:
+        # Two cash flows: d1, then d2 with the redemption at maturity.
+        # Until 2026-12-08 this fell through to the general case and
+        # returned [d1, d2, coupon + 100] - one coupon and one period too
+        # many, so every gilt 6-12 months from maturity got a wrong shadow
+        # price and, via gilt_risk_metrics_v1, a Macaulay duration longer
+        # than its life (1.34 years for one maturing in 0.85).
+        return [inputs.next_cash_flow, inputs.next_but_one_cash_flow + Decimal(100)]
     coupon = inputs.coupon_per_100 / inputs.coupons_per_year
     schedule = [inputs.next_cash_flow, inputs.next_but_one_cash_flow]
     schedule.extend([coupon] * (n - 2))
