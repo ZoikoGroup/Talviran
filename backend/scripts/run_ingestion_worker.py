@@ -131,6 +131,8 @@ from scripts._connector_registry import (
     ingest_treasury_prices_live,
 )
 from scripts._ops_alert import send_ops_alert
+from scripts.load_documents import SOURCE_NAME as DOCUMENTS_SOURCE_NAME
+from scripts.load_documents import refresh_step as refresh_documents
 from scripts.seed_dev import PILOT_EQUITIES
 
 SessionFactory = async_sessionmaker[AsyncSession]
@@ -187,6 +189,11 @@ SOURCE_STEPS: tuple[SourceStep, ...] = (
         lambda s: ingest_macro_pilot(s, series=UK_US_MACRO_SERIES),
         pages=False,
     ),
+    # The two UK DMO PDFs chat's document answers search. Re-fetched every
+    # run so a new edition is picked up; unchanged bytes are a no-op. Pages
+    # only if the documents end up missing (see refresh_step) - production
+    # had none until this step existed (found live 2026-12-09).
+    SourceStep(DOCUMENTS_SOURCE_NAME, refresh_documents),
 )
 
 
