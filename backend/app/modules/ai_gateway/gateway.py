@@ -57,6 +57,7 @@ from app.modules.ai_gateway.evidence_path import BundleTooLarge, render_grounded
 from app.modules.ai_gateway.models import (
     KILL_SWITCH_GLOBAL_CODE,
     STATUS_PRODUCTION,
+    TASK_QUERY_INTERPRETATION,
     AIModel,
     AIModelExecution,
     AIProvider,
@@ -67,6 +68,7 @@ from app.modules.ai_gateway.models import (
 from app.modules.ai_gateway.providers import gemini_client, groq_client
 from app.modules.ai_gateway.providers.gemini_client import GeminiGenerationError
 from app.modules.ai_gateway.providers.groq_client import GroqGenerationError
+from app.modules.ai_gateway.query_interpretation import Turn, build_prompt, parse_question
 from app.modules.ai_gateway.validation import validate_response
 from app.modules.evidence.service import RESEARCH_CAPABILITY_CODE
 from app.modules.policy.allowed_output_type import AllowedOutputType
@@ -214,81 +216,24 @@ async def _attempt_route(
     error is also a skip (A3: "model unavailable -> alternate route");
     validation exhaustion is terminal (never tried on another route).
     """
-    provider = await session.get(AIProvider, model.provider_id)
-    if provider is None or provider.status != STATUS_PRODUCTION:
-        return _RouteUnavailable(reason=f"provider for model {model.id} is not PRODUCTION")
-
-    if await _kill_switch_active(session, code=kill_switch_provider_code(provider.code)):
-        return _RouteUnavailable(reason=f"kill switch active for provider {provider.code!r}")
-    if await _kill_switch_active(session, code=kill_switch_model_code(model.id)):
-        return _RouteUnavailable(reason=f"kill switch active for model {model.id}")
-
-    api_key = api_keys.get(provider.code)
-    if not api_key:
-        return _RouteUnavailable(reason=f"no API key configured for provider {provider.code!r}")
+    ready = await _route_ready(session, model=model, api_keys=api_keys)
+    if isinstance(ready, _RouteUnavailable):
+        return ready
+    provider, api_key = ready
 
     async def _call_provider(
         call_prompt: str,
     ) -> tuple[InvokeResult, AIModelExecution] | _RouteUnavailable:
-        started_at = dt.datetime.now(dt.UTC)
-        try:
-            if provider.code == "gemini":
-                result = await gemini_client.generate_content(
-                    http, model_key=model.model_key, prompt=call_prompt, api_key=api_key
-                )
-                text, finish_reason = result.text, result.finish_reason
-                token_usage = {
-                    "prompt_tokens": result.prompt_token_count,
-                    "completion_tokens": result.candidates_token_count,
-                    "total_tokens": result.total_token_count,
-                }
-            elif provider.code == "groq":
-                groq_result = await groq_client.generate_content(
-                    http, model_key=model.model_key, prompt=call_prompt, api_key=api_key
-                )
-                text, finish_reason = groq_result.text, groq_result.finish_reason
-                token_usage = {
-                    "prompt_tokens": groq_result.prompt_tokens,
-                    "completion_tokens": groq_result.completion_tokens,
-                    "total_tokens": groq_result.total_tokens,
-                }
-            else:
-                return _RouteUnavailable(
-                    reason=f"no adapter registered for provider {provider.code!r}"
-                )
-        except (GeminiGenerationError, GroqGenerationError, httpx.HTTPError) as exc:
-            # httpx.HTTPError (DNS failure, connection reset, the 30s
-            # timeout actually elapsing) is exactly "provider down" - the
-            # module docstring's stated invariant ("AI is fully removable
-            # ... the platform must keep answering correctly with the
-            # Gateway turned off") only holds if a transport failure is
-            # handled the same way as the providers' own GenerationError,
-            # not left to propagate as a raw httpx exception that would
-            # 500 the request instead of falling back to the rule-based
-            # answer.
-            session.add(
-                AIModelExecution(
-                    task_type=task_type, provider_id=provider.id, model_id=model.id,
-                    evidence_bundle_id=evidence_bundle_id,
-                    request_started_at=started_at,
-                    response_received_at=dt.datetime.now(dt.UTC),
-                    prompt_text=call_prompt, error=str(exc)[:1000],
-                )
-            )
-            await session.flush()
-            return _RouteUnavailable(reason=f"provider call failed: {exc}")
-
-        execution = AIModelExecution(
-            task_type=task_type, provider_id=provider.id, model_id=model.id,
-            evidence_bundle_id=evidence_bundle_id,
-            request_started_at=started_at, response_received_at=dt.datetime.now(dt.UTC),
-            prompt_text=call_prompt, response_text=text, finish_reason=finish_reason,
-            token_usage=token_usage,
+        generated = await _generate(
+            session, http=http, provider=provider, model=model, api_key=api_key,
+            prompt=call_prompt, task_type=task_type, evidence_bundle_id=evidence_bundle_id,
         )
-        session.add(execution)
-        await session.flush()
+        if isinstance(generated, _RouteUnavailable):
+            return generated
+        execution = generated
         invoke_result = InvokeResult(
-            execution_id=execution.id, text=text, finish_reason=finish_reason
+            execution_id=execution.id, text=execution.response_text or "",
+            finish_reason=execution.finish_reason,
         )
         return invoke_result, execution
 
@@ -343,4 +288,171 @@ async def _attempt_route(
             f"must fall back to an evidence-only render: "
             f"{'; '.join(regen_validation.failure_reasons)}"
         )
+    )
+
+
+async def _route_ready(
+    session: AsyncSession, *, model: AIModel, api_keys: dict[str, str]
+) -> tuple[AIProvider, str] | _RouteUnavailable:
+    """A route is usable when its provider is PRODUCTION, neither the
+    provider nor the model is killswitched, and a key is configured."""
+    provider = await session.get(AIProvider, model.provider_id)
+    if provider is None or provider.status != STATUS_PRODUCTION:
+        return _RouteUnavailable(reason=f"provider for model {model.id} is not PRODUCTION")
+
+    if await _kill_switch_active(session, code=kill_switch_provider_code(provider.code)):
+        return _RouteUnavailable(reason=f"kill switch active for provider {provider.code!r}")
+    if await _kill_switch_active(session, code=kill_switch_model_code(model.id)):
+        return _RouteUnavailable(reason=f"kill switch active for model {model.id}")
+
+    api_key = api_keys.get(provider.code)
+    if not api_key:
+        return _RouteUnavailable(reason=f"no API key configured for provider {provider.code!r}")
+    return provider, api_key
+
+
+async def _generate(
+    session: AsyncSession,
+    *,
+    http: httpx.AsyncClient,
+    provider: AIProvider,
+    model: AIModel,
+    api_key: str,
+    prompt: str,
+    task_type: str,
+    evidence_bundle_id: uuid.UUID | None,
+) -> AIModelExecution | _RouteUnavailable:
+    """One provider call, always leaving its forensic execution row (with
+    the response, or with the error). A provider or transport failure is a
+    _RouteUnavailable, so the caller can try the next route."""
+    started_at = dt.datetime.now(dt.UTC)
+    try:
+        if provider.code == "gemini":
+            result = await gemini_client.generate_content(
+                http, model_key=model.model_key, prompt=prompt, api_key=api_key
+            )
+            text, finish_reason = result.text, result.finish_reason
+            token_usage = {
+                "prompt_tokens": result.prompt_token_count,
+                "completion_tokens": result.candidates_token_count,
+                "total_tokens": result.total_token_count,
+            }
+        elif provider.code == "groq":
+            groq_result = await groq_client.generate_content(
+                http, model_key=model.model_key, prompt=prompt, api_key=api_key
+            )
+            text, finish_reason = groq_result.text, groq_result.finish_reason
+            token_usage = {
+                "prompt_tokens": groq_result.prompt_tokens,
+                "completion_tokens": groq_result.completion_tokens,
+                "total_tokens": groq_result.total_tokens,
+            }
+        else:
+            return _RouteUnavailable(reason=f"no adapter registered for provider {provider.code!r}")
+    except (GeminiGenerationError, GroqGenerationError, httpx.HTTPError) as exc:
+        # httpx.HTTPError (DNS failure, connection reset, the 30s timeout
+        # actually elapsing) is exactly "provider down" - the module
+        # docstring's stated invariant ("AI is fully removable ... the
+        # platform must keep answering correctly with the Gateway turned
+        # off") only holds if a transport failure is handled the same way as
+        # the providers' own GenerationError, not left to propagate as a raw
+        # httpx exception that would 500 the request instead of falling back
+        # to the rule-based answer.
+        session.add(
+            AIModelExecution(
+                task_type=task_type, provider_id=provider.id, model_id=model.id,
+                evidence_bundle_id=evidence_bundle_id,
+                request_started_at=started_at,
+                response_received_at=dt.datetime.now(dt.UTC),
+                prompt_text=prompt, error=str(exc)[:1000],
+            )
+        )
+        await session.flush()
+        return _RouteUnavailable(reason=f"provider call failed: {exc}")
+
+    execution = AIModelExecution(
+        task_type=task_type, provider_id=provider.id, model_id=model.id,
+        evidence_bundle_id=evidence_bundle_id,
+        request_started_at=started_at, response_received_at=dt.datetime.now(dt.UTC),
+        prompt_text=prompt, response_text=text, finish_reason=finish_reason,
+        token_usage=token_usage,
+    )
+    session.add(execution)
+    await session.flush()
+    return execution
+
+
+@dataclass(frozen=True)
+class InterpretResult:
+    execution_id: uuid.UUID
+    question: str
+
+
+async def interpret_query(
+    session: AsyncSession,
+    *,
+    model_tier: str,
+    message: str,
+    history: list[Turn],
+    http: httpx.AsyncClient,
+    api_keys: dict[str, str],
+    principal_id: uuid.UUID | None,
+    account_id: uuid.UUID | None,
+    jurisdiction_code: str | None,
+    today: dt.date,
+) -> InterpretResult | InvokeRejected:
+    """Restate the latest message as one standalone question (see
+    query_interpretation.py for why, and why this is safe without an
+    EvidenceBundle). Same kill switches, PDP and route order as
+    invoke_model; the conversation's model tier (talvrin-go / talvrin-pro)
+    picks the routes. No regeneration: an unusable reply just means the
+    original routing stands, so a second paid call buys nothing."""
+    if await _kill_switch_active(session, code=KILL_SWITCH_GLOBAL_CODE):
+        return InvokeRejected(reason="AI Gateway global kill switch is active")
+
+    policy_decision = await pdp_evaluate(
+        session,
+        PolicyContext(
+            principal_id=principal_id,
+            account_id=account_id,
+            jurisdiction_code=jurisdiction_code,
+            capability_code=RESEARCH_CAPABILITY_CODE,
+            requested_output_type=AllowedOutputType.NEUTRAL_EDUCATION,
+        ),
+    )
+    if not policy_decision.is_permit:
+        return InvokeRejected(reason=f"policy denied: {', '.join(policy_decision.reason_codes)}")
+
+    candidates = (
+        await session.execute(
+            select(AIModel)
+            .where(AIModel.task_type == model_tier, AIModel.status == STATUS_PRODUCTION)
+            .order_by(AIModel.priority)
+        )
+    ).scalars().all()
+    if not candidates:
+        return InvokeRejected(reason=f"no PRODUCTION model registered for {model_tier!r}")
+
+    prompt = build_prompt(message=message, history=history, today=today)
+    unavailable: list[str] = []
+    for model in candidates:
+        ready = await _route_ready(session, model=model, api_keys=api_keys)
+        if isinstance(ready, _RouteUnavailable):
+            unavailable.append(ready.reason)
+            continue
+        provider, api_key = ready
+        generated = await _generate(
+            session, http=http, provider=provider, model=model, api_key=api_key,
+            prompt=prompt, task_type=TASK_QUERY_INTERPRETATION, evidence_bundle_id=None,
+        )
+        if isinstance(generated, _RouteUnavailable):
+            unavailable.append(generated.reason)
+            continue
+        question = parse_question(generated.response_text or "")
+        if question is None:
+            return InvokeRejected(reason="interpretation reply was not a usable question")
+        return InterpretResult(execution_id=generated.id, question=question)
+
+    return InvokeRejected(
+        reason=f"all routes unavailable for {model_tier!r}: {'; '.join(unavailable)}"
     )

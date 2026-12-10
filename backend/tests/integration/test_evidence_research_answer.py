@@ -725,12 +725,18 @@ async def test_nvidia_financials_alone_routes_to_deep_equity(db_session: AsyncSe
     assert "global market indices" not in answer.text
 
 
-async def test_nvidia_price_routes_to_deep_equity(db_session: AsyncSession) -> None:
+async def test_nvidia_price_says_nvda_is_not_covered(db_session: AsyncSession) -> None:
+    """A price question about an uncovered large cap names the ticker and
+    says it isn't covered - not "equity fundamentals isn't connected",
+    which is the wrong reason for a price question (2026-12-10)."""
     await _seed_capability_and_jurisdiction(db_session)
     answer = await assemble_research_answer(
         db_session, query_text="NVIDIA price", principal_id=None, account_id=None,
     )
-    assert "equity fundamentals" in answer.text
+    assert "$NVDA" in answer.text
+    assert "isn't in Talvrin's current reconciled coverage" in answer.text
+    assert "equity fundamentals" not in answer.text
+    assert answer.facts is None
 
 
 async def test_global_indices_query_still_routes_to_global_index(

@@ -504,6 +504,19 @@ def _is_about_request(text: str) -> bool:
     return bool(_ABOUT_PATTERN.match(text))
 
 
+def is_conversational(text: str) -> bool:
+    """A greeting, thanks, help or about-Talvrin message, or an advice
+    request - each has its own fixed reply and is never restated by the AI
+    Gateway (research.py)."""
+    return (
+        _is_advice(text)
+        or _is_greeting(text)
+        or _is_closing(text)
+        or _is_help_request(text)
+        or _is_about_request(text)
+    )
+
+
 def _is_greeting(text: str) -> bool:
     return bool(_GREETING_PATTERN.match(text))
 
@@ -669,6 +682,47 @@ _DEEP_EQUITY_PATTERN = re.compile(
 
 def _mentions_deep_equity(text: str) -> bool:
     return bool(_DEEP_EQUITY_PATTERN.search(text))
+
+
+_FUNDAMENTALS_PATTERN = re.compile(
+    r"\b(?:deep\s*research|fundamental|equity\s*research|valuation|financials|"
+    r"balance\s*sheet|income\s*statement|p/e|earnings|market\s*cap|free\s*cash\s*flow)",
+    re.I,
+)
+_PRICE_WORDING = re.compile(
+    r"\b(?:price|prices|priced|close|closed|closing|trading|trades|quote|worth|"
+    r"share\s*price|stock\s*price)\b",
+    re.I,
+)
+#: Company names in _DEEP_EQUITY_PATTERN and the ticker each one means.
+_LARGE_CAP_SYMBOLS = {
+    "nvidia": "NVDA", "apple": "AAPL", "microsoft": "MSFT", "alphabet": "GOOGL",
+    "google": "GOOGL", "amazon": "AMZN", "meta": "META", "tesla": "TSLA",
+    "broadcom": "AVGO", "tsmc": "TSM", "eli lilly": "LLY", "novo nordisk": "NVO",
+    "jpmorgan": "JPM", "astrazeneca": "AZN", "shell": "SHEL", "hsbc": "HSBA",
+}
+_LARGE_CAP_TICKER = re.compile(
+    r"\b(nvda|aapl|msft|googl|goog|amzn|meta|tsla|asml|tsm|avgo|lly|nvo|jpm|azn|shel|hsba)\b",
+    re.I,
+)
+
+
+def _uncovered_price_symbol(text: str) -> str | None:
+    """The ticker in a plain price question about a large company Talvrin
+    doesn't price ("how much is tesla trading at"). Such a question used to
+    get "equity fundamentals / deep research isn't connected", which is the
+    wrong reason (local testing, 2026-12-10). Only reached after
+    _equity_price_reply found no covered instrument, so the name is not one
+    Talvrin holds a price for. None for a fundamentals question."""
+    if _FUNDAMENTALS_PATTERN.search(text) or not _PRICE_WORDING.search(text):
+        return None
+    if (ticker := _LARGE_CAP_TICKER.search(text)) is not None:
+        return ticker.group(1).upper()
+    lowered = text.lower()
+    for name, symbol in _LARGE_CAP_SYMBOLS.items():
+        if re.search(rf"\b{name}\b", lowered):
+            return symbol
+    return None
 
 
 #: A `$SYMBOL` cashtag names a specific instrument via real, unambiguous
@@ -919,6 +973,11 @@ class ResearchAnswer:
     #: adds them to the final text after any AI composition, so a model
     #: rewrite can never drop them.
     unanswered: tuple[str, ...] = ()
+    #: True when no route recognised the question: the generic no-data reply,
+    #: or the catch-all document search. research.py then lets the AI Gateway
+    #: restate the question (ai_gateway/query_interpretation.py) and tries
+    #: the routing once more.
+    fallback: bool = False
 
 
 def _advice_reply() -> ResearchAnswer:
@@ -2148,6 +2207,7 @@ def _default_reply(query: str) -> ResearchAnswer:
         note=None,
         allowed_output_type=AllowedOutputType.NEUTRAL_EDUCATION,
         evidence_bundle_id=None,
+        fallback=True,
     )
 
 
@@ -3622,6 +3682,11 @@ _TAGGED_ASSET_CONTEXT_PREFIX = re.compile(r"^\[Context: Tagged Asset [^\]]*\]\.\
 logger = logging.getLogger(__name__)
 
 
+def strip_tagged_context(text: str) -> str:
+    """The user's own words, without the frontend's tagged-asset prefix."""
+    return _TAGGED_ASSET_CONTEXT_PREFIX.sub("", text, count=1)
+
+
 _COMPARE_PATTERN = re.compile(r"\b(?:compare[sd]?|comparison|vs\.?|versus|against)\b", re.I)
 #: Gilt names that contain "Treasury" ("4¼% Treasury Stock 2036") and so
 #: must not count as a mention of US Treasuries.
@@ -4139,9 +4204,12 @@ async def _dispatch_answer(
     elif _mentions_global_index(query_text):
         answer = _not_yet_connected_reply(query_text, asset_class="global market indices")
     elif _mentions_deep_equity(query_text):
-        answer = _not_yet_connected_reply(
-            query_text, asset_class="equity fundamentals / deep research"
-        )
+        if (symbol := _uncovered_price_symbol(query_text)) is not None:
+            answer = await _unsupported_ticker_reply(session, symbol)
+        else:
+            answer = _not_yet_connected_reply(
+                query_text, asset_class="equity fundamentals / deep research"
+            )
     elif (cashtag := _mentioned_cashtag_ticker(query_text)) is not None:
         # E2 (2026-11-10 UAT gap analysis): checked last among the specific
         # branches - a cashtag surviving every earlier check (including the
@@ -4149,8 +4217,11 @@ async def _dispatch_answer(
         # ambiguous, never "no instrument named at all".
         answer = await _unsupported_ticker_reply(session, cashtag)
     else:
-        answer = await _document_backed_fallback_reply(session, query_text, http) or _default_reply(
-            query_text
+        document_answer = await _document_backed_fallback_reply(session, query_text, http)
+        answer = (
+            dataclasses.replace(document_answer, fallback=True)
+            if document_answer is not None
+            else _default_reply(query_text)
         )
     return answer
 

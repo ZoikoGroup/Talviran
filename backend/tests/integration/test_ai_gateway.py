@@ -25,19 +25,29 @@ import datetime as dt
 import uuid
 
 import httpx
+import pytest
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import Range
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.ai_gateway.gateway import InvokeRejected, InvokeResult, invoke_model
+from app.modules.ai_gateway.gateway import (
+    InterpretResult,
+    InvokeRejected,
+    InvokeResult,
+    interpret_query,
+    invoke_model,
+)
 from app.modules.ai_gateway.models import (
     STATUS_CANDIDATE,
     STATUS_PRODUCTION,
+    TASK_QUERY_INTERPRETATION,
     AIModel,
     AIModelExecution,
     AIProvider,
     AIValidationResult,
 )
+from app.modules.ai_gateway.query_interpretation import Turn
 from app.modules.evidence.models import EvidenceBundle, EvidenceMember
 from app.modules.market.models import AcceptedFact
 from app.modules.policy.allowed_output_type import AllowedOutputType
@@ -873,3 +883,115 @@ async def test_network_error_is_a_graceful_rejection_not_a_crash(
     assert isinstance(result, InvokeRejected)
     assert "network error" in result.reason
     assert "ConnectError" in result.reason
+
+
+
+# ------------------------------------------------ query interpretation (2026-12-10)
+
+
+async def _interpret(
+    db_session: AsyncSession, http: httpx.AsyncClient, *, message: str = "and MSFT?",
+) -> InterpretResult | InvokeRejected:
+    return await interpret_query(
+        db_session,
+        model_tier=_TASK_TYPE,
+        message=message,
+        history=[Turn("user", "what did AAPL close at")],
+        http=http,
+        api_keys={"gemini": "fake-key"},
+        principal_id=None,
+        account_id=None,
+        jurisdiction_code="GB",
+        today=dt.date(2026, 12, 10),
+    )
+
+
+async def test_interpretation_returns_the_restated_question_and_logs_the_call(
+    db_session: AsyncSession,
+) -> None:
+    await _seed_provider_and_model(db_session)
+    await _seed_capability_and_jurisdiction(db_session)
+
+    async with _scripted_gemini_client(
+        '{"question": "What is the latest closing price of MSFT?"}'
+    ) as http:
+        result = await _interpret(db_session, http)
+    await db_session.commit()
+
+    assert isinstance(result, InterpretResult)
+    assert result.question == "What is the latest closing price of MSFT?"
+    execution = await db_session.get(AIModelExecution, result.execution_id)
+    assert execution is not None
+    assert execution.task_type == TASK_QUERY_INTERPRETATION
+    assert execution.evidence_bundle_id is None
+    assert "User: what did AAPL close at" in execution.prompt_text
+    assert execution.prompt_text.endswith("Latest message: and MSFT?")
+
+
+async def test_an_interpretation_reply_that_is_not_a_question_is_rejected(
+    db_session: AsyncSession,
+) -> None:
+    await _seed_provider_and_model(db_session)
+    await _seed_capability_and_jurisdiction(db_session)
+
+    async with _scripted_gemini_client("MSFT closed at 412.10, a great buy.") as http:
+        result = await _interpret(db_session, http)
+
+    assert isinstance(result, InvokeRejected)
+    assert "not a usable question" in result.reason
+
+
+async def test_interpretation_obeys_the_global_kill_switch(db_session: AsyncSession) -> None:
+    await _seed_provider_and_model(db_session)
+    await _seed_capability_and_jurisdiction(db_session)
+    db_session.add(
+        KillSwitch(
+            code="ai_gateway.global", is_active=True, activated_at=dt.datetime.now(dt.UTC),
+            reason="test",
+        )
+    )
+    await db_session.commit()
+
+    async with _scripted_gemini_client('{"question": "What is MSFT?"}') as http:
+        result = await _interpret(db_session, http)
+
+    assert isinstance(result, InvokeRejected)
+    executions = (await db_session.execute(select(AIModelExecution))).scalars().all()
+    assert executions == []
+
+
+async def test_interpretation_falls_back_to_the_next_route_when_one_is_down(
+    db_session: AsyncSession,
+) -> None:
+    await _seed_two_routes(db_session)
+    await _seed_capability_and_jurisdiction(db_session)
+
+    async with _multi_provider_client(
+        gemini_status_code=503, groq_text='{"question": "What is the latest price of MSFT?"}'
+    ) as http:
+        result = await interpret_query(
+            db_session, model_tier=_TASK_TYPE, message="and MSFT?", history=[], http=http,
+            api_keys={"gemini": "k", "groq": "k"}, principal_id=None, account_id=None,
+            jurisdiction_code="GB", today=dt.date(2026, 12, 10),
+        )
+
+    assert isinstance(result, InterpretResult)
+    assert result.question == "What is the latest price of MSFT?"
+
+
+async def test_an_answer_call_can_never_be_logged_without_evidence(
+    db_session: AsyncSession,
+) -> None:
+    """The database itself refuses an ungrounded row for any task but
+    query interpretation (migration 0046)."""
+    provider, model = await _seed_provider_and_model(db_session)
+    db_session.add(
+        AIModelExecution(
+            task_type=_TASK_TYPE, provider_id=provider.id, model_id=model.id,
+            evidence_bundle_id=None, request_started_at=dt.datetime.now(dt.UTC),
+            prompt_text="ungrounded",
+        )
+    )
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+    await db_session.rollback()

@@ -50,7 +50,18 @@ from app.core.config import get_settings
 from app.core.errors import ErrorCode, TalvrinAPIError
 from app.core.idempotency import IdempotencyConflictError, run_idempotent
 from app.core.request_context import get_request_id
-from app.modules.ai_gateway.gateway import InvokeResult, invoke_model
+from app.modules.ai_gateway.gateway import (
+    InterpretResult,
+    InvokeResult,
+    interpret_query,
+    invoke_model,
+)
+from app.modules.ai_gateway.query_interpretation import (
+    Turn,
+    looks_like_follow_up,
+    recent_turns,
+    same_question,
+)
 from app.modules.api.v1.auth import HttpDep
 from app.modules.api.v1.deps import DekDep, IdentityDep, RedisDep, SessionDep
 from app.modules.evidence import service as evidence_service
@@ -399,6 +410,131 @@ def _stored_message_content(answer: evidence_service.ResearchAnswer) -> str:
     return f"{answer.text}\n\n<!--METADATA\n{json.dumps(metadata)}\n-->"
 
 
+def _gateway_api_keys() -> dict[str, str]:
+    settings = get_settings()
+    return {
+        code: key.get_secret_value()
+        for code, key in {"gemini": settings.gemini_api_key, "groq": settings.groq_api_key}.items()
+        if key
+    }
+
+
+async def _assemble(
+    db: AsyncSession,
+    query: str,
+    *,
+    principal_id: uuid.UUID,
+    account_id: uuid.UUID,
+    http: httpx.AsyncClient,
+) -> evidence_service.ResearchAnswer:
+    return await evidence_service.assemble_research_answer(
+        db, query_text=query, principal_id=principal_id, account_id=account_id, http=http
+    )
+
+
+async def _answer_reading_the_question(
+    db: AsyncSession,
+    *,
+    query: str,
+    conversation_id: uuid.UUID,
+    principal_id: uuid.UUID,
+    account_id: uuid.UUID,
+    dek: bytes,
+    http: httpx.AsyncClient,
+    model: str | None,
+) -> tuple[evidence_service.ResearchAnswer, str | None]:
+    """The answer, and the restated question it answers (None when it
+    answers the message as typed).
+
+    Routing is deterministic keyword matching, so a wording nobody
+    anticipated, or a follow-up that leans on the chat ("and MSFT?"), used
+    to end in "no reconciled data" (local testing, 2026-12-10). When the
+    routing recognised nothing, or the message reads as a follow-up, the AI
+    Gateway restates it as one standalone question (with the last few
+    turns) and the routing runs once more on that. The restated answer is
+    kept only if that second pass found a real route; otherwise the answer
+    to the message as typed stands. Facts still come only from accepted
+    facts and calculations - the model only ever supplies the question.
+
+    Each attempt runs in a savepoint, so a discarded attempt leaves no
+    evidence bundle behind. With the Gateway off or failing this is exactly
+    the old behaviour ("AI is fully removable").
+    """
+    own_words = evidence_service.strip_tagged_context(query)
+    conversational = evidence_service.is_conversational(own_words)
+
+    attempt = await db.begin_nested()
+    answer = await _assemble(db, query, principal_id=principal_id, account_id=account_id, http=http)
+    if conversational or not (answer.fallback or looks_like_follow_up(own_words)):
+        await attempt.commit()
+        return answer, None
+
+    messages = await research_service.list_messages(db, conversation_id=conversation_id, dek=dek)
+    # The last stored message is the one being answered (appended above).
+    history = recent_turns([(m.role, m.content) for m in messages[:-1]])
+    if not answer.fallback and not history:
+        # Reads like a follow-up, but there is nothing earlier to follow.
+        await attempt.commit()
+        return answer, None
+    await attempt.rollback()
+
+    interpreted = await _interpret(
+        db, message=query, history=history, conversation_id=conversation_id,
+        principal_id=principal_id, account_id=account_id, dek=dek, http=http, model=model,
+    )
+    if interpreted is not None and not same_question(interpreted, own_words):
+        attempt = await db.begin_nested()
+        restated = await _assemble(
+            db, interpreted, principal_id=principal_id, account_id=account_id, http=http
+        )
+        if not restated.fallback:
+            await attempt.commit()
+            return restated, interpreted
+        await attempt.rollback()
+
+    answer = await _assemble(db, query, principal_id=principal_id, account_id=account_id, http=http)
+    return answer, None
+
+
+async def _interpret(
+    db: AsyncSession,
+    *,
+    message: str,
+    history: list[Turn],
+    conversation_id: uuid.UUID,
+    principal_id: uuid.UUID,
+    account_id: uuid.UUID,
+    dek: bytes,
+    http: httpx.AsyncClient,
+    model: str | None,
+) -> str | None:
+    """The Gateway's restatement of the message, or None for any reason it
+    has none (kill switch, PDP, no key, provider down, unusable reply)."""
+    conversation = await research_service.get_conversation(
+        db, conversation_id=conversation_id, dek=dek
+    )
+    try:
+        outcome = await interpret_query(
+            db,
+            model_tier=model or conversation.model,
+            message=message,
+            history=history,
+            http=http,
+            api_keys=_gateway_api_keys(),
+            principal_id=principal_id,
+            account_id=account_id,
+            jurisdiction_code=DEV_JURISDICTION,
+            today=dt.datetime.now(dt.UTC).date(),
+        )
+    except Exception:
+        logger.exception("AI Gateway interpret_query failed unexpectedly")
+        return None
+    if isinstance(outcome, InterpretResult):
+        return outcome.question
+    logger.info("query interpretation not used: %s", outcome.reason)
+    return None
+
+
 async def _try_ai_composed_text(
     db: AsyncSession,
     *,
@@ -450,12 +586,7 @@ async def _try_ai_composed_text(
         await research_service.set_conversation_model(
             db, conversation_id=conversation_id, model=model
         )
-    settings = get_settings()
-    api_keys = {
-        code: key.get_secret_value()
-        for code, key in {"gemini": settings.gemini_api_key, "groq": settings.groq_api_key}.items()
-        if key
-    }
+    api_keys = _gateway_api_keys()
 
     try:
         outcome = await invoke_model(
@@ -591,17 +722,20 @@ async def compose_and_persist_research_answer(
     except research_service.ContentTooLong as exc:
         raise _too_long(exc) from exc
 
-    answer = await evidence_service.assemble_research_answer(
+    answer, read_as = await _answer_reading_the_question(
         db,
-        query_text=query,
+        query=query,
+        conversation_id=conversation_id,
         principal_id=principal_id,
         account_id=account_id,
+        dek=dek,
         http=http,
+        model=model,
     )
     answer = await _try_ai_composed_text(
         db,
         answer=answer,
-        query_text=query,
+        query_text=read_as or query,
         conversation_id=conversation_id,
         principal_id=principal_id,
         account_id=account_id,
@@ -611,6 +745,9 @@ async def compose_and_persist_research_answer(
     )
     answer = _with_unanswered_parts(answer)
     answer = await _with_source_conflicts(db, answer)
+    if read_as is not None:
+        # Always say what was answered, so a misreading is visible at once.
+        answer = dataclasses.replace(answer, text=f'*Read as: "{read_as}"*\n\n{answer.text}')
 
     assistant_message = await research_service.append_message(
         db,
