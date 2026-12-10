@@ -1002,11 +1002,20 @@ _ACCRUED_EXPLANATION_TEXT = (
     "Dirty price is what actually settles: clean price + accrued interest.\n\n"
     "For gilts the accrual uses ACT/ACT (ICMA), and the ex-dividend convention "
     "means a buyer inside the ex-dividend window is not entitled to the next "
-    "coupon — accrued interest then goes negative."
+    "coupon — accrued interest then goes negative.\n\n"
+    "The DMO's formula (Section Three of its gilt formulae paper), per £100 "
+    "nominal, for all gilts except index-linked gilts with a 3-month "
+    "indexation lag:\n"
+    "- settling on or before the ex-dividend date: accrued interest = d1 × t / s\n"
+    "- settling after the ex-dividend date: accrued interest = d1 × (t / s − 1)\n"
+    "where d1 is the next dividend per £100 nominal, t the calendar days from "
+    "the previous quasi-coupon date to settlement, and s the calendar days in "
+    "that full quasi-coupon period. The result is rounded to the nearest penny "
+    "on the traded nominal amount."
 )
 _ACCRUED_EXPLANATION_NOTE = (
-    "Explanation only — no calculation was performed. Run the calculator for "
-    "a figure tied to a specific settlement date."
+    "Deterministic convention answer. Explanation only — no calculation was "
+    "performed. Run the calculator for a figure tied to a specific settlement date."
 )
 _DMO_CONVENTION_CITATION = Citation(
     label="UK DMO — Gilt Formulae and Examples, 4th ed. Section Three",
@@ -1035,8 +1044,7 @@ _EX_DIVIDEND_EXPLANATION_TEXT = (
     "to the coupon.\n\n"
     "Inside the ex-dividend window accrued interest becomes negative, because "
     "the buyer compensates the seller for the coupon the buyer will not "
-    "receive. The DMO's worked example shows the rule: for the 8% Treasury 2015 "
-    "with a 7 June 1999 coupon, the ex-dividend date is 26 May 1999."
+    "receive."
 )
 _EX_DIVIDEND_EXPLANATION_NOTE = (
     "Deterministic convention answer, following the DMO's seven-business-day "
@@ -1110,23 +1118,50 @@ async def _assemble_chunk_evidence(
     )
 
 
+#: Words from the opening of Section Three ("Calculation of accrued
+#: interest") of the DMO's "Formulae for Calculating Gilt Prices from
+#: Yields": "...the payment of accrued interest to compensate the seller for
+#: the period since the last coupon payment date...". Once that paper was
+#: loaded, a plain "accrued interest" search ranked its page 27 first (0.65,
+#: index-linked inflation adjustment only), so the accrued-interest answer
+#: explained only "real accrued interest x index ratio" (found live
+#: 2026-12-10). These words match page 18 alone (ts_rank 0.99); the section
+#: heading by itself ties with the contents page (0.766 vs 0.759).
+_ACCRUED_SECTION_ANCHOR = "accrued interest compensate seller coupon payment date"
+
+
+#: The DMO formulae paper's notes (page 29): "The ex-dividend date for all
+#: gilts is currently the date seven business days before the dividend
+#: date." Matches that page alone.
+_EX_DIVIDEND_ANCHOR = "ex dividend date gilts seven business days before dividend date"
+
+
+async def _anchored_chunk_evidence(
+    session: AsyncSession, *anchors: str
+) -> _ChunkEvidence | None:
+    """Evidence for the first chunk found by the first anchor that matches;
+    the plain "accrued interest" search is the last resort, so a database
+    without the formulae paper still cites the worked-examples PDF."""
+    for query in (*anchors, "accrued interest"):
+        # "accrued interest" only, not a longer phrase - plainto_tsquery ANDs
+        # every word, and a real source page can cover ex-dividend/day-count
+        # concepts without using those exact words together on the same page.
+        chunks = await search_chunks_by_text(
+            session, query_text=query, limit=1, min_rank=_MIN_LEXICAL_MATCH_RANK
+        )
+        if chunks:
+            return await _assemble_chunk_evidence(session, chunks[0])
+    return None
+
+
 async def _document_backed_accrued_reply(session: AsyncSession) -> ResearchAnswer | None:
-    """A real, evidence-linked version of _accrued_reply(), citing the
-    actual acquired-and-parsed DMO worked-examples document (P4 E1/E2/E3)
-    instead of an unlinked source label.
+    """A real, evidence-linked version of _accrued_reply(), citing Section
+    Three of the DMO's gilt formulae paper. Not AI-composed (the note's
+    "Deterministic convention answer" prefix): the paper's formula extracts
+    as scrambled text, and AI composition rebuilt it wrongly as
+    "1/ds × t/ds × 1d" (found 2026-12-10), so the formula is written out here.
     """
-    # "accrued interest" only, not a longer phrase - plainto_tsquery ANDs
-    # every word, and a real source page can cover ex-dividend/day-count
-    # concepts without using those exact words together on the same page
-    # (confirmed against the live-acquired DMO document: "ex-dividend" as
-    # a literal token doesn't appear on the page that covers accrued
-    # interest worked examples, even though the concept does).
-    chunks = await search_chunks_by_text(
-        session, query_text="accrued interest", limit=1, min_rank=_MIN_LEXICAL_MATCH_RANK
-    )
-    if not chunks:
-        return None
-    evidence = await _assemble_chunk_evidence(session, chunks[0])
+    evidence = await _anchored_chunk_evidence(session, _ACCRUED_SECTION_ANCHOR)
     if evidence is None:
         return None
 
@@ -1155,23 +1190,22 @@ def _accrued_reply() -> ResearchAnswer:
 
 
 async def _convention_reply(
-    session: AsyncSession, *, text: str, note: str
+    session: AsyncSession, *, text: str, note: str, anchor: str
 ) -> ResearchAnswer:
     """Deterministic convention text, with the DMO document's real
     EvidenceBundle/Citation when the acquired corpus is available (and the
     static DMO formulae citation when it is not). Composition is skipped for
-    these answers via the note prefix - see _try_ai_composed_text.
+    these answers via the note prefix - see _try_ai_composed_text. anchor
+    picks the page that states the convention.
     """
-    document_backed = await _document_backed_accrued_reply(session)
+    evidence = await _anchored_chunk_evidence(session, anchor, _ACCRUED_SECTION_ANCHOR)
     return ResearchAnswer(
         text=text,
         facts=None,
-        citations=document_backed.citations if document_backed else [_DMO_CONVENTION_CITATION],
+        citations=[evidence.citation] if evidence else [_DMO_CONVENTION_CITATION],
         note=note,
         allowed_output_type=AllowedOutputType.DOCUMENT_EXPLANATION,
-        evidence_bundle_id=(
-            document_backed.evidence_bundle_id if document_backed else None
-        ),
+        evidence_bundle_id=evidence.bundle_id if evidence else None,
     )
 
 
@@ -1186,6 +1220,8 @@ async def _day_count_reply(session: AsyncSession) -> ResearchAnswer:
         session,
         text=_DAY_COUNT_EXPLANATION_TEXT,
         note=_DAY_COUNT_EXPLANATION_NOTE,
+        # Section Three states the 'actual / actual' daycount convention.
+        anchor=_ACCRUED_SECTION_ANCHOR,
     )
 
 
@@ -1200,6 +1236,7 @@ async def _ex_dividend_reply(session: AsyncSession) -> ResearchAnswer:
         session,
         text=_EX_DIVIDEND_EXPLANATION_TEXT,
         note=_EX_DIVIDEND_EXPLANATION_NOTE,
+        anchor=_EX_DIVIDEND_ANCHOR,
     )
 
 
