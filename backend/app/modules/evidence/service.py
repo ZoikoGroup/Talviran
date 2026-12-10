@@ -86,6 +86,7 @@ from app.modules.evidence.models import (
 from app.modules.evidence.pipeline.embed import search_scored_chunks_by_semantic_query
 from app.modules.evidence.queries import search_chunks_by_text
 from app.modules.market.change_detection import DetectedChange, NoChangeDetected, detect_change
+from app.modules.market.conflicts import describe_conflict, open_conflicts
 from app.modules.market.freshness import STATE_CURRENT, compute_freshness
 from app.modules.market.instrument_resolver import (
     EquityResolution,
@@ -4193,6 +4194,10 @@ class EvidenceItem:
     # and text to be renderable at all (see _resolve_bundle_items).
     document_title: str | None = None
     text: str | None = None
+    # FACT only: a sentence saying which sources currently disagree about
+    # this fact's period and what each says (market.conflicts) - None when
+    # nothing disputes it.
+    source_conflict: str | None = None
 
 
 @dataclass(frozen=True)
@@ -4291,6 +4296,7 @@ async def _resolve_bundle_items(session: AsyncSession, bundle_id: uuid.UUID) -> 
             .all()
         )
         facts_by_id = {fact.id: fact for fact in fact_rows}
+    conflicts = await open_conflicts(session, list(fact_ids))
 
     results_by_id: dict[uuid.UUID, CalculationResult] = {}
     if result_ids:
@@ -4328,6 +4334,9 @@ async def _resolve_bundle_items(session: AsyncSession, bundle_id: uuid.UUID) -> 
                         source=", ".join(sorted(source_names)) if source_names else None,
                         permitted_use=await _permitted_use_summary(
                             session, fact_rights_profile_ids
+                        ),
+                        source_conflict=(
+                            describe_conflict(conflicts[fact.id]) if fact.id in conflicts else None
                         ),
                     )
                 )

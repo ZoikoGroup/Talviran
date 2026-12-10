@@ -22,8 +22,11 @@ import httpx
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.api.v1.research import _with_source_conflicts
+from app.modules.evidence import service as evidence_service
 from app.modules.evidence.models import EvidenceBundle, EvidenceMember
 from app.modules.identity import service as identity_service
+from app.modules.market.conflicts import open_conflicts
 from app.modules.market.connectors.dbnomics_macro.mapping import MacroObservationCandidate
 from app.modules.market.connectors.frankfurter_fx.mapping import FxRateCandidate
 from app.modules.market.models import (
@@ -54,6 +57,7 @@ from app.modules.monitoring.models import (
     MonitoringRuleVersion,
     RuleEvaluation,
 )
+from app.modules.policy.allowed_output_type import AllowedOutputType
 from app.modules.research import service as research_service
 from app.modules.research.crypto import DEK_BYTES, LocalKeyWrapper
 from app.modules.rights.models import RightsGrant, RightsProfile
@@ -248,6 +252,72 @@ async def test_a_correction_after_a_conflict_publishes_only_through_reconciliati
         )
     ).scalars().all()
     assert list(decisions) == ["ACCEPTED", "CONFLICT", "ACCEPTED"]
+
+
+async def test_an_open_conflict_is_shown_with_the_fact_until_a_correction_closes_it(
+    db_session: AsyncSession,
+) -> None:
+    """G07 "show conflict": while the BoE value disagrees, the Evidence
+    panel's item for the published fact and the chat answer citing it both
+    say so. Frankfurter's licence allows display, so its rate is quoted;
+    BoE's test profile grants no display, so its value is not. Once BoE's
+    corrected value agrees, nothing is shown on the new version or the old."""
+    frankfurter = await _rights(db_session, "frankfurter.fx")
+    db_session.add(RightsGrant(rights_profile_id=frankfurter, action="display",
+                               permission_state="ALLOW"))
+    boe = await _rights(db_session, "boe.fx-rates")
+    boe_artifact = await _artifact(db_session, source_code="boe",
+                                   dataset_code="fx-daily-spot-rates")
+    t0 = dt.datetime(2026, 9, 22, 17, 0, tzinfo=dt.UTC)
+
+    first = await _fx(db_session, source="frankfurter", rate="1.3350", rights=frankfurter,
+                      artifact=await _artifact(db_session, source_code="frankfurter",
+                                               dataset_code="rates"), at=t0)
+    fact_id = first.reconciliation.accepted_fact_id
+    assert fact_id is not None
+    assert await open_conflicts(db_session, [fact_id]) == {}
+
+    await _fx(db_session, source="boe", rate="0.7491", rights=boe, artifact=boe_artifact,
+              at=t0 + dt.timedelta(hours=1))
+
+    conflict = (await open_conflicts(db_session, [fact_id]))[fact_id]
+    assert conflict.differing_fields == ("rate",)
+    assert {(s.source_name, s.value is not None) for s in conflict.statements} == {
+        ("frankfurter", True), ("boe", False)
+    }
+
+    bundle = EvidenceBundle(purpose_type="RESEARCH_ANSWER", knowledge_time=t0, status="READY")
+    db_session.add(bundle)
+    await db_session.flush()
+    db_session.add(EvidenceMember(evidence_bundle_id=bundle.id, kind="FACT",
+                                  accepted_fact_id=fact_id))
+    await db_session.flush()
+
+    items = await evidence_service.get_evidence_bundle_items(db_session, bundle_id=bundle.id)
+    assert items is not None
+    notice = items[0].source_conflict
+    assert notice is not None
+    assert notice.startswith("Sources disagree on the exchange rate for 22 Sep 2026:")
+    assert "frankfurter gives rate 1.3350" in notice
+    assert "boe gives a different value (not shown" in notice
+    assert "0.7491" not in notice
+
+    answer = await _with_source_conflicts(
+        db_session,
+        evidence_service.ResearchAnswer(
+            text="GBP/USD was 1.3350 on 22 September 2026 [1].", facts=None, citations=[],
+            note=None, allowed_output_type=AllowedOutputType.FACTUAL_EVIDENCE,
+            evidence_bundle_id=bundle.id,
+        ),
+    )
+    assert answer.text.startswith("GBP/USD was 1.3350")
+    assert answer.text.endswith(f"**Sources disagree:** {notice}")
+
+    fixed = await _fx(db_session, source="boe", rate="1.3349", rights=boe,
+                      artifact=boe_artifact, at=t0 + dt.timedelta(hours=2))
+    new_fact_id = fixed.reconciliation.accepted_fact_id
+    assert new_fact_id is not None
+    assert await open_conflicts(db_session, [fact_id, new_fact_id]) == {}
 
 
 # ---------------------------------------------------------------------------

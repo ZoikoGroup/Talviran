@@ -108,6 +108,9 @@ class EvidenceItemOut(BaseModel):
     permitted_use: str | None
     document_title: str | None
     text: str | None
+    #: Which sources currently disagree about this fact, and what each says;
+    #: null when nothing disputes it (TAL-GAP-001 G07).
+    source_conflict: str | None = None
 
 
 class EvidenceOut(BaseModel):
@@ -529,6 +532,29 @@ def _with_unanswered_parts(
     )
 
 
+async def _with_source_conflicts(
+    db: AsyncSession, answer: evidence_service.ResearchAnswer
+) -> evidence_service.ResearchAnswer:
+    """Ends the text with any open disagreement between sources behind a
+    fact the answer cites (market.conflicts). Added after AI composition,
+    like _with_unanswered_parts, so a model rewrite can't drop it, and
+    stored with the message so a reopened chat still shows it. Before this,
+    a CONFLICT was only a database row and the answer presented the last
+    reconciled value as undisputed (TAL-GAP-001 G07, plan item 1.9)."""
+    if answer.evidence_bundle_id is None:
+        return answer
+    items = await evidence_service.get_evidence_bundle_items(
+        db, bundle_id=answer.evidence_bundle_id
+    )
+    notices = list(dict.fromkeys(i.source_conflict for i in items or [] if i.source_conflict))
+    if not notices:
+        return answer
+    return dataclasses.replace(
+        answer,
+        text=f"{answer.text.rstrip()}\n\n**Sources disagree:** {' '.join(notices)}",
+    )
+
+
 async def compose_and_persist_research_answer(
     db: AsyncSession,
     *,
@@ -584,6 +610,7 @@ async def compose_and_persist_research_answer(
         model=model,
     )
     answer = _with_unanswered_parts(answer)
+    answer = await _with_source_conflicts(db, answer)
 
     assistant_message = await research_service.append_message(
         db,
@@ -744,6 +771,7 @@ async def get_research_evidence(
                 permitted_use=i.permitted_use,
                 document_title=i.document_title,
                 text=i.text,
+                source_conflict=i.source_conflict,
             )
             for i in detail.items
         ],
