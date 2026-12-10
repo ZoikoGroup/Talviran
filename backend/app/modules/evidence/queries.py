@@ -94,8 +94,24 @@ async def search_chunks_by_vector(
     filtering, for callers that want raw nearest-neighbour results (e.g.
     a UI that shows a confidence score itself).
     """
+    scored = await search_scored_chunks_by_vector(
+        session, query_embedding=query_embedding, limit=limit, max_distance=max_distance
+    )
+    return [chunk for chunk, _ in scored]
+
+
+async def search_scored_chunks_by_vector(
+    session: AsyncSession,
+    *,
+    query_embedding: list[float],
+    limit: int = 10,
+    max_distance: float | None = None,
+) -> list[tuple[DocumentChunk, float]]:
+    """search_chunks_by_vector with each chunk's cosine distance, closest
+    first - for a caller that weighs one candidate against another."""
+    distance = DocumentChunk.embedding.cosine_distance(query_embedding)
     stmt = (
-        select(DocumentChunk)
+        select(DocumentChunk, distance.label("distance"))
         .join(
             ParsedDocumentVersion,
             ParsedDocumentVersion.id == DocumentChunk.parsed_document_version_id,
@@ -106,9 +122,9 @@ async def search_chunks_by_vector(
             DocumentVersion.status != STATUS_DOCUMENT_VERSION_WITHDRAWN,
             ParsedDocumentVersion.extraction_quality.not_in([QUALITY_FAILED, QUALITY_QUARANTINED]),
         )
-        .order_by(DocumentChunk.embedding.cosine_distance(query_embedding))
+        .order_by(distance)
         .limit(limit)
     )
     if max_distance is not None:
-        stmt = stmt.where(DocumentChunk.embedding.cosine_distance(query_embedding) <= max_distance)
-    return list((await session.execute(stmt)).scalars().all())
+        stmt = stmt.where(distance <= max_distance)
+    return [(row[0], float(row[1])) for row in (await session.execute(stmt)).all()]

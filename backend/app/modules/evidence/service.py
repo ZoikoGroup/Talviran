@@ -83,7 +83,7 @@ from app.modules.evidence.models import (
     EvidenceMember,
     ParsedDocumentVersion,
 )
-from app.modules.evidence.pipeline.embed import search_chunks_by_semantic_query
+from app.modules.evidence.pipeline.embed import search_scored_chunks_by_semantic_query
 from app.modules.evidence.queries import search_chunks_by_text
 from app.modules.market.change_detection import DetectedChange, NoChangeDetected, detect_change
 from app.modules.market.freshness import STATE_CURRENT, compute_freshness
@@ -1267,24 +1267,36 @@ _MIN_LEXICAL_MATCH_RANK = 0.15
 _MARKET_STRUCTURE_ANCHOR = "gilt-edged market makers introduction"
 
 
-#: How many relevant chunks a document search considers. Only one is
-#: answered from, but the closest is not always readable: "How does the DMO
-#: calculate gilt redemption yields?" ranked yldconv.pdf's worked-example
+#: How many relevant chunks a semantic document search considers. Only one
+#: is answered from, but the closest is not always readable: "How does the
+#: DMO calculate gilt redemption yields?" ranked yldconv.pdf's worked-example
 #: table titled "Calculating nominal redemption yields" first, so the reply
-#: could only point at a table (found live 2026-12-10). Every candidate has
-#: already cleared the relevance bar, so taking a slightly further prose
-#: chunk over a nearer table never admits an unrelated one.
+#: could only point at a table (found live 2026-12-10).
 _CANDIDATE_CHUNKS = 5
 
+#: How much further (cosine distance) than the closest chunk a prose chunk
+#: may be and still be preferred over it. Without a bound, production
+#: (before the DMO's formulae paper was loaded) skipped four yield tables
+#: and answered the yield question from an unrelated GEMM Guidebook page
+#: about IT links, and the inflation question from the DMO's postal address
+#: (found live 2026-12-10). Measured the same day against the real corpus:
+#: relevant prose sits within 0.02 of the closest chunk (or is the closest);
+#: unrelated pages behind a run of tables sit 0.045-0.148 further. 0.03
+#: sits in the gap.
+_MAX_PROSE_PREFERENCE_DISTANCE = 0.03
 
-def _prefer_prose(chunks: Sequence[DocumentChunk]) -> DocumentChunk:
-    """The closest chunk that reads as prose; the closest chunk of all when
-    every candidate is a data table (that one still gets the honest
-    "open the citation" reply)."""
-    for chunk in chunks:
+
+def _prefer_prose(scored: Sequence[tuple[DocumentChunk, float]]) -> DocumentChunk:
+    """The closest chunk that reads as prose, if it is nearly as close as
+    the closest chunk of all; otherwise the closest chunk (a table still
+    gets the honest "open the citation" reply)."""
+    closest, best = scored[0]
+    for chunk, distance in scored:
+        if distance - best > _MAX_PROSE_PREFERENCE_DISTANCE:
+            break
         if not _looks_like_a_data_table(chunk.text_content.strip()):
             return chunk
-    return chunks[0]
+    return closest
 
 
 def _looks_like_a_data_table(text: str) -> bool:
@@ -1346,10 +1358,10 @@ async def _document_backed_fallback_reply(
     empty-evidence path in this module.
     """
     settings = get_settings()
-    chunks: list[DocumentChunk] = []
+    scored: list[tuple[DocumentChunk, float]] = []
     if http is not None and settings.gemini_api_key:
         try:
-            chunks = await search_chunks_by_semantic_query(
+            scored = await search_scored_chunks_by_semantic_query(
                 session,
                 query_text=query_text,
                 http=http,
@@ -1358,18 +1370,16 @@ async def _document_backed_fallback_reply(
                 max_distance=_MAX_SEMANTIC_MATCH_DISTANCE,
             )
         except GeminiEmbeddingError:
-            chunks = []
-    if not chunks:
-        chunks = await search_chunks_by_text(
-            session,
-            query_text=query_text,
-            limit=_CANDIDATE_CHUNKS,
-            min_rank=_MIN_LEXICAL_MATCH_RANK,
-        )
+            scored = []
+    if scored:
+        return await _excerpt_answer(session, query_text, _prefer_prose(scored))
+
+    chunks = await search_chunks_by_text(
+        session, query_text=query_text, limit=1, min_rank=_MIN_LEXICAL_MATCH_RANK
+    )
     if not chunks:
         return None
-
-    return await _excerpt_answer(session, query_text, _prefer_prose(chunks))
+    return await _excerpt_answer(session, query_text, chunks[0])
 
 
 async def _document_backed_market_structure_reply(
