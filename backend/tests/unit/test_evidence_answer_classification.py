@@ -14,6 +14,7 @@ from app.modules.api.v1.research import (
 from app.modules.evidence.service import (
     SEED_GILT_ISIN,
     FactTable,
+    _is_about_request,
     _is_advice,
     _is_closing,
     _is_gilt_inventory_query,
@@ -566,3 +567,14 @@ def test_ranking_superlative_guard_rejects_unrequested_rankings() -> None:
     )
 
 
+
+
+def test_a_question_about_talvrin_itself_is_answered_not_dropped() -> None:
+    for q in ("what is talvrin", "What is Talvrin?", "who are you", "what are you?",
+              "hi, what is this app", "tell me about talvrin", "what does talvrin do",
+              "what's talvrin"):
+        assert _is_about_request(q), q
+    # Data questions that merely mention Talvrin keep their own routing.
+    for q in ("what is talvrin's latest gilt price", "what is the price of AAPL",
+              "what is accrued interest", "who is the issuer of this gilt"):
+        assert not _is_about_request(q), q

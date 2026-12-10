@@ -476,6 +476,20 @@ _CLOSING_PRIMARY_RE = re.compile(
     re.I,
 )
 _CLOSING_MODIFIER_RE = re.compile(rf"^\s*(?:(?:{_CLOSING_MODIFIER_PART})\s*)+$", re.I)
+# A question about Talvrin itself ("what is talvrin", "who are you"). Found
+# in local testing 2026-12-10: it fell through to "doesn't yet have
+# reconciled data covering this question", which reads as a broken product.
+# Whole-message only, like the greeting: "what is talvrin's latest gilt
+# price" is a data question and must not stop here.
+_ABOUT_PATTERN = re.compile(
+    r"^\s*(?:(?:hi|hello|hey)[,!.]?\s+)?"
+    r"(?:what(?:'s| is| are)\s+(?:talvrin|you|this(?: app| platform| tool| site)?)"
+    r"|who(?:'s| is| are)\s+(?:talvrin|you)"
+    r"|what does talvrin do"
+    r"|tell me about (?:talvrin|yourself|this (?:app|platform|tool)))"
+    r"\s*[?!.]*\s*$",
+    re.I,
+)
 
 
 def _is_advice(text: str) -> bool:
@@ -484,6 +498,10 @@ def _is_advice(text: str) -> bool:
 
 def _is_help_request(text: str) -> bool:
     return bool(_HELP_PATTERN.search(text))
+
+
+def _is_about_request(text: str) -> bool:
+    return bool(_ABOUT_PATTERN.match(text))
 
 
 def _is_greeting(text: str) -> bool:
@@ -974,6 +992,26 @@ def _closing_reply() -> ResearchAnswer:
             "You're welcome! Come back anytime you want to check a gilt's "
             "terms or price, the BoE yield curve, or how accrued interest "
             "works."
+        ),
+        facts=None,
+        citations=[],
+        note=None,
+        allowed_output_type=AllowedOutputType.NEUTRAL_EDUCATION,
+        evidence_bundle_id=None,
+    )
+
+
+def _about_reply() -> ResearchAnswer:
+    # Deterministic, like the greeting: there are no accepted facts to
+    # ground an AI call on for a question about the product itself.
+    return ResearchAnswer(
+        text=(
+            "Talvrin is a research and monitoring platform for UK and US public "
+            "markets. It answers questions with source-linked facts and "
+            "reproducible calculations: every figure comes from a named source, "
+            "and you can open the evidence behind each answer. You can also set "
+            "alerts that watch a value for you.\n\n"
+            f"Right now I can answer from real, reconciled data on:\n\n{_CAPABILITY_SUMMARY}"
         ),
         facts=None,
         citations=[],
@@ -3974,6 +4012,8 @@ async def _dispatch_answer(
         answer = _closing_reply()
     elif _is_help_request(query_text):
         answer = _help_reply()
+    elif _is_about_request(query_text):
+        answer = _about_reply()
     elif (historical_cutoff := _mentioned_historical_cutoff(query_text)) is not None:
         # Checked before every other keyword branch: a historical question
         # ("what did Talvrin know on 15 September 2026?") can still mention
