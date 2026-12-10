@@ -140,8 +140,19 @@ def _matches_some_value(claimed: float, allowed: list[float]) -> bool:
     )
 
 
+def _text_numbers(text: str) -> list[float]:
+    """Every decimal written in a document excerpt, times of day excluded."""
+    return [
+        float(m.group(0).replace(",", ""))
+        for m in _DECIMAL_NUMBER_PATTERN.finditer(_TIME_OF_DAY_PATTERN.sub(" ", text))
+    ]
+
+
 def _numeric_claim_failures(
-    text: str, *, item_values: Sequence[Mapping[str, object]]
+    text: str,
+    *,
+    item_values: Sequence[Mapping[str, object]],
+    item_texts: Sequence[str] = (),
 ) -> list[str]:
     if not item_values:
         return []
@@ -154,6 +165,12 @@ def _numeric_claim_failures(
         if index < 1 or index > len(item_values):
             continue  # out-of-range already reported by _citation_failures
         allowed = _numeric_leaves(item_values[index - 1])
+        if not item_values[index - 1] and index <= len(item_texts):
+            # A document span has no structured value: what it supports is
+            # the excerpt itself. Without this, every decimal quoted from a
+            # document ("an assumed inflation rate of 0.03") was rejected,
+            # and the answer fell back to the raw page (found 2026-12-10).
+            allowed = _text_numbers(item_texts[index - 1])
         claim_window = _TIME_OF_DAY_PATTERN.sub(" ", claim_window)
         for number_match in _DECIMAL_NUMBER_PATTERN.finditer(claim_window):
             claimed = float(number_match.group(0).replace(",", ""))
@@ -440,7 +457,7 @@ def validate_response(
     item_texts: Sequence[str] = (),
 ) -> ValidationResult:
     reasons = _citation_failures(text, evidence_item_count=evidence_item_count)
-    reasons += _numeric_claim_failures(text, item_values=item_values)
+    reasons += _numeric_claim_failures(text, item_values=item_values, item_texts=item_texts)
     reasons += _completion_failures(text, finish_reason=finish_reason)
     reasons += _perimeter_failures(text)
     reasons += _frequency_failures(text)

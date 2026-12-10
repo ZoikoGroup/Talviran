@@ -23,6 +23,15 @@ YIELD_CONVENTIONS_PDF_URL = "https://www.dmo.gov.uk/media/ftjpyv1z/yldconv.pdf"
 # government bond market", dated 20/09/21 - the most recent edition found
 # via a live search of dmo.gov.uk, not guessed or assumed current.
 GEMM_GUIDEBOOK_PDF_URL = "https://dmo.gov.uk/media/22bbjndz/guidebook200921.pdf"
+# "Formulae for Calculating Gilt Prices from Yields", 4th edition, 18 Dec
+# 2024 - the DMO's written price/yield, dividend and accrued-interest
+# methodology. yldconv.pdf above holds only its worked-example tables, so
+# without this paper "how does the DMO calculate redemption yields?" could
+# only point at a table (found live 2026-12-10). Listed as the current
+# edition on dmo.gov.uk/publications/gilt-market/formulae-and-examples/,
+# fetched live with this client's User-Agent (200, application/pdf,
+# 366,414 bytes, 29 pages of extractable text) the same day.
+YIELD_FORMULAE_PDF_URL = "https://www.dmo.gov.uk/media/334d05fo/yldeqns_v4.pdf"
 
 # Same reasoning as boe_yield_curve/client.py's _USER_AGENT: an honest,
 # self-identifying UA, not a spoofed browser string - this is what a real
@@ -39,6 +48,12 @@ async def fetch_yield_conventions_pdf(client: httpx.AsyncClient) -> httpx.Respon
 async def fetch_gemm_guidebook_pdf(client: httpx.AsyncClient) -> httpx.Response:
     return await client.get(
         GEMM_GUIDEBOOK_PDF_URL, timeout=30.0, headers={"User-Agent": _USER_AGENT}
+    )
+
+
+async def fetch_yield_formulae_pdf(client: httpx.AsyncClient) -> httpx.Response:
+    return await client.get(
+        YIELD_FORMULAE_PDF_URL, timeout=30.0, headers={"User-Agent": _USER_AGENT}
     )
 
 
