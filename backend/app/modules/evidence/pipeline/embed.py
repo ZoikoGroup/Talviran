@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.evidence.embeddings.gemini_client import embed_text
 from app.modules.evidence.models import DocumentChunk, DocumentVersion, ParsedDocumentVersion
-from app.modules.evidence.queries import search_chunks_by_vector
+from app.modules.evidence.queries import search_chunks_by_vector, search_scored_chunks_by_vector
 from app.modules.rights.engine import RightsDecision, evaluate_action
 
 
@@ -77,5 +77,21 @@ async def search_chunks_by_semantic_query(
     """
     query_embedding = await embed_text(http, text=query_text, api_key=api_key)
     return await search_chunks_by_vector(
+        session, query_embedding=query_embedding, limit=limit, max_distance=max_distance
+    )
+
+
+async def search_scored_chunks_by_semantic_query(
+    session: AsyncSession,
+    *,
+    query_text: str,
+    http: httpx.AsyncClient,
+    api_key: str,
+    limit: int = 10,
+    max_distance: float | None = None,
+) -> list[tuple[DocumentChunk, float]]:
+    """search_chunks_by_semantic_query with each chunk's cosine distance."""
+    query_embedding = await embed_text(http, text=query_text, api_key=api_key)
+    return await search_scored_chunks_by_vector(
         session, query_embedding=query_embedding, limit=limit, max_distance=max_distance
     )
