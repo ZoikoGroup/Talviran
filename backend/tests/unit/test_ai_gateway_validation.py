@@ -118,6 +118,30 @@ def test_wrong_number_is_still_caught_against_a_decimal_string_value() -> None:
     assert any("51.20" in reason for reason in result.failure_reasons)
 
 
+_INFLATION_SPAN = (
+    "w = 1 / (1 + pi) ^ 1/2\n"
+    "pi = The assumed annual inflation rate (decimal) = 0.03.\n"
+)
+
+
+def test_a_decimal_quoted_from_a_document_excerpt_is_supported() -> None:
+    # A document span has no structured value; the excerpt is the evidence.
+    text = "The DMO assumes an annual inflation rate of 0.03 for these gilts. [1]"
+    result = validate_response(
+        text, evidence_item_count=1, item_values=({},), item_texts=(_INFLATION_SPAN,)
+    )
+    assert result.is_valid, result.failure_reasons
+
+
+def test_a_decimal_not_in_the_document_excerpt_is_still_caught() -> None:
+    text = "The DMO assumes an annual inflation rate of 0.05 for these gilts. [1]"
+    result = validate_response(
+        text, evidence_item_count=1, item_values=({},), item_texts=(_INFLATION_SPAN,)
+    )
+    assert not result.is_valid
+    assert any("0.05" in reason for reason in result.failure_reasons)
+
+
 def test_values_nested_in_a_calculation_bundle_are_evidence_values() -> None:
     # gilt_risk_metrics_v1 stores its figures under value["outputs"],
     # alongside hashes, dates and ids that must not become "values".

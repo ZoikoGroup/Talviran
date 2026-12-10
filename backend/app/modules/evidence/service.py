@@ -1267,6 +1267,26 @@ _MIN_LEXICAL_MATCH_RANK = 0.15
 _MARKET_STRUCTURE_ANCHOR = "gilt-edged market makers introduction"
 
 
+#: How many relevant chunks a document search considers. Only one is
+#: answered from, but the closest is not always readable: "How does the DMO
+#: calculate gilt redemption yields?" ranked yldconv.pdf's worked-example
+#: table titled "Calculating nominal redemption yields" first, so the reply
+#: could only point at a table (found live 2026-12-10). Every candidate has
+#: already cleared the relevance bar, so taking a slightly further prose
+#: chunk over a nearer table never admits an unrelated one.
+_CANDIDATE_CHUNKS = 5
+
+
+def _prefer_prose(chunks: Sequence[DocumentChunk]) -> DocumentChunk:
+    """The closest chunk that reads as prose; the closest chunk of all when
+    every candidate is a data table (that one still gets the honest
+    "open the citation" reply)."""
+    for chunk in chunks:
+        if not _looks_like_a_data_table(chunk.text_content.strip()):
+            return chunk
+    return chunks[0]
+
+
 def _looks_like_a_data_table(text: str) -> bool:
     nonspace = [ch for ch in text if not ch.isspace()]
     if not nonspace:
@@ -1334,19 +1354,22 @@ async def _document_backed_fallback_reply(
                 query_text=query_text,
                 http=http,
                 api_key=settings.gemini_api_key.get_secret_value(),
-                limit=1,
+                limit=_CANDIDATE_CHUNKS,
                 max_distance=_MAX_SEMANTIC_MATCH_DISTANCE,
             )
         except GeminiEmbeddingError:
             chunks = []
     if not chunks:
         chunks = await search_chunks_by_text(
-            session, query_text=query_text, limit=1, min_rank=_MIN_LEXICAL_MATCH_RANK
+            session,
+            query_text=query_text,
+            limit=_CANDIDATE_CHUNKS,
+            min_rank=_MIN_LEXICAL_MATCH_RANK,
         )
     if not chunks:
         return None
 
-    return await _excerpt_answer(session, query_text, chunks[0])
+    return await _excerpt_answer(session, query_text, _prefer_prose(chunks))
 
 
 async def _document_backed_market_structure_reply(
