@@ -491,6 +491,30 @@ async def test_outside_tolerance_candidates_still_conflict(db_session: AsyncSess
     assert outcome.accepted_fact_id is None
 
 
+async def test_same_number_in_a_different_unit_never_agrees_within_tolerance(
+    db_session: AsyncSession,
+) -> None:
+    """Plan item 1.9 / V06: tolerance applies to the tolerance field only.
+    Two sources stating 44.645 where one means pounds and the other pence
+    (or one quotes GBP per USD) disagree, however close the numbers."""
+    subject_id = uuid.uuid4()
+    policy = replace(_POLICY, tolerance=Decimal("0.01"), tolerance_field="rate")
+
+    outcome = await reconcile_and_publish(
+        db_session, subject_type="FX_PAIR", subject_id=subject_id, metric_id="TEST_METRIC",
+        candidates=[
+            await _candidate(db_session, source_code="frankfurter", rate="44.645", unit="GBP"),
+            await _candidate(db_session, source_code="boe", rate="44.645", unit="GBX"),
+        ],
+        policy=policy, valid_range=_VALID_RANGE, knowledge_time=dt.datetime.now(dt.UTC),
+    )
+    await db_session.commit()
+
+    assert outcome.decision == "CONFLICT"
+    assert outcome.accepted_fact_id is None
+    assert "GBX" in outcome.reason and "GBP" in outcome.reason
+
+
 async def test_tolerance_never_activates_when_policy_leaves_it_unset(
     db_session: AsyncSession,
 ) -> None:
