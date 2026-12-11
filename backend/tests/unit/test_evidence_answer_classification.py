@@ -14,6 +14,7 @@ from app.modules.api.v1.research import (
 from app.modules.evidence.service import (
     SEED_GILT_ISIN,
     FactTable,
+    _is_about_request,
     _is_advice,
     _is_closing,
     _is_gilt_inventory_query,
@@ -41,6 +42,7 @@ from app.modules.evidence.service import (
     _mentions_yield_curve,
     _normalise_coupon_text,
     _prefers_document_explanation,
+    _uncovered_price_symbol,
 )
 
 ADVICE_QUERIES = [
@@ -566,3 +568,25 @@ def test_ranking_superlative_guard_rejects_unrequested_rankings() -> None:
     )
 
 
+
+
+def test_a_question_about_talvrin_itself_is_answered_not_dropped() -> None:
+    for q in ("what is talvrin", "What is Talvrin?", "who are you", "what are you?",
+              "hi, what is this app", "tell me about talvrin", "what does talvrin do",
+              "what's talvrin"):
+        assert _is_about_request(q), q
+    # Data questions that merely mention Talvrin keep their own routing.
+    for q in ("what is talvrin's latest gilt price", "what is the price of AAPL",
+              "what is accrued interest", "who is the issuer of this gilt"):
+        assert not _is_about_request(q), q
+
+
+def test_a_price_question_about_an_uncovered_large_cap_names_its_ticker() -> None:
+    assert _uncovered_price_symbol("how much is tesla trading at") == "TSLA"
+    assert _uncovered_price_symbol("What is the latest closing price of NVDA?") == "NVDA"
+    assert _uncovered_price_symbol("nvidia share price") == "NVDA"
+    # Fundamentals questions keep the "not connected" reply.
+    assert _uncovered_price_symbol("what is tesla's market cap") is None
+    assert _uncovered_price_symbol("nvidia earnings and valuation") is None
+    # Naming the company without asking for a price is not a price question.
+    assert _uncovered_price_symbol("tell me about nvidia") is None

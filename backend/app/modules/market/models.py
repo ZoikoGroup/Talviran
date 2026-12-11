@@ -156,6 +156,12 @@ class ReconciliationDecision(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     accepted_fact_id: Mapped[uuid.UUID | None] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("market.accepted_fact.id"), index=True, default=None
     )
+    # The period this decision was about, so an open CONFLICT can be tied to
+    # the fact for that same period (migration 0045; null on older rows).
+    valid_range: Mapped[Range[dt.datetime] | None] = mapped_column(TSTZRANGE, default=None)
+    # CONFLICT only: [{"source_code", "observation_id", "value"}] - what each
+    # source said, one entry per disagreeing source.
+    conflicting_values: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, default=None)
 
 
 class FactObservationLink(UUIDPrimaryKeyMixin, Base):

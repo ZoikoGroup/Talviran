@@ -27,7 +27,7 @@ import datetime as dt
 import uuid
 from typing import Any
 
-from sqlalchemy import ForeignKey, String
+from sqlalchemy import CheckConstraint, ForeignKey, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -53,6 +53,11 @@ def kill_switch_provider_code(provider_code: str) -> str:
 def kill_switch_model_code(model_id: uuid.UUID) -> str:
     return f"ai_gateway.model.{model_id}"
 
+
+
+#: task_type recorded on the forensic row of a query-interpretation call
+#: (ai_gateway/query_interpretation.py) - the one call allowed no bundle.
+TASK_QUERY_INTERPRETATION = "query_interpretation"
 
 class AIProvider(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     __tablename__ = "ai_provider"
@@ -99,7 +104,15 @@ class AIModelExecution(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     """
 
     __tablename__ = "ai_model_execution"
-    __table_args__ = {"schema": "ai_gateway"}
+    __table_args__ = (
+        # Only a query-interpretation call may lack an evidence bundle (it
+        # restates a question; it never writes an answer) - migration 0046.
+        CheckConstraint(
+            f"evidence_bundle_id IS NOT NULL OR task_type = '{TASK_QUERY_INTERPRETATION}'",
+            name="ck_ai_model_execution_grounded",
+        ),
+        {"schema": "ai_gateway"},
+    )
 
     task_type: Mapped[str] = mapped_column(String(32), index=True)
     provider_id: Mapped[uuid.UUID] = mapped_column(
@@ -113,7 +126,8 @@ class AIModelExecution(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     # (evidence) isn't guaranteed to be imported first in every process,
     # and this row must still exist forensically even if the bundle it
     # names is later purged (EVID-001 purge semantics).
-    evidence_bundle_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True))
+    # None only for TASK_QUERY_INTERPRETATION (see the CHECK above).
+    evidence_bundle_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
     request_started_at: Mapped[dt.datetime]
     response_received_at: Mapped[dt.datetime | None] = mapped_column(default=None)
     prompt_text: Mapped[str] = mapped_column(String())

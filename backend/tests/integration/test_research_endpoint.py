@@ -25,7 +25,7 @@ from app.core.config import get_settings
 from app.core.db import get_session
 from app.core.redis_client import get_redis
 from app.main import app
-from app.modules.ai_gateway.gateway import InvokeRejected, InvokeResult
+from app.modules.ai_gateway.gateway import InterpretResult, InvokeRejected, InvokeResult
 from app.modules.evidence.service import SEED_GILT_ISIN
 from app.modules.market.models import AcceptedFact
 from app.modules.market.pipeline.stages import METRIC_GILT_REFERENCE_TERMS
@@ -510,3 +510,124 @@ async def test_another_signed_in_user_cannot_read_someone_elses_evidence(
         await _signed_in(bob)
         got = await bob.get(f"/api/v1/research/{message_id}/evidence")
         assert got.status_code == 404
+
+
+# ------------------------------------------------------------------------------
+# Query interpretation (2026-12-10): a message the routing doesn't recognise,
+# or a follow-up, is restated by the AI Gateway and answered by the same
+# deterministic routing; with the Gateway unavailable nothing changes. The
+# Gateway call itself is covered in test_ai_gateway.py - here it is replaced,
+# so each test controls exactly what "the model" restated.
+
+_INTERPRET = "app.modules.api.v1.research.interpret_query"
+
+
+def _restated(question: str) -> AsyncMock:
+    return AsyncMock(return_value=InterpretResult(execution_id=uuid.uuid4(), question=question))
+
+
+async def _ask(client: AsyncClient, chat_id: str, query: str) -> dict[str, object]:
+    r = await client.post(
+        "/api/v1/research",
+        json={"conversation_id": chat_id, "query": query},
+        headers={"Idempotency-Key": str(uuid.uuid4())},
+    )
+    assert r.status_code == 201, r.text
+    body: dict[str, object] = r.json()
+    return body
+
+
+async def test_an_unrecognised_wording_is_restated_and_answered(
+    make_client: ClientFactory, db_session: AsyncSession
+) -> None:
+    await _seed_pdp_prerequisites(db_session)
+    interpret = _restated("What can you do?")
+    async with make_client() as client:
+        await _signed_in(client)
+        chat_id = await _new_chat(client)
+        with patch(_INTERPRET, interpret):
+            body = await _ask(client, chat_id, "hmm so what sort of stuff do you handle")
+
+        text = str(body["text"])
+        assert text.startswith('*Read as: "What can you do?"*')
+        assert "Right now I can answer" in text
+        interpret.assert_awaited_once()
+
+        messages = (await client.get(f"/api/v1/chats/{chat_id}")).json()["messages"]
+        # The chat keeps what the user actually typed.
+        assert messages[0]["content"] == "hmm so what sort of stuff do you handle"
+        assert messages[1]["content"].startswith("*Read as:")
+
+
+async def test_a_follow_up_is_read_with_the_earlier_turns(
+    make_client: ClientFactory, db_session: AsyncSession
+) -> None:
+    await _seed_pdp_prerequisites(db_session)
+    interpret = _restated("What can you do?")
+    async with make_client() as client:
+        await _signed_in(client)
+        chat_id = await _new_chat(client)
+        with patch(_INTERPRET, interpret):
+            await _ask(client, chat_id, "what can you do")
+            interpret.assert_not_awaited()  # recognised as typed: no AI call
+
+            body = await _ask(client, chat_id, "and the rest of it?")
+
+        interpret.assert_awaited_once()
+        assert interpret.await_args is not None
+        kwargs = interpret.await_args.kwargs
+        assert kwargs["message"] == "and the rest of it?"
+        history = [(t.role, t.text) for t in kwargs["history"]]
+        assert history[0] == ("user", "what can you do")
+        assert history[1][0] == "assistant"
+        assert len(history) == 2  # the message being answered is not history
+        assert str(body["text"]).startswith('*Read as: "What can you do?"*')
+
+
+async def test_with_the_gateway_unavailable_the_answer_is_unchanged(
+    make_client: ClientFactory, db_session: AsyncSession
+) -> None:
+    await _seed_pdp_prerequisites(db_session)
+    rejected = AsyncMock(return_value=InvokeRejected(reason="no PRODUCTION model"))
+    async with make_client() as client:
+        await _signed_in(client)
+        chat_id = await _new_chat(client)
+        with patch(_INTERPRET, rejected):
+            body = await _ask(client, chat_id, "hmm so what sort of stuff do you handle")
+
+    text = str(body["text"])
+    assert text.startswith('You asked: "hmm so what sort of stuff do you handle"')
+    assert "Read as" not in text
+
+
+async def test_a_restatement_that_still_matches_nothing_keeps_the_original_reply(
+    make_client: ClientFactory, db_session: AsyncSession
+) -> None:
+    await _seed_pdp_prerequisites(db_session)
+    interpret = _restated("What is the weather in London tomorrow?")
+    async with make_client() as client:
+        await _signed_in(client)
+        chat_id = await _new_chat(client)
+        with patch(_INTERPRET, interpret):
+            body = await _ask(client, chat_id, "weather in london tmrw?")
+
+    interpret.assert_awaited_once()
+    text = str(body["text"])
+    assert text.startswith('You asked: "weather in london tmrw?"')
+    assert "Read as" not in text
+
+
+async def test_greetings_and_advice_requests_are_never_sent_for_interpretation(
+    make_client: ClientFactory, db_session: AsyncSession
+) -> None:
+    await _seed_pdp_prerequisites(db_session)
+    interpret = _restated("What can you do?")
+    async with make_client() as client:
+        await _signed_in(client)
+        chat_id = await _new_chat(client)
+        with patch(_INTERPRET, interpret):
+            await _ask(client, chat_id, "hi")
+            advice = await _ask(client, chat_id, "should I buy it?")
+
+    interpret.assert_not_awaited()
+    assert "can't tell you whether to buy" in str(advice["text"])

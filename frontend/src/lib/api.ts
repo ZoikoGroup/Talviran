@@ -601,6 +601,9 @@ export interface EvidenceItem {
    * viewing it (export/redistribution/AI-composed use) - null when no
    * governing rights profile could be resolved at all. */
   permittedUse: string | null
+  /** Which sources currently disagree about this fact and what each says -
+   * null when nothing disputes it. */
+  sourceConflict: string | null
 }
 
 export interface EvidenceDetail {
@@ -624,6 +627,7 @@ interface EvidenceWire {
     effective_time: string | null
     source: string | null
     permitted_use: string | null
+    source_conflict?: string | null
   }[]
 }
 
@@ -642,6 +646,7 @@ export const getResearchEvidence = (messageId: string): Promise<EvidenceDetail> 
       effectiveTime: i.effective_time,
       source: i.source,
       permittedUse: i.permitted_use,
+      sourceConflict: i.source_conflict ?? null,
     })),
   }))
 

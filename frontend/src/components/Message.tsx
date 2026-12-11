@@ -191,6 +191,14 @@ function RawEvidence({ messageId }: { messageId: string }) {
             {item.permittedUse && (
               <div className="text-muted-foreground/50">{item.permittedUse}</div>
             )}
+            {item.sourceConflict && (
+              <div
+                role="status"
+                className="mt-0.5 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-amber-700 dark:text-amber-300"
+              >
+                {item.sourceConflict}
+              </div>
+            )}
           </div>
         ))}
       </div>

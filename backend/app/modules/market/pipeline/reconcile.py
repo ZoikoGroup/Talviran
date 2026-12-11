@@ -80,6 +80,19 @@ def _values_agree(a: dict[str, Any], b: dict[str, Any], policy: ReconciliationPo
     return abs(a_num - b_num) <= policy.tolerance
 
 
+def _conflicting_values(candidates: list[CandidateObservation]) -> list[dict[str, Any]]:
+    """What each source said, for a CONFLICT decision - kept so the
+    disagreement can be shown next to the value it disputes."""
+    return [
+        {
+            "source_code": c.source_code,
+            "observation_id": str(c.observation_id),
+            "value": c.value,
+        }
+        for c in candidates
+    ]
+
+
 def _representative_value(
     group: list[CandidateObservation], policy: ReconciliationPolicy
 ) -> dict[str, Any]:
@@ -195,7 +208,8 @@ async def reconcile_and_publish(
             reason = f"{len(groups)} disagreeing values across sources: {values}"
             decision = ReconciliationDecision(
                 subject_id=subject_id, metric_id=metric_id, decision=DECISION_CONFLICT,
-                reason=reason,
+                reason=reason, valid_range=valid_range,
+                conflicting_values=_conflicting_values(candidates),
             )
             session.add(decision)
             return ReconciliationOutcome(
@@ -225,7 +239,8 @@ async def reconcile_and_publish(
             reason = f"{len(groups)} disagreeing values across sources: {values}"
             decision = ReconciliationDecision(
                 subject_id=subject_id, metric_id=metric_id, decision=DECISION_CONFLICT,
-                reason=reason,
+                reason=reason, valid_range=valid_range,
+                conflicting_values=_conflicting_values(candidates),
             )
             session.add(decision)
             return ReconciliationOutcome(
@@ -289,6 +304,7 @@ async def reconcile_and_publish(
             decision=DECISION_NO_CHANGE,
             reason=reason,
             accepted_fact_id=current.id,
+            valid_range=valid_range,
         )
         session.add(decision)
         return ReconciliationOutcome(
@@ -353,6 +369,7 @@ async def reconcile_and_publish(
         decision=DECISION_ACCEPTED,
         reason=reason,
         accepted_fact_id=new_fact.id,
+        valid_range=valid_range,
     )
     session.add(decision)
 

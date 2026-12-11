@@ -9,6 +9,8 @@ lives here, so a third, fourth, fifth metric doesn't copy-paste it again.
 """
 
 import datetime as dt
+import hashlib
+import json
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -72,19 +74,38 @@ async def _gather_candidates(
                 SourceObservation.subject_id == subject_id,
                 SourceObservation.metric_id == metric_id,
                 SourceObservation.valid_from == valid_from,
+                Source.code != this_source_code,
             )
+            .order_by(SourceObservation.observed_at.desc(), SourceObservation.id.desc())
         )
     ).all()
 
-    candidates = [
-        CandidateObservation(observation_id=obs_id, source_code=code, value=raw_value)
-        for obs_id, raw_value, code in rows
-    ]
-    if not any(c.observation_id == this_observation_id for c in candidates):
-        # Defensive only - this observation was just flushed in this same
-        # transaction, so the query above should always see it too.
-        candidates.append(this_candidate)
+    # One candidate per source: each source's latest statement for the
+    # period. A source that revised its own value (see ingest_and_reconcile)
+    # keeps the earlier observation stored, but that earlier value is no
+    # longer what the source says - counting it would make a source disagree
+    # with itself. The source being ingested is represented by this very
+    # observation, which is its current statement even when it re-serves an
+    # older value.
+    candidates = [this_candidate]
+    seen_sources = {this_source_code}
+    for obs_id, raw_value, code in rows:
+        if code in seen_sources:
+            continue
+        seen_sources.add(code)
+        candidates.append(
+            CandidateObservation(observation_id=obs_id, source_code=code, value=raw_value)
+        )
     return candidates
+
+
+def _revision_key(semantic_observation_key: str, value: dict[str, Any]) -> str:
+    """The key a source's revised value for an already-observed period is
+    stored under: the period's own key plus the value, so each distinct
+    value a source states for the period is kept once and re-serving any of
+    them stays idempotent."""
+    raw = f"{semantic_observation_key}:{json.dumps(value, sort_keys=True, default=str)}"
+    return hashlib.sha256(raw.encode()).hexdigest()
 
 
 async def ingest_and_reconcile(
@@ -110,6 +131,22 @@ async def ingest_and_reconcile(
             )
         )
     ).scalar_one_or_none()
+
+    if existing is not None and existing.raw_value != value:
+        # The source now states a different value for a period it already
+        # gave us: a revision (a restated statistic, a corrected price). The
+        # key names the period, not the value, so reusing the stored row
+        # here silently dropped every revision and kept the old value
+        # published (found 2026-12-10, plan item 1.9 / V06). The original
+        # observation stays as it was; the revision is a new one.
+        semantic_observation_key = _revision_key(semantic_observation_key, value)
+        existing = (
+            await session.execute(
+                select(SourceObservation).where(
+                    SourceObservation.semantic_observation_key == semantic_observation_key
+                )
+            )
+        ).scalar_one_or_none()
 
     if existing is not None:
         observation_id = existing.id

@@ -1379,6 +1379,17 @@
             ],
             "title": "Source"
           },
+          "source_conflict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Conflict"
+          },
           "subject_type": {
             "anyOf": [
               {
