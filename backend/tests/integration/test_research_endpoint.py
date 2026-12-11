@@ -574,6 +574,7 @@ async def test_a_follow_up_is_read_with_the_earlier_turns(
             body = await _ask(client, chat_id, "and the rest of it?")
 
         interpret.assert_awaited_once()
+        assert interpret.await_args is not None
         kwargs = interpret.await_args.kwargs
         assert kwargs["message"] == "and the rest of it?"
         history = [(t.role, t.text) for t in kwargs["history"]]
