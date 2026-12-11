@@ -747,7 +747,8 @@ async def compose_and_persist_research_answer(
     answer = await _with_source_conflicts(db, answer)
     if read_as is not None:
         # Always say what was answered, so a misreading is visible at once.
-        answer = dataclasses.replace(answer, text=f'*Read as: "{read_as}"*\n\n{answer.text}')
+        # Bold, not italic: the chat renders only **bold** spans.
+        answer = dataclasses.replace(answer, text=f'**Read as:** "{read_as}"\n\n{answer.text}')
 
     assistant_message = await research_service.append_message(
         db,

@@ -549,14 +549,14 @@ async def test_an_unrecognised_wording_is_restated_and_answered(
             body = await _ask(client, chat_id, "hmm so what sort of stuff do you handle")
 
         text = str(body["text"])
-        assert text.startswith('*Read as: "What can you do?"*')
+        assert text.startswith('**Read as:** "What can you do?"')
         assert "Right now I can answer" in text
         interpret.assert_awaited_once()
 
         messages = (await client.get(f"/api/v1/chats/{chat_id}")).json()["messages"]
         # The chat keeps what the user actually typed.
         assert messages[0]["content"] == "hmm so what sort of stuff do you handle"
-        assert messages[1]["content"].startswith("*Read as:")
+        assert messages[1]["content"].startswith("**Read as:**")
 
 
 async def test_a_follow_up_is_read_with_the_earlier_turns(
@@ -581,7 +581,7 @@ async def test_a_follow_up_is_read_with_the_earlier_turns(
         assert history[0] == ("user", "what can you do")
         assert history[1][0] == "assistant"
         assert len(history) == 2  # the message being answered is not history
-        assert str(body["text"]).startswith('*Read as: "What can you do?"*')
+        assert str(body["text"]).startswith('**Read as:** "What can you do?"')
 
 
 async def test_with_the_gateway_unavailable_the_answer_is_unchanged(
