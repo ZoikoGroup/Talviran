@@ -130,6 +130,7 @@ from scripts._connector_registry import (
     ingest_treasury_curve_pilot,
     ingest_treasury_prices_live,
 )
+from scripts._monitoring_health import check_monitoring_health
 from scripts._ops_alert import send_ops_alert
 from scripts.load_documents import SOURCE_NAME as DOCUMENTS_SOURCE_NAME
 from scripts.load_documents import refresh_step as refresh_documents
@@ -620,6 +621,32 @@ async def check_freshness(factory: SessionFactory, *, now: dt.datetime) -> list[
     return problems
 
 
+# --- Monitoring health ------------------------------------------------------
+
+#: The monitoring worker heartbeats at the start of every sweep (every 30s
+#: by default). Five minutes allows for a slow sweep without missing an
+#: evaluator that has actually stopped.
+MONITORING_HEARTBEAT_MAX_STALENESS = dt.timedelta(minutes=5)
+#: Dead-lettered alert emails since roughly the previous run (runs are six
+#: hours apart), so each one is reported once or twice, not forever.
+MONITORING_DEAD_LETTER_LOOKBACK = dt.timedelta(hours=7)
+
+
+async def check_monitoring(factory: SessionFactory, *, now: dt.datetime) -> list[str]:
+    """V22: this job runs from its own timer, apart from the monitoring
+    worker's service, so it is an independent place to notice that the
+    evaluator stopped or that rules stopped being evaluated (and it already
+    emails ops). See scripts/_monitoring_health.py.
+    """
+    health = await check_monitoring_health(
+        factory,
+        max_heartbeat_staleness=MONITORING_HEARTBEAT_MAX_STALENESS,
+        dead_letter_lookback=MONITORING_DEAD_LETTER_LOOKBACK,
+        now=now,
+    )
+    return health.problems
+
+
 # --- Run --------------------------------------------------------------------
 
 
@@ -634,6 +661,11 @@ async def run_once() -> int:
     except Exception as exc:  # noqa: BLE001 - report it like any other problem
         traceback.print_exc()
         problems.append(f"Freshness check: {_describe(exc)}")
+    try:
+        problems += await check_monitoring(factory, now=dt.datetime.now(dt.UTC))
+    except Exception as exc:  # noqa: BLE001 - report it like any other problem
+        traceback.print_exc()
+        problems.append(f"Monitoring check: {_describe(exc)}")
 
     for warning in sources.warnings:
         print(f"WARN: {warning}", file=sys.stderr)

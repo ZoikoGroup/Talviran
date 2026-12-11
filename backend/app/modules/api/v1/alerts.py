@@ -13,6 +13,7 @@ from app.core.errors import ErrorCode, TalvrinAPIError
 from app.core.pagination import PageOut
 from app.modules.api.v1.deps import IdentityDep, SessionDep
 from app.modules.monitoring import service
+from app.modules.monitoring.models import Alert
 from app.modules.monitoring.schemas import AlertOut
 
 router = APIRouter(prefix="/alerts", tags=["monitoring"])
@@ -20,6 +21,24 @@ router = APIRouter(prefix="/alerts", tags=["monitoring"])
 
 def _not_found() -> TalvrinAPIError:
     return TalvrinAPIError(code=ErrorCode.NOT_FOUND, message="Not found.")
+
+
+async def _alerts_out(session: SessionDep, alerts: list[Alert]) -> list[AlertOut]:
+    details = await service.alert_details(session, alerts=alerts)
+    out = []
+    for alert in alerts:
+        d = details[alert.id]
+        out.append(
+            AlertOut.model_validate(alert).model_copy(
+                update={
+                    "email_delivery": d.email_delivery,
+                    "email_attempts": d.email_attempts,
+                    "corrected_value": d.corrected_value,
+                    "correction_explanation": d.correction_explanation,
+                }
+            )
+        )
+    return out
 
 
 @router.get("", response_model=PageOut[AlertOut])
@@ -37,7 +56,7 @@ async def list_alerts(
         limit=limit,
     )
     return PageOut[AlertOut](
-        items=[AlertOut.model_validate(row) for row in page.items],
+        items=await _alerts_out(session, list(page.items)),
         next_cursor=page.next_cursor,
         has_more=page.has_more,
     )
@@ -55,7 +74,7 @@ async def get_alert(
     )
     if alert is None:
         raise _not_found()
-    return AlertOut.model_validate(alert)
+    return (await _alerts_out(session, [alert]))[0]
 
 
 # A POST /trigger endpoint used to live here: it accepted a caller-supplied

@@ -140,10 +140,49 @@
             "title": "Alert Type",
             "type": "string"
           },
+          "corrected_value": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Corrected Value"
+          },
+          "correction_explanation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correction Explanation"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "email_attempts": {
+            "default": 0,
+            "title": "Email Attempts",
+            "type": "integer"
+          },
+          "email_delivery": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email Delivery"
           },
           "evaluation_id": {
             "format": "uuid",
@@ -180,6 +219,18 @@
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Observed Value",
             "type": "string"
+          },
+          "reassessment_correction_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reassessment Correction Id"
           },
           "rule_id": {
             "format": "uuid",
@@ -1960,6 +2011,33 @@
         "title": "MessageOut",
         "type": "object"
       },
+      "MonitoringHealthOut": {
+        "description": "V22: whether the evaluator process is alive, read from its heartbeat.\n`evaluator` is RUNNING, STOPPED (heartbeat too old) or NEVER_RAN.\nWhile it isn't RUNNING no rule is being evaluated, whatever each rule's\nown coverage_state last said.",
+        "properties": {
+          "evaluator": {
+            "title": "Evaluator",
+            "type": "string"
+          },
+          "last_heartbeat_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Heartbeat At"
+          }
+        },
+        "required": [
+          "evaluator",
+          "last_heartbeat_at"
+        ],
+        "title": "MonitoringHealthOut",
+        "type": "object"
+      },
       "OAuthProvidersOut": {
         "properties": {
           "google": {
@@ -3023,6 +3101,17 @@
       "RuleOut": {
         "description": "`id` is the stable rule id (MonitoringRule.id), not the current\nversion's own id - a rule is addressed the same way across every\nversion it's ever had, mirroring calculation_specification's own\nversioning discipline.",
         "properties": {
+          "coverage_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage State"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -3041,6 +3130,18 @@
             "format": "uuid",
             "title": "Id",
             "type": "string"
+          },
+          "last_evaluated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Evaluated At"
           },
           "metric_id": {
             "title": "Metric Id",
@@ -5663,6 +5764,27 @@
           }
         },
         "summary": "Create Rule",
+        "tags": [
+          "monitoring"
+        ]
+      }
+    },
+    "/api/v1/monitoring-rules/health": {
+      "get": {
+        "operationId": "monitoring_health_api_v1_monitoring_rules_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitoringHealthOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Monitoring Health",
         "tags": [
           "monitoring"
         ]

@@ -47,7 +47,7 @@ import uuid
 from dataclasses import dataclass
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.calculation.models import CalculationResult
@@ -130,6 +130,13 @@ def _evaluation_key(
         f"{knowledge_time.isoformat()}:{EVALUATOR_VERSION}"
     )
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _after(previous_at: dt.datetime | None) -> dt.datetime:
+    now = dt.datetime.now(dt.UTC)
+    if previous_at is not None and now <= previous_at:
+        return previous_at + dt.timedelta(microseconds=1)
+    return now
 
 
 async def _previous_evaluation(
@@ -268,7 +275,28 @@ async def evaluate_rule_version(
                 f"metric_id={rule_version.metric_id!r}"
             )
         )
+    return await _evaluate_value(
+        session,
+        rule_version=rule_version,
+        current=current,
+        trigger_type=trigger_type,
+        trigger_id=trigger_id,
+    )
 
+
+async def _evaluate_value(
+    session: AsyncSession,
+    *,
+    rule_version: MonitoringRuleVersion,
+    current: _ResolvedValue,
+    trigger_type: str,
+    trigger_id: uuid.UUID | None,
+) -> RuleEvaluationRecorded:
+    """The crossing state machine for one resolved value. Shared by the
+    normal "latest value" path and the catch-up path below, so a value
+    evaluated during catch-up is judged by exactly the same rules.
+    """
+    rule_version_id = rule_version.id
     current_value = current.value
     knowledge_time = current.knowledge_time
 
@@ -334,6 +362,10 @@ async def evaluate_rule_version(
         knowledge_time=knowledge_time,
         evaluator_version=EVALUATOR_VERSION,
         outcome=outcome,
+        # evaluated_at is what orders evaluations ("previous" above). Catch-up
+        # records several in one go, so never let one tie with, or sort
+        # before, the evaluation it was judged against.
+        evaluated_at=_after(previous.evaluated_at if previous is not None else None),
     )
     session.add(evaluation)
     await session.flush()
@@ -349,3 +381,120 @@ async def evaluate_rule_version(
     )
 
     return RuleEvaluationRecorded(rule_evaluation_id=evaluation.id, outcome=outcome)
+
+
+# Upper bound on how many missed values one call will replay. A backfill
+# larger than this is finished over the next sweeps (each call resumes from
+# the last value it evaluated), so the bound limits one sweep's work, never
+# what gets evaluated in the end.
+MAX_CATCH_UP_VALUES = 200
+
+TRIGGER_TYPE_CATCH_UP = "CATCH_UP"
+
+
+async def _last_evaluated_fact(
+    session: AsyncSession, *, rule_version_id: uuid.UUID
+) -> AcceptedFact | None:
+    previous = await _previous_evaluation(session, rule_version_id=rule_version_id)
+    if previous is None:
+        return None
+    input_row = (
+        await session.execute(
+            select(RuleEvaluationInput).where(
+                RuleEvaluationInput.rule_evaluation_id == previous.id,
+                RuleEvaluationInput.role == CURRENT_VALUE_ROLE,
+            )
+        )
+    ).scalar_one_or_none()
+    if input_row is None or input_row.accepted_fact_id is None:
+        return None
+    return await session.get(AcceptedFact, input_row.accepted_fact_id)
+
+
+async def evaluate_rule_version_catching_up(
+    session: AsyncSession,
+    *,
+    rule_version_id: uuid.UUID,
+    trigger_type: str,
+) -> list[RuleEvaluationRecorded] | RuleEvaluationSkipped:
+    """V22 ("restore and reconcile missed eligible evaluations"): evaluate
+    every value published since the last one this rule saw, oldest first,
+    then the latest value exactly as evaluate_rule_version does.
+
+    evaluate_rule_version alone only ever looks at the latest value. When
+    the evaluator was down, or one ingestion run backfilled several days at
+    once, a value in between could cross the threshold and cross back, and
+    that crossing was never evaluated at all - a silent missed alert.
+
+    Only accepted_fact-backed metrics have a gap to replay: a fact is
+    ordered by its valid date, the same order latest_accepted_fact uses, so
+    a late straggler for an earlier date is never replayed as "newer" (the
+    out-of-order rule in test_monitoring_rule_engine still holds).
+    Calculation-backed metrics keep latest-only evaluation.
+
+    A rule with no evaluation yet is not replayed from history: its first
+    evaluation is INITIAL_STATE on the latest value, as before. Each
+    replayed value is keyed by its own fact id, so values that share one
+    ingestion knowledge_time still get distinct evaluations, and replaying
+    after a crash is idempotent.
+    """
+    rule_version = await session.get(MonitoringRuleVersion, rule_version_id)
+    replayed: list[RuleEvaluationRecorded] = []
+    if (
+        rule_version is not None
+        and rule_version.status == STATUS_ARMED
+        and rule_version.predicate in (PREDICATE_CROSSES_ABOVE, PREDICATE_CROSSES_BELOW)
+        and rule_version.metric_id in SCALAR_VALUE_KEYS
+    ):
+        value_key = SCALAR_VALUE_KEYS[rule_version.metric_id]
+        last_fact = await _last_evaluated_fact(session, rule_version_id=rule_version_id)
+        latest = await latest_accepted_fact(
+            session, subject_id=rule_version.subject_id, metric_id=rule_version.metric_id
+        )
+        if last_fact is not None and latest is not None:
+            missed = (
+                await session.execute(
+                    select(AcceptedFact)
+                    .where(
+                        AcceptedFact.subject_id == rule_version.subject_id,
+                        AcceptedFact.metric_id == rule_version.metric_id,
+                        AcceptedFact.status == "ACTIVE",
+                        func.lower(AcceptedFact.valid_range)
+                        > func.lower(last_fact.valid_range),
+                        AcceptedFact.id != latest.id,
+                    )
+                    .order_by(func.lower(AcceptedFact.valid_range))
+                    .limit(MAX_CATCH_UP_VALUES)
+                )
+            ).scalars().all()
+            for fact in missed:
+                assert fact.knowledge_range.lower is not None  # our own rows always set this
+                replayed.append(
+                    await _evaluate_value(
+                        session,
+                        rule_version=rule_version,
+                        current=_ResolvedValue(
+                            value=Decimal(str(fact.value[value_key])),
+                            knowledge_time=fact.knowledge_range.lower,
+                            kind=RULE_INPUT_KIND_FACT,
+                            accepted_fact_id=fact.id,
+                            calculation_result_id=None,
+                        ),
+                        trigger_type=TRIGGER_TYPE_CATCH_UP,
+                        trigger_id=fact.id,
+                    )
+                )
+                # evaluated_at orders evaluations; flush so the next replayed
+                # value sees this one as "previous".
+                await session.flush()
+            if len(missed) == MAX_CATCH_UP_VALUES:
+                # More remain: stop here, before the latest value, so the
+                # next sweep resumes from the last replayed one in order.
+                return replayed
+
+    latest_result = await evaluate_rule_version(
+        session, rule_version_id=rule_version_id, trigger_type=trigger_type, trigger_id=None
+    )
+    if isinstance(latest_result, RuleEvaluationSkipped):
+        return replayed or latest_result
+    return [*replayed, latest_result]
