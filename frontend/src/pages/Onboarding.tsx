@@ -33,7 +33,7 @@ const COUNTRIES: [string, string][] = [
   ['AU', 'Australia'], ['CA', 'Canada'], ['ZA', 'South Africa'], ['OT', 'Other'],
 ]
 const ASSET_CLASSES: [string, string, string][] = [
-  ['uk_gilts', 'UK Gilts', 'DMO & Tradeweb prices'],
+  ['uk_gilts', 'UK Gilts', 'DMO terms & BoE curve'],
   ['us_treasuries', 'US Treasuries', 'Treasury securities'],
   ['yield_curves', 'Yield curves', 'BoE & US Treasury curves'],
   ['fx', 'FX', 'BoE & ECB reference rates'],

@@ -592,8 +592,9 @@ async def _try_ai_composed_text(
     if answer.evidence_bundle_id is None:
         return answer
 
-    if answer.facts is not None and answer.facts.title.startswith("Onboarded UK gilts"):
-        # Inventory answers are already a complete, deterministic list; a
+    if evidence_service.is_inventory_answer(answer):
+        # Inventory answers (gilts, US Treasuries, or both) are already a
+        # complete, deterministic list; a
         # model summarising a 70-row table can drop rows or state a wrong
         # count (the 205-query battery's 2040s answer claimed "two distinct
         # issues" for a 13-row decade). Keep the rule-based inventory text
