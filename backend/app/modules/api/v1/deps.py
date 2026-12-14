@@ -39,6 +39,10 @@ async def current_identity(
         raise TalvrinAPIError(
             code=ErrorCode.UNAUTHENTICATED, message="Not signed in."
         )
+    # For core.errors' denied-lookup audit (V25): a 404 on an ID route is
+    # recorded against who asked, on this request's own session.
+    request.state.identity = identity
+    request.state.db = db
     return identity
 
 

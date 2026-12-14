@@ -27,6 +27,10 @@ returns the cached body before `_handler` (where every permission check
 lives) ever runs. Folding account_id into `scope` makes that collision
 structurally impossible — two tenants now write into disjoint key spaces no
 matter what Idempotency-Key value or body either of them chooses.
+
+Within one account the replay still skips `_handler`, so it rechecks the
+one thing that can change under a stored answer: whether its sources still
+allow display (V26, item 1.11 - see withhold_if_not_displayable).
 """
 
 from __future__ import annotations
@@ -129,6 +133,31 @@ class EvidenceOut(BaseModel):
     purpose_type: str | None
     status: str | None
     items: list[EvidenceItemOut]
+    #: V26: set when a cited source no longer allows display; items is then
+    #: empty, never the protected values.
+    withheld_reason: str | None = None
+
+
+async def withhold_if_not_displayable(db: AsyncSession, out: ResearchOut) -> ResearchOut:
+    """V26 (item 1.11): a stored answer (a finished job, a replayed request)
+    is re-served only while every source behind it still allows display.
+    Otherwise the protected values - text, facts table, citations - are
+    replaced, never sent. The rule is the same one share links and exports
+    already apply (evidence_service.messages_permitting).
+    """
+    permitted = await evidence_service.messages_permitting(
+        db, message_ids=[out.message_id], action="display"
+    )
+    if permitted.get(out.message_id, True):
+        return out
+    return out.model_copy(
+        update={
+            "text": evidence_service.WITHHELD_FROM_DISPLAY,
+            "facts": None,
+            "citations": [],
+            "note": None,
+        }
+    )
 
 
 def _not_found() -> TalvrinAPIError:
@@ -835,6 +864,14 @@ async def create_research_answer(
     except IdempotencyConflictError as exc:
         raise TalvrinAPIError(code=ErrorCode.CONFLICT, message=str(exc)) from exc
 
+    if result.replayed and result.status_code == status.HTTP_201_CREATED:
+        # The stored response is a cache of protected values (kept 24h):
+        # recheck display before replaying it (V26).
+        checked = await withhold_if_not_displayable(db, ResearchOut.model_validate(result.body))
+        await db.commit()
+        return JSONResponse(
+            status_code=result.status_code, content=checked.model_dump(mode="json")
+        )
     return JSONResponse(status_code=result.status_code, content=result.body)
 
 
@@ -887,10 +924,23 @@ async def get_research_evidence(
         raise _not_found()
 
     detail = await evidence_service.get_evidence_for_message(db, message_id=message_id)
+    displayable = (
+        await evidence_service.messages_permitting(
+            db, message_ids=[message_id], action="display"
+        )
+    ).get(message_id, True)
     await db.commit()
 
     if detail is None:
         return EvidenceOut(evidence_bundle_id=None, purpose_type=None, status=None, items=[])
+    if not displayable:
+        return EvidenceOut(
+            evidence_bundle_id=detail.evidence_bundle_id,
+            purpose_type=detail.purpose_type,
+            status=detail.status,
+            items=[],
+            withheld_reason=evidence_service.WITHHELD_FROM_DISPLAY,
+        )
 
     return EvidenceOut(
         evidence_bundle_id=detail.evidence_bundle_id,

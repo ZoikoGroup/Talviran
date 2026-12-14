@@ -116,13 +116,58 @@ class TalvrinAPIError(Exception):
         }
 
 
+#: Path parameters that are themselves secrets (a share-link or invitation
+#: token) - never written to the audit log.
+_SECRET_PATH_PARAMS = frozenset({"token"})
+
+DENIED_LOOKUP_EVENT = "access.denied_lookup"
+
+
+async def _audit_denied_lookup(request: Request) -> None:
+    """V25 (item 1.11): a signed-in caller asked for a specific id and got
+    "not found". Another account's id and an id that never existed give the
+    same response on purpose (RLS makes them indistinguishable), so every
+    such lookup is recorded: who asked, which route, which id - never any
+    content of the resource, and never a secret token. A pattern of these
+    from one principal is how id-guessing shows up in the audit trail.
+    Never fails the response it is attached to.
+    """
+    identity = getattr(request.state, "identity", None)
+    db = getattr(request.state, "db", None)
+    ids = {
+        k: str(v) for k, v in request.path_params.items() if k not in _SECRET_PATH_PARAMS
+    }
+    if identity is None or db is None or not ids:
+        return
+    route = getattr(request.scope.get("route"), "path", request.url.path)
+    try:
+        from app.modules.audit.service import record_event
+
+        await db.rollback()
+        await record_event(
+            db,
+            event_type=DENIED_LOOKUP_EVENT,
+            actor_principal_id=identity.principal_id,
+            subject_type=route[:120],
+            subject_id=",".join(ids.values())[:200],
+            payload={"method": request.method, "route": route, "path_params": ids},
+        )
+        await db.commit()
+    except Exception:  # noqa: BLE001 - auditing must never break the response
+        _logger.exception("Could not record a denied lookup")
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(TalvrinAPIError)
-    async def _talvrin_error(_: Request, exc: TalvrinAPIError) -> JSONResponse:
+    async def _talvrin_error(request: Request, exc: TalvrinAPIError) -> JSONResponse:
+        if exc.code is ErrorCode.NOT_FOUND:
+            await _audit_denied_lookup(request)
         return JSONResponse(status_code=ERROR_STATUS[exc.code], content=exc.to_body())
 
     @app.exception_handler(StarletteHTTPException)
-    async def _http_exception(_: Request, exc: StarletteHTTPException) -> JSONResponse:
+    async def _http_exception(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        if exc.status_code == 404:
+            await _audit_denied_lookup(request)
         # Covers framework-raised HTTPExceptions our own code never
         # constructs directly — an unmatched route (404), a route matched
         # with the wrong HTTP method (405), etc. Uses exc.status_code as the

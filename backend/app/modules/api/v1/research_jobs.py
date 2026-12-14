@@ -22,7 +22,12 @@ from pydantic import BaseModel, Field
 
 from app.core.errors import ErrorCode, TalvrinAPIError
 from app.modules.api.v1.deps import DekDep, IdentityDep, SessionDep
-from app.modules.api.v1.research import CitationOut, FactTableOut, ResearchOut
+from app.modules.api.v1.research import (
+    CitationOut,
+    FactTableOut,
+    ResearchOut,
+    withhold_if_not_displayable,
+)
 from app.modules.identity import service as identity_service
 from app.modules.research import jobs_service
 from app.modules.research import service as research_service
@@ -100,6 +105,9 @@ async def create_research_job(
     )
     if existing is not None:
         return _job_out(existing, dek=dek)
+    if not await jobs_service.conversation_visible(db, conversation_id=body.conversation_id):
+        # Same 404 as any other id the caller can't see (V25/V28).
+        raise _not_found()
 
     try:
         await enforce_quota_limit(
@@ -156,7 +164,12 @@ async def get_research_job(
     await db.commit()
     if job is None:
         raise _not_found()
-    return _job_out(job, dek=dek)
+    out = _job_out(job, dek=dek)
+    if out.result is not None:
+        # A finished job keeps its answer; recheck display on every read (V26).
+        out = out.model_copy(update={"result": await withhold_if_not_displayable(db, out.result)})
+        await db.commit()
+    return out
 
 
 @router.post("/research/jobs/{job_id}/cancel", response_model=ResearchJobOut)
