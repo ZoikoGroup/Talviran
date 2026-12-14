@@ -263,7 +263,11 @@ def test_a_timeout_with_no_message_still_says_what_happened() -> None:
 
 
 def _stub_run(
-    monkeypatch: pytest.MonkeyPatch, *, pages: list[str], stale: list[str]
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    pages: list[str],
+    stale: list[str],
+    monitoring: list[str] | None = None,
 ) -> list[dict[str, object]]:
     from scripts import run_ingestion_worker as worker
 
@@ -276,6 +280,9 @@ def _stub_run(
     async def check_freshness(factory: object, *, now: dt.datetime) -> list[str]:
         return list(stale)
 
+    async def check_monitoring(factory: object, *, now: dt.datetime) -> list[str]:
+        return list(monitoring or [])
+
     alerts: list[dict[str, object]] = []
 
     async def send_ops_alert(**kwargs: object) -> bool:
@@ -286,6 +293,7 @@ def _stub_run(
     monkeypatch.setattr(worker, "run_sources", run_sources)
     monkeypatch.setattr(worker, "reprice", reprice)
     monkeypatch.setattr(worker, "check_freshness", check_freshness)
+    monkeypatch.setattr(worker, "check_monitoring", check_monitoring)
     monkeypatch.setattr(worker, "send_ops_alert", send_ops_alert)
     return alerts
 
@@ -314,3 +322,14 @@ async def test_a_clean_run_sends_no_email(monkeypatch: pytest.MonkeyPatch) -> No
     alerts = _stub_run(monkeypatch, pages=[], stale=[])
     assert await run_once() == 0
     assert alerts == []
+
+
+async def test_a_dead_monitoring_evaluator_is_paged(monkeypatch: pytest.MonkeyPatch) -> None:
+    # V22: the refresh job runs apart from the monitoring worker, so it is
+    # where a stopped evaluator gets noticed and emailed.
+    from scripts.run_ingestion_worker import run_once
+
+    dead = "Monitoring evaluator 'monitoring-worker-1' is DEAD - last heartbeat 2h ago"
+    alerts = _stub_run(monkeypatch, pages=[], stale=[], monitoring=[dead])
+    assert await run_once() == 1
+    assert alerts[0]["problems"] == [dead]

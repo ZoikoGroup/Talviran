@@ -36,6 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.uuid7 import new_uuid7
 from app.modules.research import crypto
+from app.modules.research.service import NotFound
 
 STATUS_QUEUED = "QUEUED"
 STATUS_RUNNING = "RUNNING"
@@ -120,6 +121,16 @@ async def find_existing_job(
     return _row_to_job(row) if row is not None else None
 
 
+async def conversation_visible(session: AsyncSession, *, conversation_id: uuid.UUID) -> bool:
+    """Whether the conversation exists for the RLS-scoped caller."""
+    return (
+        await session.execute(
+            text("SELECT 1 FROM research.conversation WHERE id = :cid"),
+            {"cid": conversation_id},
+        )
+    ).first() is not None
+
+
 async def create_job(
     session: AsyncSession,
     *,
@@ -134,6 +145,13 @@ async def create_job(
     """Does not commit - callers commit together with whatever audit/quota
     bookkeeping belongs in the same transaction (get_session's own
     contract: "callers commit explicitly")."""
+    # V25/V28 (item 1.11): the conversation must be the caller's own. The
+    # foreign key below is checked by Postgres without row-level security,
+    # so without this another account's conversation id was accepted (201)
+    # while an unknown id failed (500) - an oracle for which ids exist.
+    if not await conversation_visible(session, conversation_id=conversation_id):
+        raise NotFound(f"conversation {conversation_id}")
+
     job_id = new_uuid7()
     encrypted_query = crypto.encrypt(
         dek, query, aad=crypto.conversation_aad(conversation_id)

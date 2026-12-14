@@ -384,3 +384,53 @@ async def test_another_signed_in_user_cannot_delete_someone_elses_rule(
         still_there = await client_a.get(f"/api/v1/monitoring-rules/{rule_id}")
         assert still_there.status_code == 200, still_there.text
         assert still_there.json()["status"] == "ARMED"
+
+
+async def test_health_reports_whether_the_evaluator_is_running(
+    make_client: ClientFactory, db_session: AsyncSession
+) -> None:
+    """V22: the UI's "monitoring is paused" banner reads this. It comes from
+    the evaluator's heartbeat, read by the API process - never from the
+    evaluator reporting on itself.
+    """
+    from app.modules.monitoring.heartbeat import EVALUATOR_WORKER_ID
+    from app.modules.monitoring.models import EvaluatorHeartbeat
+
+    await _seed_pdp_prerequisites(db_session)
+
+    async with make_client() as client:
+        await _signed_in(client)
+        never = await client.get("/api/v1/monitoring-rules/health")
+        assert never.status_code == 200, never.text
+        assert never.json() == {"evaluator": "NEVER_RAN", "last_heartbeat_at": None}
+
+        heartbeat = EvaluatorHeartbeat(
+            worker_id=EVALUATOR_WORKER_ID,
+            last_heartbeat_at=dt.datetime.now(dt.UTC) - dt.timedelta(hours=2),
+        )
+        db_session.add(heartbeat)
+        await db_session.commit()
+        stopped = await client.get("/api/v1/monitoring-rules/health")
+        assert stopped.json()["evaluator"] == "STOPPED"
+        assert stopped.json()["last_heartbeat_at"] is not None
+
+        heartbeat.last_heartbeat_at = dt.datetime.now(dt.UTC)
+        await db_session.commit()
+        running = await client.get("/api/v1/monitoring-rules/health")
+        assert running.json()["evaluator"] == "RUNNING"
+
+        # A rule that has never been evaluated says so, rather than claiming
+        # it is healthy.
+        created = await client.post(
+            "/api/v1/monitoring-rules",
+            json={
+                "metric_id": METRIC_UK_GILT_NOMINAL_SPOT_CURVE,
+                "predicate": "CROSSES_ABOVE",
+                "threshold_value": "5.0",
+                "tenor_years": "10",
+            },
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["coverage_state"] is None
+        listed = await client.get("/api/v1/monitoring-rules")
+        assert [r["coverage_state"] for r in listed.json()["items"]] == [None]

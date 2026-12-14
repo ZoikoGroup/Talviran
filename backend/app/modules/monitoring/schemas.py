@@ -21,6 +21,16 @@ class AlertOut(BaseModel):
     evidence_bundle_id: UUID | None
     status: str
     created_at: dt.datetime
+    #: V24: None when no email applies; DELIVERED, RETRYING or DEAD_LETTER.
+    #: `status` is the in-app state, which an email outage never changes.
+    email_delivery: str | None = None
+    email_attempts: int = 0
+    #: V23: set when the value this alert was based on was later materially
+    #: corrected. The alert itself is never rewritten - observed_value stays
+    #: what was known when it fired; these say what it was corrected to.
+    reassessment_correction_id: UUID | None = None
+    corrected_value: Decimal | None = None
+    correction_explanation: str | None = None
 
 
 class RuleIn(BaseModel):
@@ -60,3 +70,17 @@ class RuleOut(BaseModel):
     notify_email: str | None
     effective_from: dt.datetime
     created_at: dt.datetime
+    #: V22: HEALTHY, AT_RISK, LAPSED or SUSPENDED; None until first evaluated.
+    coverage_state: str | None = None
+    last_evaluated_at: dt.datetime | None = None
+
+
+class MonitoringHealthOut(BaseModel):
+    """V22: whether the evaluator process is alive, read from its heartbeat.
+    `evaluator` is RUNNING, STOPPED (heartbeat too old) or NEVER_RAN.
+    While it isn't RUNNING no rule is being evaluated, whatever each rule's
+    own coverage_state last said.
+    """
+
+    evaluator: str
+    last_heartbeat_at: dt.datetime | None

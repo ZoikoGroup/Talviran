@@ -40,6 +40,7 @@ import sys
 
 from app.core.db import get_session_factory
 from app.modules.monitoring.heartbeat import EvaluatorDead, EvaluatorUnknown, check_evaluator_health
+from scripts._monitoring_health import check_monitoring_health
 
 DEFAULT_MAX_STALENESS = dt.timedelta(seconds=90)
 
@@ -63,7 +64,22 @@ async def check_once(*, worker_id: str, max_staleness: dt.timedelta) -> int:
         return 1
 
     print(f"OK: evaluator {result.worker_id!r} last heartbeat at {result.last_heartbeat_at}")
-    return 0
+    return await _check_coverage(max_staleness=max_staleness)
+
+
+async def _check_coverage(*, max_staleness: dt.timedelta) -> int:
+    """Per-rule coverage (V22) - a live heartbeat doesn't prove every rule
+    is still being evaluated (a rule can keep failing to resolve a value).
+    """
+    health = await check_monitoring_health(
+        get_session_factory(),
+        max_heartbeat_staleness=max_staleness,
+        dead_letter_lookback=dt.timedelta(hours=1),
+    )
+    for problem in health.problems:
+        print(f"PAGE: {problem}", file=sys.stderr)
+    print(f"Checked coverage for {health.rules_checked} armed rule(s).")
+    return 1 if health.problems else 0
 
 
 async def run(

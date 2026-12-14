@@ -10,7 +10,7 @@ specifically so it is directly testable against the real test database,
 exactly like every other monitoring integration test exercises its real
 functions rather than mocking them.
 
-The crash itself is simulated by making the first deliver_alert call in a
+The crash itself is simulated by making the first deliver_in_app call in a
 sweep raise, then rolling the session back before "restarting" (a fresh
 sweep_account call). This is an honest proxy for a hard process crash, not
 a shortcut: a real crash drops the connection and Postgres server-side
@@ -40,7 +40,7 @@ from app.modules.market.pipeline.curve_ingest import (
     SUBJECT_TYPE_YIELD_CURVE_POINT,
     curve_point_subject_id,
 )
-from app.modules.monitoring.delivery import deliver_alert as real_deliver_alert
+from app.modules.monitoring.delivery import deliver_in_app as real_deliver_in_app
 from app.modules.monitoring.models import (
     PREDICATE_CROSSES_ABOVE,
     STATUS_ALERT_DELIVERED,
@@ -195,20 +195,18 @@ async def test_crash_mid_sweep_then_resume_is_exactly_once_per_rule(
     await _act_as(db_session, account_id=account_id, principal_id=principal_id)
 
     # Simulate the evaluator process dying mid-sweep: the FIRST call to
-    # deliver_alert (whichever rule the sweep reaches first - the ARMED
+    # deliver_in_app (whichever rule the sweep reaches first - the ARMED
     # rule_versions query makes no ordering guarantee) raises instead of
     # completing, as if the process had been killed right there.
     call_count = {"n": 0}
 
-    async def _flaky_deliver_alert(
-        session: AsyncSession, *, alert_id: uuid.UUID, recipient_email: str | None = None
-    ) -> object:
+    async def _flaky_deliver_in_app(session: AsyncSession, *, alert_id: uuid.UUID) -> object:
         call_count["n"] += 1
         if call_count["n"] == 1:
             raise RuntimeError("simulated evaluator crash mid-sweep")
-        return await real_deliver_alert(session, alert_id=alert_id, recipient_email=recipient_email)
+        return await real_deliver_in_app(session, alert_id=alert_id)
 
-    monkeypatch.setattr(worker_module, "deliver_alert", _flaky_deliver_alert)
+    monkeypatch.setattr(worker_module, "deliver_in_app", _flaky_deliver_in_app)
 
     with pytest.raises(RuntimeError, match="simulated evaluator crash"):
         await worker_module._sweep_account(
@@ -224,8 +222,8 @@ async def test_crash_mid_sweep_then_resume_is_exactly_once_per_rule(
     await db_session.rollback()
 
     # "Restart": a fresh RLS context (a real restart gets a brand-new
-    # connection too). _flaky_deliver_alert stays installed rather than
-    # being swapped back to real_deliver_alert here - it already delegates
+    # connection too). _flaky_deliver_in_app stays installed rather than
+    # being swapped back to real_deliver_in_app here - it already delegates
     # to the real function for every call past the first, and re-patching
     # to the raw function would silently disconnect call_count from the
     # resumed sweep's deliveries, making the "exactly 3 calls total"

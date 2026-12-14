@@ -37,17 +37,29 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import ErrorCode, TalvrinAPIError
 from app.core.pagination import Page, paginate_by_id
 from app.modules.identity.service import apply_rls_context
+from app.modules.market.models import AcceptedFact, CorrectionEvent
 from app.modules.market.pipeline.curve_ingest import (
     SUBJECT_TYPE_YIELD_CURVE_POINT,
     curve_point_subject_id,
 )
 from app.modules.market.pipeline.equity_ingest import METRIC_EQUITY_EOD_PRICE
+from app.modules.monitoring.delivery import email_delivery_state
+from app.modules.monitoring.heartbeat import (
+    EVALUATOR_WORKER_ID,
+    EvaluatorDead,
+    EvaluatorHealthy,
+    check_evaluator_health,
+)
 from app.modules.monitoring.models import (
     PREDICATE_CROSSES_ABOVE,
     PREDICATE_CROSSES_BELOW,
     STATUS_ARMED,
     SUBJECT_TYPE_INSTRUMENT,
+    TRANSPORT_EMAIL,
     Alert,
+    AlertDeliveryAttempt,
+    EvaluatorHeartbeat,
+    MonitoringCoverage,
     MonitoringRule,
     MonitoringRuleVersion,
 )
@@ -62,9 +74,39 @@ MONITORING_RULES_READ_CAPABILITY = "monitoring.rules.read"
 MONITORING_RULES_CREATE_CAPABILITY = "monitoring.rules.create"
 
 
+# The worker heartbeats at the start of every sweep (every 30s by default).
+# The UI says monitoring has stopped once the heartbeat is older than this -
+# long enough that one slow sweep doesn't flicker the banner.
+EVALUATOR_STOPPED_AFTER = dt.timedelta(minutes=5)
+
+EVALUATOR_RUNNING = "RUNNING"
+EVALUATOR_STOPPED = "STOPPED"
+EVALUATOR_NEVER_RAN = "NEVER_RAN"
+
+
 @dataclass(frozen=True)
 class RuleRejected:
     reason: str
+
+
+@dataclass(frozen=True)
+class AlertDetails:
+    email_delivery: str | None
+    email_attempts: int
+    corrected_value: Decimal | None
+    correction_explanation: str | None
+
+
+@dataclass(frozen=True)
+class RuleCoverage:
+    coverage_state: str
+    last_evaluated_at: dt.datetime | None
+
+
+@dataclass(frozen=True)
+class EvaluatorStatus:
+    evaluator: str
+    last_heartbeat_at: dt.datetime | None
 
 
 async def _enforce_access(
@@ -300,3 +342,110 @@ async def delete_my_rule(
     version.status = STATUS_RETIRED
     await session.flush()
     return True
+
+
+async def alert_details(
+    session: AsyncSession, *, alerts: list[Alert]
+) -> dict[uuid.UUID, AlertDetails]:
+    """Email delivery state (V24) and correction details (V23) for alerts
+    the caller has already read under RLS.
+    """
+    from app.modules.monitoring.rule_engine import SCALAR_VALUE_KEYS
+
+    if not alerts:
+        return {}
+    attempts = (
+        await session.execute(
+            select(AlertDeliveryAttempt).where(
+                AlertDeliveryAttempt.alert_id.in_([a.id for a in alerts]),
+                AlertDeliveryAttempt.transport == TRANSPORT_EMAIL,
+            )
+        )
+    ).scalars().all()
+    by_alert: dict[uuid.UUID, list[AlertDeliveryAttempt]] = {}
+    for attempt in attempts:
+        by_alert.setdefault(attempt.alert_id, []).append(attempt)
+
+    correction_ids = {
+        a.reassessment_correction_id for a in alerts if a.reassessment_correction_id
+    }
+    corrections: dict[uuid.UUID, tuple[Decimal | None, str]] = {}
+    for event in (
+        (
+            await session.execute(
+                select(CorrectionEvent).where(CorrectionEvent.id.in_(correction_ids))
+            )
+        ).scalars().all()
+        if correction_ids else []
+    ):
+        new_fact = await session.get(AcceptedFact, event.new_fact_id)
+        value_key = SCALAR_VALUE_KEYS.get(event.metric_id)
+        corrected = (
+            Decimal(str(new_fact.value[value_key]))
+            if new_fact is not None and value_key is not None and value_key in new_fact.value
+            else None
+        )
+        corrections[event.id] = (corrected, event.explanation)
+
+    details: dict[uuid.UUID, AlertDetails] = {}
+    for alert in alerts:
+        emails = by_alert.get(alert.id, [])
+        corrected_value, explanation = (
+            corrections.get(alert.reassessment_correction_id, (None, None))
+            if alert.reassessment_correction_id else (None, None)
+        )
+        details[alert.id] = AlertDetails(
+            email_delivery=email_delivery_state(emails),
+            email_attempts=len(emails),
+            corrected_value=corrected_value,
+            correction_explanation=explanation,
+        )
+    return details
+
+
+async def rule_coverage(
+    session: AsyncSession, *, rule_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, RuleCoverage]:
+    if not rule_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(MonitoringCoverage).where(MonitoringCoverage.rule_id.in_(rule_ids))
+        )
+    ).scalars().all()
+    return {
+        row.rule_id: RuleCoverage(
+            coverage_state=row.coverage_state,
+            last_evaluated_at=row.last_successful_evaluation_at,
+        )
+        for row in rows
+    }
+
+
+async def evaluator_status(
+    session: AsyncSession, *, principal_id: uuid.UUID, account_id: uuid.UUID
+) -> EvaluatorStatus:
+    """V22's "UI reports degraded coverage" when the evaluator stops. Read
+    here, by the API process - never reported by the evaluator about itself.
+    """
+    await _enforce_access(
+        session,
+        principal_id=principal_id,
+        account_id=account_id,
+        capability_code=MONITORING_RULES_READ_CAPABILITY,
+    )
+    result = await check_evaluator_health(
+        session, worker_id=EVALUATOR_WORKER_ID, max_staleness=EVALUATOR_STOPPED_AFTER
+    )
+    if isinstance(result, EvaluatorHealthy):
+        return EvaluatorStatus(EVALUATOR_RUNNING, result.last_heartbeat_at)
+    if isinstance(result, EvaluatorDead):
+        last = (
+            await session.execute(
+                select(EvaluatorHeartbeat.last_heartbeat_at).where(
+                    EvaluatorHeartbeat.worker_id == EVALUATOR_WORKER_ID
+                )
+            )
+        ).scalar_one_or_none()
+        return EvaluatorStatus(EVALUATOR_STOPPED, last)
+    return EvaluatorStatus(EVALUATOR_NEVER_RAN, None)

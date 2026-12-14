@@ -700,6 +700,8 @@ interface RuleWire {
   notify_email: string | null
   effective_from: string
   created_at: string
+  coverage_state?: string | null
+  last_evaluated_at?: string | null
 }
 
 export interface Rule {
@@ -715,6 +717,9 @@ export interface Rule {
   notifyEmail: string | null
   effectiveFrom: string
   createdAt: string
+  /** HEALTHY, AT_RISK, LAPSED or SUSPENDED; null until first evaluated. */
+  coverageState: string | null
+  lastEvaluatedAt: string | null
 }
 
 const toRule = (r: RuleWire): Rule => ({
@@ -730,6 +735,8 @@ const toRule = (r: RuleWire): Rule => ({
   notifyEmail: r.notify_email,
   effectiveFrom: r.effective_from,
   createdAt: r.created_at,
+  coverageState: r.coverage_state ?? null,
+  lastEvaluatedAt: r.last_evaluated_at ?? null,
 })
 
 export interface CreateRuleInput {
@@ -770,6 +777,17 @@ export const listRules = (cursor?: string): Promise<Page<Rule>> =>
   }))
 
 
+export interface MonitoringHealth {
+  /** RUNNING, STOPPED or NEVER_RAN - read from the evaluator's heartbeat. */
+  evaluator: string
+  lastHeartbeatAt: string | null
+}
+
+export const getMonitoringHealth = (): Promise<MonitoringHealth> =>
+  apiFetch<{ evaluator: string; last_heartbeat_at: string | null }>(
+    '/api/v1/monitoring-rules/health'
+  ).then((h) => ({ evaluator: h.evaluator, lastHeartbeatAt: h.last_heartbeat_at }))
+
 export const deleteRule = (ruleId: string): Promise<void> =>
   apiFetch<void>(`/api/v1/monitoring-rules/${encodeURIComponent(ruleId)}`, {
     method: 'DELETE',
@@ -788,6 +806,11 @@ interface AlertWire {
   evidence_bundle_id: string | null
   status: string
   created_at: string
+  email_delivery?: string | null
+  email_attempts?: number
+  reassessment_correction_id?: string | null
+  corrected_value?: string | null
+  correction_explanation?: string | null
 }
 
 export interface Alert {
@@ -801,6 +824,13 @@ export interface Alert {
   knowledgeTime: string
   status: string
   createdAt: string
+  /** null when no email applies; DELIVERED, RETRYING or DEAD_LETTER. */
+  emailDelivery: string | null
+  emailAttempts: number
+  /** Set when the value behind this alert was later corrected. */
+  correctionId: string | null
+  correctedValue: string | null
+  correctionExplanation: string | null
 }
 
 const toAlert = (a: AlertWire): Alert => ({
@@ -814,6 +844,11 @@ const toAlert = (a: AlertWire): Alert => ({
   knowledgeTime: a.knowledge_time,
   status: a.status,
   createdAt: a.created_at,
+  emailDelivery: a.email_delivery ?? null,
+  emailAttempts: a.email_attempts ?? 0,
+  correctionId: a.reassessment_correction_id ?? null,
+  correctedValue: a.corrected_value ?? null,
+  correctionExplanation: a.correction_explanation ?? null,
 })
 
 export const listAlerts = (cursor?: string): Promise<Page<Alert>> =>

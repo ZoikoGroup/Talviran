@@ -166,7 +166,9 @@ async def test_delivering_with_a_recipient_email_also_attempts_email_transport(
 ) -> None:
     sent_to: list[str] = []
 
-    def _fake_send(to_email: str, subject: str, html_content: str) -> bool:
+    def _fake_send(
+        to_email: str, subject: str, html_content: str, *, idempotency_key: str | None = None
+    ) -> bool:
         sent_to.append(to_email)
         return True
 

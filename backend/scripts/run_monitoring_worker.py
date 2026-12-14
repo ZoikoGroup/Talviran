@@ -17,6 +17,18 @@ user, so it iterates every identity.account and applies that account's
 own RLS context before touching its rules - the same per-tenant iteration
 shape any RLS-based multi-tenant background job needs, not a special case.
 
+Each rule is handled in three committed steps, so a crash between any two
+loses nothing and duplicates nothing (V21):
+  1. evaluate - every value since the last one this rule saw, oldest first
+     (rule_engine.evaluate_rule_version_catching_up), idempotent on
+     evaluation_key;
+  2. alert + in-app delivery - idempotent on evaluation_id;
+  3. email - a separate step after the alert is durable, retried with
+     backoff on later sweeps and dead-lettered after the last attempt (V24).
+The first sweep after the process starts also runs recover_account: it
+finishes any crossing whose alert was never created, and any alert never
+made visible in-app, because the process died between steps.
+
 Run once (a cron target):
 
     uv run python -m scripts.run_monitoring_worker
@@ -28,6 +40,7 @@ Run continuously with a heartbeat (what a real deployment would run):
 
 import argparse
 import asyncio
+import datetime as dt
 import sys
 import uuid
 
@@ -39,17 +52,65 @@ from app.modules.identity.models import Account, Principal
 from app.modules.identity.service import apply_rls_context
 from app.modules.monitoring.alerts import AlertCreated, create_alert_for_evaluation
 from app.modules.monitoring.coverage import record_successful_evaluation
-from app.modules.monitoring.delivery import deliver_alert
-from app.modules.monitoring.heartbeat import record_heartbeat
-from app.modules.monitoring.models import STATUS_ARMED, MonitoringRuleVersion
-from app.modules.monitoring.rule_engine import RuleEvaluationRecorded, evaluate_rule_version
+from app.modules.monitoring.delivery import alerts_awaiting_email, deliver_email, deliver_in_app
+from app.modules.monitoring.heartbeat import EVALUATOR_WORKER_ID, record_heartbeat
+from app.modules.monitoring.models import (
+    OUTCOME_INITIAL_STATE,
+    OUTCOME_MATCH,
+    STATUS_ALERT_CREATED,
+    STATUS_ARMED,
+    Alert,
+    MonitoringRuleVersion,
+    RuleEvaluation,
+)
+from app.modules.monitoring.rule_engine import (
+    RuleEvaluationSkipped,
+    evaluate_rule_version_catching_up,
+)
 
-WORKER_ID = "monitoring-worker-1"
+WORKER_ID = EVALUATOR_WORKER_ID
 TRIGGER_TYPE_SCHEDULED_SWEEP = "SCHEDULED_SWEEP"
+
+# How far back recover_account looks for a crossing that never got its
+# alert. A crash is noticed and restarted in minutes; a week is generous
+# without re-checking the whole history on every restart.
+RECOVERY_WINDOW = dt.timedelta(days=7)
+
+
+async def _resolve_recipient(
+    session: AsyncSession, *, rule_version: MonitoringRuleVersion, principal_id: uuid.UUID
+) -> str | None:
+    """An explicit per-rule notify_email (MON-001 §14) takes precedence;
+    otherwise the rule owner's own profile email, so offline alert delivery
+    still works for rules that never set one.
+    """
+    if rule_version.notify_email:
+        return rule_version.notify_email
+    owner_principal_id = rule_version.created_by_principal_id or principal_id
+    principal_row = await session.get(Principal, owner_principal_id)
+    if principal_row is not None and principal_row.email:
+        return principal_row.email
+    return None
+
+
+async def _commit(
+    session: AsyncSession, *, account_id: uuid.UUID, principal_id: uuid.UUID
+) -> None:
+    # Each commit ends the transaction that held app.account_id (it's
+    # is_local=true, transaction-scoped) - re-apply immediately after,
+    # every time, or the next RLS-scoped write silently affects zero rows
+    # instead of erroring (the exact bug found and fixed in
+    # monitoring/service.py earlier - same failure mode, same fix).
+    await session.commit()
+    await apply_rls_context(session, account_id=account_id, principal_id=principal_id)
 
 
 async def _sweep_account(
-    session: AsyncSession, *, account_id: uuid.UUID, principal_id: uuid.UUID
+    session: AsyncSession,
+    *,
+    account_id: uuid.UUID,
+    principal_id: uuid.UUID,
+    now: dt.datetime | None = None,
 ) -> int:
     await apply_rls_context(session, account_id=account_id, principal_id=principal_id)
     rule_versions = (
@@ -60,56 +121,119 @@ async def _sweep_account(
 
     processed = 0
     for rule_version in rule_versions:
-        evaluation = await evaluate_rule_version(
+        evaluations = await evaluate_rule_version_catching_up(
             session,
             rule_version_id=rule_version.id,
             trigger_type=TRIGGER_TYPE_SCHEDULED_SWEEP,
-            trigger_id=None,
         )
-        if not isinstance(evaluation, RuleEvaluationRecorded):
+        if isinstance(evaluations, RuleEvaluationSkipped):
             continue
-
-        # Each commit ends the transaction that held app.account_id (it's
-        # is_local=true, transaction-scoped) - re-apply immediately after,
-        # every time, or the next RLS-scoped write silently affects zero
-        # rows instead of erroring (the exact bug found and fixed in
-        # monitoring/service.py earlier - same failure mode, same fix).
-        await session.commit()
-        await apply_rls_context(session, account_id=account_id, principal_id=principal_id)
+        await _commit(session, account_id=account_id, principal_id=principal_id)
 
         await record_successful_evaluation(
-            session, rule_evaluation_id=evaluation.rule_evaluation_id
+            session,
+            rule_evaluation_id=evaluations[-1].rule_evaluation_id,
+            checked_at=now or dt.datetime.now(dt.UTC),
         )
-        alert = await create_alert_for_evaluation(
-            session, rule_evaluation_id=evaluation.rule_evaluation_id
-        )
-        if isinstance(alert, AlertCreated):
-            # An explicit per-rule notify_email (set when the alert was
-            # created, MON-001 §14) takes precedence; otherwise fall back to
-            # the account owner's own profile email, so offline alert
-            # delivery still works for rules that never set one explicitly.
-            recipient_email = rule_version.notify_email
-            if not recipient_email:
-                owner_principal_id = rule_version.created_by_principal_id or principal_id
-                if owner_principal_id:
-                    principal_row = await session.get(Principal, owner_principal_id)
-                    if principal_row and principal_row.email:
-                        recipient_email = principal_row.email
-
-            await deliver_alert(
-                session,
-                alert_id=alert.alert_id,
-                recipient_email=recipient_email,
+        new_alert_ids: list[uuid.UUID] = []
+        for evaluation in evaluations:
+            alert = await create_alert_for_evaluation(
+                session, rule_evaluation_id=evaluation.rule_evaluation_id
             )
+            if isinstance(alert, AlertCreated):
+                await deliver_in_app(session, alert_id=alert.alert_id)
+                new_alert_ids.append(alert.alert_id)
+        await _commit(session, account_id=account_id, principal_id=principal_id)
 
-        await session.commit()
-        await apply_rls_context(session, account_id=account_id, principal_id=principal_id)
+        if new_alert_ids:
+            recipient_email = await _resolve_recipient(
+                session, rule_version=rule_version, principal_id=principal_id
+            )
+            for alert_id in new_alert_ids:
+                await deliver_email(
+                    session, alert_id=alert_id, recipient_email=recipient_email, now=now
+                )
+                await _commit(session, account_id=account_id, principal_id=principal_id)
         processed += 1
 
+    await retry_emails(session, account_id=account_id, principal_id=principal_id, now=now)
     return processed
 
 
-async def sweep_once() -> int:
+async def retry_emails(
+    session: AsyncSession,
+    *,
+    account_id: uuid.UUID,
+    principal_id: uuid.UUID,
+    now: dt.datetime | None = None,
+) -> int:
+    """V24: one more EMAIL attempt for every alert whose retry is due.
+    deliver_email itself applies the backoff and the dead-letter limit.
+    """
+    attempted = 0
+    for alert in await alerts_awaiting_email(session, now=now):
+        rule_version = await session.get(MonitoringRuleVersion, alert.rule_version_id)
+        if rule_version is None:
+            continue
+        recipient_email = await _resolve_recipient(
+            session, rule_version=rule_version, principal_id=principal_id
+        )
+        if recipient_email is None:
+            continue
+        await deliver_email(session, alert_id=alert.id, recipient_email=recipient_email, now=now)
+        await _commit(session, account_id=account_id, principal_id=principal_id)
+        attempted += 1
+    return attempted
+
+
+async def recover_account(
+    session: AsyncSession,
+    *,
+    account_id: uuid.UUID,
+    principal_id: uuid.UUID,
+    now: dt.datetime | None = None,
+) -> int:
+    """V21/V22, run once when the process starts: finish what a previous
+    process left half-done. A MATCH/INITIAL_STATE evaluation committed in
+    step 1 but whose alert never committed in step 2 is normally picked up
+    by the next sweep re-evaluating the same value - but not if a newer
+    value arrived before the restart, because the sweep then evaluates
+    that newer value and never revisits the old one. That crossing must
+    still produce its alert. Returns how many alerts it created or
+    delivered.
+    """
+    await apply_rls_context(session, account_id=account_id, principal_id=principal_id)
+    moment = now or dt.datetime.now(dt.UTC)
+    orphaned = (
+        await session.execute(
+            select(RuleEvaluation.id)
+            .where(
+                RuleEvaluation.outcome.in_((OUTCOME_MATCH, OUTCOME_INITIAL_STATE)),
+                RuleEvaluation.evaluated_at >= moment - RECOVERY_WINDOW,
+                RuleEvaluation.id.not_in(select(Alert.evaluation_id)),
+            )
+            .order_by(RuleEvaluation.evaluated_at)
+        )
+    ).scalars().all()
+    recovered = 0
+    for evaluation_id in orphaned:
+        alert = await create_alert_for_evaluation(session, rule_evaluation_id=evaluation_id)
+        if isinstance(alert, AlertCreated):
+            await deliver_in_app(session, alert_id=alert.alert_id)
+            recovered += 1
+        await _commit(session, account_id=account_id, principal_id=principal_id)
+
+    undelivered = (
+        await session.execute(select(Alert.id).where(Alert.status == STATUS_ALERT_CREATED))
+    ).scalars().all()
+    for alert_id in undelivered:
+        await deliver_in_app(session, alert_id=alert_id)
+        recovered += 1
+    await _commit(session, account_id=account_id, principal_id=principal_id)
+    return recovered
+
+
+async def sweep_once(*, recover: bool = False) -> int:
     factory = get_session_factory()
     total = 0
     async with factory() as session:
@@ -131,6 +255,12 @@ async def sweep_once() -> int:
             ).scalar_one_or_none()
             if principal_id is None:
                 continue
+            if recover:
+                recovered = await recover_account(
+                    session, account_id=account_id, principal_id=principal_id
+                )
+                if recovered:
+                    print(f"Recovered {recovered} alert(s) for account {account_id}.")
             total += await _sweep_account(
                 session, account_id=account_id, principal_id=principal_id
             )
@@ -138,7 +268,7 @@ async def sweep_once() -> int:
 
 
 async def run(*, loop: bool, poll_seconds: float) -> int:
-    processed = await sweep_once()
+    processed = await sweep_once(recover=True)
     print(f"Swept {processed} rule evaluation(s).")
     if not loop:
         return 0

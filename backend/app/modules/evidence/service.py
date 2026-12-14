@@ -4631,6 +4631,16 @@ async def _bundles_rights_profile_ids(
     return out
 
 
+# V26 (item 1.11): shown in place of a stored answer whose source no longer
+# allows display - the chat, a finished research job, a replayed request and
+# the evidence panel all recheck at read time, never trusting what was
+# allowed when the answer was first composed.
+WITHHELD_FROM_DISPLAY = (
+    "This answer is no longer shown: a source it cites has withdrawn permission "
+    "to display its data in Talvrin."
+)
+
+
 async def messages_permitting(
     session: AsyncSession, *, message_ids: Sequence[uuid.UUID], action: RightsAction
 ) -> dict[uuid.UUID, bool]:

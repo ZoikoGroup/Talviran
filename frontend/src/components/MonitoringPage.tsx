@@ -17,7 +17,10 @@ import { cn } from '@/lib/utils'
 import {
   ApiError,
   type Alert as ApiAlert,
+  type MonitoringHealth,
   listAlerts,
+  listRules,
+  getMonitoringHealth,
   deleteRule,
 } from '@/lib/api'
 
@@ -117,10 +120,29 @@ function DirectionBadge({ predicate }: { predicate: string }) {
   )
 }
 
+// Coverage states that mean "this rule is not being evaluated on schedule".
+const DEGRADED_COVERAGE = new Set(['AT_RISK', 'LAPSED', 'SUSPENDED'])
+
+const EMAIL_LABEL: Record<string, { text: string; tone: string; title: string }> = {
+  RETRYING: {
+    text: 'Email retrying',
+    tone: 'bg-amber-500/10 text-amber-400',
+    title: 'The email provider failed. Talvrin will retry; the alert itself is shown here regardless.',
+  },
+  DEAD_LETTER: {
+    text: 'Email not delivered',
+    tone: 'bg-rose-500/10 text-rose-400',
+    title: 'Every email retry failed, so it will not be sent. The alert itself is shown here.',
+  },
+}
+
 export default function MonitoringPage({ onBack, initialRuleSymbol: _initialRuleSymbol }: MonitoringPageProps) {
   const navigate = useNavigate()
   const [tab, setTab] = useState<Tab>('active_alerts')
   const [backendAlerts, setBackendAlerts] = useState<ApiAlert[] | null>(null)
+  const [health, setHealth] = useState<MonitoringHealth | null>(null)
+  // Rule id -> coverage state, for the rules behind the active alerts below.
+  const [coverage, setCoverage] = useState<Record<string, string | null>>({})
   const [error, setError] = useState<string | null>(null)
 
 
@@ -260,6 +282,16 @@ export default function MonitoringPage({ onBack, initialRuleSymbol: _initialRule
     listAlerts()
       .then((p) => setBackendAlerts(p.items))
       .catch(handleError)
+    // Health and coverage are informational: a failure to load them must
+    // not replace the page with an error, so they fail quietly.
+    getMonitoringHealth()
+      .then(setHealth)
+      .catch(() => setHealth(null))
+    listRules()
+      .then((p) =>
+        setCoverage(Object.fromEntries(p.items.map((r) => [r.id, r.coverageState])))
+      )
+      .catch(() => setCoverage({}))
   }, [])
 
 
@@ -384,6 +416,20 @@ export default function MonitoringPage({ onBack, initialRuleSymbol: _initialRule
         </nav>
 
 
+        {health && health.evaluator !== 'RUNNING' && (
+          <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-400">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>
+              Monitoring is paused: your rules are not being checked right now
+              {health.lastHeartbeatAt
+                ? ` (last check ${new Date(health.lastHeartbeatAt).toLocaleString()})`
+                : ''}
+              . When it restarts, values published in the meantime are checked in order, so
+              no crossing is skipped.
+            </span>
+          </div>
+        )}
+
         {error && (
           <div className="flex items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
             <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -445,6 +491,14 @@ export default function MonitoringPage({ onBack, initialRuleSymbol: _initialRule
                             ) : (
                               <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-400">
                                 ARMED
+                              </span>
+                            )}
+                            {alert.ruleId && DEGRADED_COVERAGE.has(coverage[alert.ruleId] ?? '') && (
+                              <span
+                                className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[10.5px] font-semibold text-amber-400"
+                                title="This rule has not been evaluated on schedule. It will catch up when monitoring resumes."
+                              >
+                                Coverage degraded
                               </span>
                             )}
                             {wsConnected && liveIsSimulated && (
@@ -602,10 +656,30 @@ export default function MonitoringPage({ onBack, initialRuleSymbol: _initialRule
                             <p className="mt-0.5 text-xs text-muted-foreground">
                               Observed {alert.observedValue} against target threshold {alert.thresholdValue}
                             </p>
+                            {alert.correctionId && (
+                              <p className="mt-1 text-xs text-amber-400">
+                                Corrected later
+                                {alert.correctedValue ? ` to ${alert.correctedValue}` : ''}: this alert used
+                                the value known when it fired, and is kept as it was.
+                              </p>
+                            )}
                           </div>
-                          <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-400">
-                            {alert.status}
-                          </span>
+                          <div className="flex items-center gap-2">
+                            {alert.emailDelivery && EMAIL_LABEL[alert.emailDelivery] && (
+                              <span
+                                className={cn(
+                                  'rounded-full px-2 py-0.5 text-[10.5px] font-semibold',
+                                  EMAIL_LABEL[alert.emailDelivery].tone
+                                )}
+                                title={EMAIL_LABEL[alert.emailDelivery].title}
+                              >
+                                {EMAIL_LABEL[alert.emailDelivery].text}
+                              </span>
+                            )}
+                            <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-400">
+                              {alert.status}
+                            </span>
+                          </div>
                         </div>
                       ))}
                     </div>

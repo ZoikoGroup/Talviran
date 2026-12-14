@@ -20,6 +20,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.monitoring.models import EvaluatorHeartbeat
 
+#: The one evaluator process production runs (scripts.run_monitoring_worker).
+#: Shared so the worker, the watchers and the API all name the same row.
+EVALUATOR_WORKER_ID = "monitoring-worker-1"
+
 
 async def record_heartbeat(session: AsyncSession, *, worker_id: str) -> None:
     heartbeat = (

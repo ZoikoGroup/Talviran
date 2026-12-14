@@ -73,8 +73,17 @@ async def _get_or_create_coverage(
 
 
 async def record_successful_evaluation(
-    session: AsyncSession, *, rule_evaluation_id: uuid.UUID
+    session: AsyncSession,
+    *,
+    rule_evaluation_id: uuid.UUID,
+    checked_at: dt.datetime | None = None,
 ) -> CoverageChecked | CoverageSkipped:
+    """`checked_at` is when the evaluator last looked at this rule. The
+    worker passes the sweep time: re-checking an unchanged value is still
+    the rule being evaluated on schedule, so a rule whose input simply
+    hasn't moved (a weekend, a monthly series) must not drift into LAPSED.
+    Without it, the evaluation's own evaluated_at is used.
+    """
     evaluation = await session.get(RuleEvaluation, rule_evaluation_id)
     if evaluation is None:
         return CoverageSkipped(reason=f"no rule_evaluation {rule_evaluation_id}")
@@ -84,7 +93,7 @@ async def record_successful_evaluation(
 
     coverage = await _get_or_create_coverage(session, rule_version=rule_version)
     coverage.current_rule_version_id = rule_version.id
-    coverage.last_successful_evaluation_at = evaluation.evaluated_at
+    coverage.last_successful_evaluation_at = checked_at or evaluation.evaluated_at
     coverage.last_evaluation_outcome = evaluation.outcome
     coverage.coverage_state = COVERAGE_STATE_HEALTHY
     coverage.lapse_started_at = None
@@ -92,7 +101,7 @@ async def record_successful_evaluation(
     if coverage.current_incident_id is not None:
         incident = await session.get(MonitoringCoverageIncident, coverage.current_incident_id)
         if incident is not None and incident.resolved_at is None:
-            incident.resolved_at = evaluation.evaluated_at
+            incident.resolved_at = checked_at or evaluation.evaluated_at
         coverage.current_incident_id = None
 
     await session.flush()

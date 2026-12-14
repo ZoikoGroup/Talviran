@@ -151,6 +151,10 @@ TRANSPORT_WEB_PUSH = "WEB_PUSH"
 
 DELIVERY_ATTEMPT_DELIVERED = "DELIVERED"
 DELIVERY_ATTEMPT_FAILED = "FAILED"
+# V24: the last permitted EMAIL attempt failed too - no further retries.
+# The alert itself stays durable and visible in-app; this only records that
+# its email will never arrive, so the API/UI can say so.
+DELIVERY_ATTEMPT_DEAD_LETTER = "DEAD_LETTER"
 
 OUTCOME_INITIAL_STATE = "INITIAL_STATE"
 OUTCOME_MATCH = "MATCH"

@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.uuid7 import new_uuid7
+from app.modules.identity.service import apply_rls_context
 from app.modules.research.watchlist_models import Watchlist, WatchlistItem
 from app.modules.research.watchlist_schemas import (
     WatchlistCreateIn,
@@ -70,6 +71,18 @@ DEFAULT_PRESETS: list[PresetWatchlist] = [
 ]
 
 
+async def _commit(
+    session: AsyncSession, *, account_id: uuid.UUID, principal_id: uuid.UUID
+) -> None:
+    """Commit, then restore the RLS context the commit cleared
+    (app.account_id is transaction-local). Without it the read that follows
+    a commit sees no rows: creating a watchlist raised, and a new account's
+    first list came back empty (found by the two-account suite, item 1.11).
+    """
+    await session.commit()
+    await apply_rls_context(session, account_id=account_id, principal_id=principal_id)
+
+
 async def ensure_default_watchlists(
     session: AsyncSession, *, account_id: uuid.UUID, principal_id: uuid.UUID
 ) -> None:
@@ -102,7 +115,7 @@ async def ensure_default_watchlists(
                 sort_order=idx,
             )
             session.add(item_obj)
-    await session.commit()
+    await _commit(session, account_id=account_id, principal_id=principal_id)
 
 
 async def list_watchlists(
@@ -160,7 +173,7 @@ async def create_watchlist(
             sort_order=item.sort_order or idx,
         )
         session.add(item_obj)
-    await session.commit()
+    await _commit(session, account_id=account_id, principal_id=principal_id)
     res = await get_watchlist(session, watchlist_id=wl_id, account_id=account_id)
     assert res is not None
     return res

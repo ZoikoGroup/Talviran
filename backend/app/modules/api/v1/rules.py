@@ -13,7 +13,7 @@ from app.core.pagination import PageOut
 from app.modules.api.v1.deps import IdentityDep, SessionDep
 from app.modules.monitoring import service
 from app.modules.monitoring.models import MonitoringRuleVersion
-from app.modules.monitoring.schemas import RuleIn, RuleOut
+from app.modules.monitoring.schemas import MonitoringHealthOut, RuleIn, RuleOut
 
 router = APIRouter(prefix="/monitoring-rules", tags=["monitoring"])
 
@@ -26,8 +26,12 @@ def _rejected(reason: str) -> TalvrinAPIError:
     return TalvrinAPIError(code=ErrorCode.VALIDATION_ERROR, message=reason)
 
 
-def _rule_out(version: MonitoringRuleVersion) -> RuleOut:
+def _rule_out(
+    version: MonitoringRuleVersion, coverage: service.RuleCoverage | None = None
+) -> RuleOut:
     return RuleOut(
+        coverage_state=coverage.coverage_state if coverage else None,
+        last_evaluated_at=coverage.last_evaluated_at if coverage else None,
         id=version.rule_id,
         status=version.status,
         subject_type=version.subject_type,
@@ -88,10 +92,23 @@ async def list_rules(
         cursor=cursor,
         limit=limit,
     )
+    coverage = await service.rule_coverage(
+        session, rule_ids=[row.rule_id for row in page.items]
+    )
     return PageOut[RuleOut](
-        items=[_rule_out(row) for row in page.items],
+        items=[_rule_out(row, coverage.get(row.rule_id)) for row in page.items],
         next_cursor=page.next_cursor,
         has_more=page.has_more,
+    )
+
+
+@router.get("/health", response_model=MonitoringHealthOut)
+async def monitoring_health(session: SessionDep, identity: IdentityDep) -> MonitoringHealthOut:
+    status_ = await service.evaluator_status(
+        session, principal_id=identity.principal_id, account_id=identity.account_id
+    )
+    return MonitoringHealthOut(
+        evaluator=status_.evaluator, last_heartbeat_at=status_.last_heartbeat_at
     )
 
 
@@ -105,7 +122,8 @@ async def get_rule(rule_id: uuid.UUID, session: SessionDep, identity: IdentityDe
     )
     if version is None:
         raise _not_found()
-    return _rule_out(version)
+    coverage = await service.rule_coverage(session, rule_ids=[version.rule_id])
+    return _rule_out(version, coverage.get(version.rule_id))
 
 @router.delete('/{rule_id}', status_code=status.HTTP_204_NO_CONTENT)
 async def delete_rule(rule_id: uuid.UUID, session: SessionDep, identity: IdentityDep) -> None:

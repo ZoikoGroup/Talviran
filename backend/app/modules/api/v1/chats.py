@@ -314,10 +314,24 @@ async def get_chat(
         raise _not_found() from exc
     except crypto.DecryptionFailed as exc:
         raise _unreadable() from exc
+    # V26 (item 1.11): a stored answer is shown again only while its
+    # sources still allow display - the same recheck a share link makes.
+    displayable = await evidence_service.messages_permitting(
+        db,
+        message_ids=[m.id for m in messages if m.role == service.ROLE_ASSISTANT],
+        action="display",
+    )
     await db.commit()
     return ConversationDetailOut(
         **_conversation_out(conversation).model_dump(),
-        messages=[_message_out(m) for m in messages],
+        messages=[
+            _message_out(
+                m
+                if displayable.get(m.id, True)
+                else dataclasses.replace(m, content=evidence_service.WITHHELD_FROM_DISPLAY)
+            )
+            for m in messages
+        ],
     )
 
 
