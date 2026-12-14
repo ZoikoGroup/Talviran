@@ -39,7 +39,7 @@ from app.modules.calculation.pipeline.treasury_risk_metrics_pricing import (
     TreasuryRiskMetricsComputed,
     compute_and_persist_treasury_risk_metrics,
 )
-from app.modules.evidence.service import assemble_research_answer
+from app.modules.evidence.service import assemble_research_answer, is_inventory_answer
 from app.modules.market.models import AcceptedFact
 from app.modules.market.pipeline.stages import METRIC_GILT_REFERENCE_TERMS
 from app.modules.market.pipeline.treasury_price_ingest import METRIC_TREASURY_EOD_PRICE
@@ -424,3 +424,118 @@ async def test_a_curve_question_still_gets_the_curve_answer(db_session: AsyncSes
         account_id=None,
     )
     assert answer.facts is None or answer.facts.title != "US Treasury security"
+
+
+# --- how many Treasuries ----------------------------------------------------
+
+
+async def _treasury_bill(session: AsyncSession, *, cusip: str, maturity: str) -> uuid.UUID:
+    """TreasuryDirect gives a bill no coupon - only auction rates."""
+    instrument = await _instrument(
+        session, name="Treasury Bill", alias_type="CUSIP", alias=cusip
+    )
+    await _fact(
+        session,
+        subject_id=instrument,
+        metric_id=METRIC_TREASURY_SECURITY_REFERENCE_TERMS,
+        valid=_OPEN,
+        value={
+            "issue_date": "2026-10-22",
+            "maturity_date": maturity,
+            "security_term": "26-Week",
+            "security_type": "Bill",
+            "high_rate": "4.220",
+            "investment_rate": "4.372",
+        },
+    )
+    return instrument
+
+
+async def _three_treasuries(session: AsyncSession) -> None:
+    await _treasury(session, cusip="91282CZZ1", coupon="4.250", maturity="2035-11-15")
+    await _treasury(
+        session, cusip="912810UA4", coupon="4.750", maturity="2045-02-15",
+        security_type="Bond", clean_price=None,
+    )
+    await _treasury_bill(session, cusip="912797WG8", maturity="2099-04-22")
+
+
+async def test_how_many_treasuries_lists_every_one(db_session: AsyncSession) -> None:
+    """Found 2026-12-14: "how many US treasuries" got the yield curve, and
+    "how many treasuries do you cover" the no-data reply. The answer is the
+    count by type plus every security, like the gilt list."""
+    await _allow(db_session)
+    await _three_treasuries(db_session)
+
+    for question in ("how many us treasuries", "how many treasuries do you cover"):
+        answer = await assemble_research_answer(
+            db_session, query_text=question, principal_id=None, account_id=None
+        )
+        assert answer.facts is not None, question
+        assert answer.facts.title == "Onboarded US Treasuries (3)"
+        assert "3 US Treasuries" in answer.text
+        assert "1 bill, 1 note, 1 bond" in answer.text
+        rows = dict(answer.facts.rows)
+        assert list(rows) == [
+            "4.25% US Treasury Note, maturing 2035-11-15",
+            "4.75% US Treasury Bond, maturing 2045-02-15",
+            "US Treasury Bill (26-Week), maturing 2099-04-22",
+        ]
+        assert rows["US Treasury Bill (26-Week), maturing 2099-04-22"].startswith(
+            "CUSIP 912797WG8"
+        )
+        assert is_inventory_answer(answer), "the AI step must not summarise a full list"
+        assert answer.evidence_bundle_id is not None
+
+
+async def test_how_many_gilts_and_treasuries_answers_both(db_session: AsyncSession) -> None:
+    await _allow(db_session)
+    await _three_treasuries(db_session)
+    gilt = await _instrument(
+        db_session, name="4 1/4% Treasury Stock 2036", alias_type="ISIN", alias="GB0032452392"
+    )
+    await _fact(
+        db_session,
+        subject_id=gilt,
+        metric_id=METRIC_GILT_REFERENCE_TERMS,
+        valid=_OPEN,
+        value={
+            "instrument_name": "4 1/4% Treasury Stock 2036",
+            "coupon_rate": "4.25",
+            "redemption_date": "2036-03-07",
+        },
+    )
+
+    answer = await assemble_research_answer(
+        db_session, query_text="how many gilts and us treasuries do you have?",
+        principal_id=None, account_id=None,
+    )
+
+    assert answer.facts is not None
+    assert "1 UK gilt and 3 US Treasuries" in answer.text
+    labels = [label for label, _ in answer.facts.rows]
+    assert labels[0] == "4 1/4% Treasury Stock 2036"
+    assert dict(answer.facts.rows)[labels[0]].endswith("ISIN GB0032452392")
+    assert len(labels) == 4
+
+
+async def test_listing_one_treasury_type_and_a_bill_by_cusip(db_session: AsyncSession) -> None:
+    await _allow(db_session)
+    await _three_treasuries(db_session)
+
+    bills = await assemble_research_answer(
+        db_session, query_text="list all treasury bills", principal_id=None, account_id=None
+    )
+    assert bills.facts is not None
+    assert [label for label, _ in bills.facts.rows] == [
+        "US Treasury Bill (26-Week), maturing 2099-04-22"
+    ]
+
+    # Used to crash: a bill has no coupon_rate.
+    one_bill = await assemble_research_answer(
+        db_session, query_text="tell me about 912797WG8", principal_id=None, account_id=None
+    )
+    assert one_bill.facts is not None
+    rows = dict(one_bill.facts.rows)
+    assert rows["CUSIP"] == "912797WG8"
+    assert rows["Coupon"].startswith("None - discount bill")

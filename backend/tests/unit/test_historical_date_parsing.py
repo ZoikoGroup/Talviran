@@ -61,3 +61,27 @@ def test_mentioned_historical_cutoff_as_of_phrasing() -> None:
 
 def test_mentioned_historical_cutoff_no_date_returns_none() -> None:
     assert _mentioned_historical_cutoff("what did Talvrin know about gilts?") is None
+
+
+# ------------------------------------------------- market date for rate questions
+
+
+def test_market_date_attached_to_the_curve_question() -> None:
+    from app.modules.evidence.service import _mentioned_market_date
+
+    assert _mentioned_market_date("UK yield curve on 1 December 2026") == dt.date(2026, 12, 1)
+    assert _mentioned_market_date(
+        "what was the 10 year gilt yield on 3 November 2026?"
+    ) == dt.date(2026, 11, 3)
+    assert _mentioned_market_date("treasury yields for 2026-11-30") == dt.date(2026, 11, 30)
+    assert _mentioned_market_date("yield curve as of 2 June 2025") == dt.date(2025, 6, 2)
+
+
+def test_market_date_ignores_a_date_mentioned_in_passing() -> None:
+    from app.modules.evidence.service import _mentioned_market_date
+
+    assert _mentioned_market_date(
+        "The budget was announced on 15 September 2026 - what's the yield curve?"
+    ) is None
+    assert _mentioned_market_date("what's the uk yield curve?") is None
+    assert _mentioned_market_date("tell me about the 2036 gilt") is None

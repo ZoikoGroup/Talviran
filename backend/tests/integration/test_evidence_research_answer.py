@@ -2500,3 +2500,81 @@ async def test_holding_period_return_query_without_isin_asks_for_one(
 
     assert answer.facts is None
     assert "ISIN" in answer.text
+
+
+# ------------------------------------------------- curve on a past market date
+
+
+async def _seed_newer_ten_year_point(session: AsyncSession) -> None:
+    session.add(
+        AcceptedFact(
+            subject_type=SUBJECT_TYPE_YIELD_CURVE_POINT,
+            subject_id=curve_point_subject_id(Decimal("10")),
+            metric_id=METRIC_UK_GILT_NOMINAL_SPOT_CURVE,
+            valid_range=Range(
+                lower=dt.datetime(2026, 10, 1, tzinfo=dt.UTC),
+                upper=dt.datetime(2026, 10, 2, tzinfo=dt.UTC),
+                bounds="[)",
+            ),
+            knowledge_range=Range(lower=dt.datetime.now(dt.UTC), upper=None, bounds="[)"),
+            value={"tenor_years": "10", "spot_rate_pct": "9.9"},
+            status="ACTIVE",
+        )
+    )
+    await session.flush()
+
+
+async def test_curve_question_for_a_past_date_shows_that_days_curve(
+    db_session: AsyncSession,
+) -> None:
+    """Found live 2026-12-08: "the yield curve on <past date>" was answered
+    with the latest curve. A newer curve exists here, so only the requested
+    day's values may appear."""
+    await _seed_capability_and_jurisdiction(db_session)
+    await _seed_curve_points(db_session, _CURVE_FIXTURE)
+    await _seed_newer_ten_year_point(db_session)
+    await _seed_rights_profile(db_session, code="boe.yield-curve", actions=["display"])
+
+    answer = await assemble_research_answer(
+        db_session, query_text="what was the 10 year gilt yield on 14 September 2026?",
+        principal_id=None, account_id=None,
+    )
+
+    assert answer.facts is not None
+    assert dict(answer.facts.rows)["10Y"] == "5.2%"
+    assert "5.2%" in answer.text and "2026-09-14" in answer.text
+    assert "9.9" not in answer.text
+    assert answer.citations[0].pill == "SOURCE"
+
+
+async def test_curve_question_for_a_weekend_uses_the_closest_earlier_day(
+    db_session: AsyncSession,
+) -> None:
+    await _seed_capability_and_jurisdiction(db_session)
+    await _seed_curve_points(db_session, _CURVE_FIXTURE)
+    await _seed_rights_profile(db_session, code="boe.yield-curve", actions=["display"])
+
+    answer = await assemble_research_answer(
+        db_session, query_text="UK yield curve on 19 September 2026",
+        principal_id=None, account_id=None,
+    )
+
+    assert answer.facts is not None
+    assert "2026-09-14" in answer.text
+    assert "Nothing was published for 2026-09-19" in answer.text
+
+
+async def test_curve_question_before_stored_history_says_so(db_session: AsyncSession) -> None:
+    await _seed_capability_and_jurisdiction(db_session)
+    await _seed_curve_points(db_session, _CURVE_FIXTURE)
+    await _seed_rights_profile(db_session, code="boe.yield-curve", actions=["display"])
+
+    answer = await assemble_research_answer(
+        db_session, query_text="UK yield curve as of 2 June 2025",
+        principal_id=None, account_id=None,
+    )
+
+    assert answer.facts is None
+    assert answer.evidence_bundle_id is None
+    assert "2025-06-02" in answer.text
+    assert "starts on 2026-09-14" in answer.text

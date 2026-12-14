@@ -322,6 +322,17 @@ _GILT_INVENTORY_PATTERN = re.compile(
     r"|\bhow many\b[^.?!]{0,30}\bgilts?\b",
     re.I,
 )
+#: "How many US Treasuries", "list all treasuries", "which treasury
+#: securities do you cover" - the plural or "securities/bonds/notes/bills"
+#: forms only, so "US treasury yield" still reaches the curve reply.
+_TREASURY_NOUN = r"(?:treasuries|treasury\s+(?:securities|bonds|notes|bills))"
+_TREASURY_INVENTORY_PATTERN = re.compile(
+    r"\bhow many\b[^.?!]{0,40}\b" + _TREASURY_NOUN + r"\b"
+    r"|\b(?:all|list|which|inventory|onboarded|available|cover(?:ed)?)\b[^.?!]{0,50}\b"
+    + _TREASURY_NOUN + r"\b"
+    r"|\b" + _TREASURY_NOUN + r"\b[^.?!]{0,50}\b(?:inventory|onboarded|available|list|cover(?:ed)?)\b",
+    re.I,
+)
 # Plural/list year questions ("what gilts mature in 2026", "2028 maturity
 # gilts") want the whole year's list, not the singular resolver's
 # disambiguation prompt. Kept separate from _GILT_INVENTORY_PATTERN because
@@ -819,6 +830,48 @@ def _mentioned_historical_cutoff(text: str) -> dt.date | None:
     return _parse_mentioned_date(text)
 
 
+_KNOWLEDGE_TRIGGER_PATTERN = re.compile(
+    r"\bwhat did (?:talvrin|you) know\b|\bwhat was known\b", re.I
+)
+_RATE_SUBJECT_PATTERN = re.compile(
+    r"\b(?:curves?|yields?|rates?|treasur(?:y|ies)|gilts?|us10y|10y)\b", re.I
+)
+_MARKET_DATE_PREFIX_PATTERN = re.compile(r"\b(?:on|for|at|of|dated)\s+(?:the\s+)?", re.I)
+
+
+def _asks_what_was_known(text: str) -> bool:
+    """The explicit knowledge-time phrasing ("what did Talvrin know on
+    <date>") - the only wording that asks what the platform believed then,
+    rather than what the market showed on that day."""
+    return bool(_KNOWLEDGE_TRIGGER_PATTERN.search(text))
+
+
+def _date_at_start(text: str) -> dt.date | None:
+    for pattern in (_ISO_DATE_PATTERN, _DAY_MONTH_YEAR_PATTERN, _MONTH_DAY_YEAR_PATTERN):
+        if pattern.match(text) is not None:
+            return _parse_mentioned_date(text)
+    return None
+
+
+def _mentioned_market_date(text: str) -> dt.date | None:
+    """The market date a rate question asks about ("the yield curve on
+    1 December 2026", "10 year gilt yield for 3 Nov 2026"). The date must
+    come after the rate wording and be attached to it by on/for/at/of, so a
+    date mentioned in passing ("the budget was on 15 September - what's the
+    yield curve?") still gets today's curve. Without this, a past-date curve
+    question was answered with the latest curve (found live, 2026-12-08).
+    """
+    subject = _RATE_SUBJECT_PATTERN.search(text)
+    if subject is None:
+        return None
+    tail = text[subject.end():]
+    for prefix in _MARKET_DATE_PREFIX_PATTERN.finditer(tail):
+        on_date = _date_at_start(tail[prefix.end():])
+        if on_date is not None:
+            return on_date
+    return None
+
+
 _FROM_TO_DATE_PATTERN = re.compile(r"from\s+(.+?)\s+to\s+(.+?)(?:[,.?]|$)", re.I)
 
 
@@ -889,6 +942,10 @@ def _mentions_ex_dividend(text: str) -> bool:
 
 def _is_gilt_inventory_query(text: str) -> bool:
     return bool(_GILT_INVENTORY_PATTERN.search(text))
+
+
+def _is_treasury_inventory_query(text: str) -> bool:
+    return bool(_TREASURY_INVENTORY_PATTERN.search(text))
 
 
 def _is_gilt_year_list_query(text: str) -> bool:
@@ -1005,11 +1062,12 @@ def _advice_reply() -> ResearchAnswer:
 
 
 _CAPABILITY_SUMMARY = (
-    "- UK gilt reference terms and real market prices — coupon, maturity, "
-    "day count and Tradeweb closing prices across the onboarded gilts\n"
-    "- The Bank of England's UK nominal gilt spot curve, and the "
-    "model-implied prices derived from it — their published interest-rate "
-    "curve, updated daily\n"
+    "- UK gilt reference terms — coupon, maturity and day count across the "
+    "onboarded gilts (gilt prices are model estimates from the Bank of "
+    "England curve, not market quotes)\n"
+    "- The Bank of England's UK nominal gilt spot curve and the US "
+    "Treasury par yield curve — their published interest-rate curves, "
+    "updated daily\n"
     "- GBP/USD exchange rates, US-listed equity prices, and UK/US "
     "macroeconomic indicators (GDP, inflation) — all from real, reconciled "
     "data\n"
@@ -1782,6 +1840,15 @@ async def _historical_reply(
     names (reusing the same keyword detectors the "live" branches use), or
     to a general point-in-time inventory when no specific subject is named.
     """
+    if not _asks_what_was_known(query_text):
+        # "the yield curve as of 2 June 2026" asks what the market showed
+        # that day, not what Talvrin had recorded by then - only the
+        # explicit "what did Talvrin know" wording means the latter.
+        on_date = _mentioned_market_date(query_text) or as_of_date
+        if _mentions_treasury(query_text):
+            return await _treasury_yield_curve_reply(session, query_text, on_date=on_date)
+        if _mentions_yield_curve(query_text):
+            return await _yield_curve_reply(session, query_text, on_date=on_date)
     if _mentions_treasury(query_text):
         return await _historical_treasury_curve_reply(session, as_of_date)
     if _mentions_yield_curve(query_text) or _mentions_gilt(query_text):
@@ -2198,7 +2265,7 @@ def _default_reply(query: str) -> ResearchAnswer:
             f'You asked: "{query}"\n\n'
             "Talvrin only answers from accepted facts and deterministic "
             "calculations, and doesn't yet have reconciled data covering this "
-            "question — currently live: UK gilt terms and real market prices, "
+            "question — currently live: UK gilt terms and model-estimated prices, "
             "the BoE yield curve, the US Treasury par yield curve, GBP/USD "
             "exchange rates, US equity prices, and UK/US macroeconomic indicators."
         ),
@@ -2581,6 +2648,227 @@ async def _gilt_reference_reply(
     )
 
 
+#: Titles of the full-list answers (gilts, Treasuries, or both). These are
+#: complete deterministic lists, so the AI step must leave them alone: a
+#: model summarising a long table drops rows or states a wrong count.
+_INVENTORY_TITLE_PREFIX = "Onboarded "
+
+
+def is_inventory_answer(answer: ResearchAnswer) -> bool:
+    return answer.facts is not None and answer.facts.title.startswith(_INVENTORY_TITLE_PREFIX)
+
+
+#: Plural labels, in the order a reader expects (shortest term first).
+_TREASURY_TYPE_LABELS: list[tuple[str, str]] = [
+    ("Bill", "Bills"),
+    ("Note", "Notes"),
+    ("Bond", "Bonds"),
+    ("TIPS", "TIPS (inflation-protected)"),
+    ("FRN", "Floating-rate notes"),
+]
+
+
+_TREASURY_TYPE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("Bill", re.compile(r"\bbills?\b", re.I)),
+    ("TIPS", re.compile(r"\btips\b|\binflation[- ]protected\b", re.I)),
+    ("FRN", re.compile(r"\bfrns?\b|\bfloating[- ]rate\b", re.I)),
+    ("Note", re.compile(r"\bnotes?\b", re.I)),
+    ("Bond", re.compile(r"\bbonds?\b", re.I)),
+]
+
+def _treasury_type_plural(code: str) -> str:
+    """"bills", "notes", but "TIPS" kept as the acronym it is."""
+    label = dict(_TREASURY_TYPE_LABELS).get(code, code)
+    return label if code == "TIPS" else label.lower()
+
+
+def _mentioned_treasury_type(text: str) -> str | None:
+    for code, pattern in _TREASURY_TYPE_PATTERNS:
+        if pattern.search(text):
+            return code
+    return None
+
+
+async def _treasury_inventory_reply(session: AsyncSession, query_text: str) -> ResearchAnswer:
+    """How many US Treasury securities Talvrin holds reference terms for,
+    by type - or, when the question names a maturity year, each of that
+    year's securities. With ~400 securities a full list would bury the
+    answer, so the unfiltered reply is a count table. A question that also
+    asks about gilts ("how many gilts and US treasuries") gets the gilt
+    count too, so neither half goes unanswered.
+    """
+    if not await _display_allowed(session, "treasurydirect.securities"):
+        return _default_reply("US Treasury securities")
+
+    now = dt.datetime.now(dt.UTC)
+    today = now.date().isoformat()
+    mentioned_year = _mentioned_year(query_text)
+    facts = list(
+        (
+            await session.execute(
+                select(AcceptedFact).where(
+                    AcceptedFact.metric_id == METRIC_TREASURY_SECURITY_REFERENCE_TERMS,
+                    AcceptedFact.status == "ACTIVE",
+                    AcceptedFact.valid_range.contains(now),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if mentioned_year is not None:
+        facts = [
+            fact
+            for fact in facts
+            if str(fact.value.get("maturity_date", "")).startswith(f"{mentioned_year}-")
+        ]
+    security_type = _mentioned_treasury_type(query_text)
+    type_label = _treasury_type_plural(security_type) if security_type else ""
+    if security_type is not None:
+        facts = [fact for fact in facts if fact.value.get("security_type") == security_type]
+
+    gilt_facts: list[AcceptedFact] = []
+    if _is_gilt_inventory_query(query_text) and await _display_allowed(session, "uk-dmo.gilts"):
+        gilt_facts = list(
+            (
+                await session.execute(
+                    select(AcceptedFact).where(
+                        AcceptedFact.subject_type == "INSTRUMENT",
+                        AcceptedFact.metric_id == METRIC_GILT_REFERENCE_TERMS,
+                        AcceptedFact.status == "ACTIVE",
+                        AcceptedFact.valid_range.contains(now),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    scope = f"maturing in {mentioned_year}" if mentioned_year is not None else ""
+    noun_plural = f"US Treasury {type_label}" if type_label else "US Treasuries"
+    if not facts and not gilt_facts:
+        return ResearchAnswer(
+            text=(
+                f"I don't have reconciled reference terms for {noun_plural}"
+                f"{' ' + scope if scope else ''}."
+            ),
+            facts=None,
+            citations=[],
+            note=None,
+            allowed_output_type=AllowedOutputType.NEUTRAL_EDUCATION,
+            evidence_bundle_id=None,
+        )
+
+    facts.sort(key=lambda fact: str(fact.value.get("maturity_date", "")))
+    outstanding = [f for f in facts if str(f.value.get("maturity_date", "")) >= today]
+
+    bundle = EvidenceBundle(
+        purpose_type="FACTUAL_EXPLANATION", knowledge_time=now, status="ASSEMBLING"
+    )
+    session.add(bundle)
+    await session.flush()
+    for fact in [*facts, *gilt_facts]:
+        session.add(
+            EvidenceMember(evidence_bundle_id=bundle.id, kind="FACT", accepted_fact_id=fact.id)
+        )
+
+    ids = [fact.subject_id for fact in [*facts, *gilt_facts]]
+    alias_rows = (
+        await session.execute(
+            select(InstrumentAlias.instrument_id, InstrumentAlias.alias_value).where(
+                InstrumentAlias.instrument_id.in_(ids),
+                InstrumentAlias.alias_type.in_(["CUSIP", "ISIN"]),
+            )
+        )
+    ).all()
+    code_by_id = {row[0]: row[1] for row in alias_rows}
+
+    # Every security, one row each (the full list was asked for, 2026-12-14):
+    # gilts first, as the gilt list shows them, then Treasuries by maturity.
+    rows: list[tuple[str, str]] = []
+    for fact in sorted(gilt_facts, key=lambda f: str(f.value.get("redemption_date", ""))):
+        rows.append(
+            (
+                str(fact.value.get("instrument_name", "UK gilt")),
+                f"{fact.value.get('coupon_rate')}% · {fact.value.get('redemption_date')} · "
+                f"ISIN {code_by_id.get(fact.subject_id, 'unknown')}",
+            )
+        )
+    for fact in facts:
+        maturity = str(fact.value.get("maturity_date", ""))
+        rows.append(
+            (
+                _treasury_security_name(fact.value),
+                f"CUSIP {code_by_id.get(fact.subject_id, 'unknown')} · "
+                f"{fact.value.get('security_term', '')} · "
+                f"{'outstanding' if maturity >= today else 'matured'}",
+            )
+        )
+
+    counts = []
+    known = {code for code, _ in _TREASURY_TYPE_LABELS}
+    for code, _label in _TREASURY_TYPE_LABELS:
+        count = sum(1 for f in facts if f.value.get("security_type") == code)
+        if count:
+            plural = _treasury_type_plural(code)
+            counts.append(f"{count} {plural if count != 1 or code == 'TIPS' else plural[:-1]}")
+    other = sum(1 for f in facts if f.value.get("security_type") not in known)
+    if other:
+        counts.append(f"{other} other")
+
+    noun = noun_plural if len(facts) != 1 or type_label else "US Treasury"
+    treasury_text = (
+        f"{len(facts)} {noun}{' ' + scope if scope else ''} "
+        f"({len(outstanding)} still outstanding)"
+    )
+    if gilt_facts:
+        text = (
+            f"Talvrin holds accepted reference terms for {len(gilt_facts)} UK "
+            f"{'gilt' if len(gilt_facts) == 1 else 'gilts'} and "
+            f"{treasury_text}."
+        )
+        title = f"Onboarded UK gilts ({len(gilt_facts)}) and US Treasuries ({len(facts)})"
+    else:
+        text = f"Talvrin holds accepted reference terms for {treasury_text}."
+        title = f"Onboarded {noun_plural} {scope}".strip() + f" ({len(facts)})"
+    if security_type is None and len(counts) > 1:
+        text += f" US Treasuries by type: {', '.join(counts)}."
+    if facts:
+        text += (
+            f" Maturities run from {facts[0].value.get('maturity_date')} to "
+            f"{facts[-1].value.get('maturity_date')}. The table lists every one; "
+            "name one by CUSIP for its full terms and price."
+        )
+
+    citations = [
+        Citation(
+            label="TreasuryDirect — securities data",
+            meta=f"Accepted reference terms, current at {today}",
+            pill="SOURCE",
+            kind="doc",
+            url="https://www.treasurydirect.gov/auctions/auction-query/",
+        )
+    ]
+    if gilt_facts:
+        citations.append(
+            Citation(
+                label="UK DMO — Gilts in Issue",
+                meta=f"Accepted reference terms, current at {today}",
+                pill="SOURCE",
+                kind="doc",
+                url="https://www.dmo.gov.uk/data/pdfdatareport?reportCode=D1A",
+            )
+        )
+    return ResearchAnswer(
+        text=text,
+        facts=FactTable(title=title, rows=rows),
+        citations=citations,
+        note=None,
+        allowed_output_type=AllowedOutputType.FACTUAL_EVIDENCE,
+        evidence_bundle_id=bundle.id,
+    )
+
+
 async def _gilt_inventory_reply(
     session: AsyncSession, query_text: str
 ) -> ResearchAnswer:
@@ -2942,7 +3230,99 @@ async def _curve_point_facts_at(session: AsyncSession, *, at: dt.datetime) -> li
     )
 
 
-async def _yield_curve_reply(session: AsyncSession, query_text: str = "") -> ResearchAnswer:
+#: How far back a requested market date may fall to the closest earlier
+#: published curve - covers weekends and bank holidays, never a long gap.
+_MARKET_DATE_LOOKBACK = dt.timedelta(days=7)
+
+
+async def _curve_date_on_or_before(
+    session: AsyncSession, *, subject_type: str, metric_id: str, on_date: dt.date
+) -> dt.datetime | None:
+    end = dt.datetime.combine(on_date + dt.timedelta(days=1), dt.time.min, tzinfo=dt.UTC)
+    found: dt.datetime | None = (
+        await session.execute(
+            select(func.max(func.lower(AcceptedFact.valid_range))).where(
+                AcceptedFact.subject_type == subject_type,
+                AcceptedFact.metric_id == metric_id,
+                AcceptedFact.status == "ACTIVE",
+                func.lower(AcceptedFact.valid_range) < end,
+                func.lower(AcceptedFact.valid_range) >= end - _MARKET_DATE_LOOKBACK,
+            )
+        )
+    ).scalar_one_or_none()
+    return found
+
+
+async def _curve_date_span(
+    session: AsyncSession, *, subject_type: str, metric_id: str
+) -> tuple[dt.datetime | None, dt.datetime | None]:
+    row = (
+        await session.execute(
+            select(
+                func.min(func.lower(AcceptedFact.valid_range)),
+                func.max(func.lower(AcceptedFact.valid_range)),
+            ).where(
+                AcceptedFact.subject_type == subject_type,
+                AcceptedFact.metric_id == metric_id,
+                AcceptedFact.status == "ACTIVE",
+            )
+        )
+    ).one()
+    return row[0], row[1]
+
+
+async def _curve_not_on_date_reply(
+    session: AsyncSession,
+    *,
+    subject_type: str,
+    metric_id: str,
+    curve_name: str,
+    on_date: dt.date,
+) -> ResearchAnswer:
+    """An honest "not for that date" - never the latest curve passed off as
+    the one asked for."""
+    first, last = await _curve_date_span(session, subject_type=subject_type, metric_id=metric_id)
+    if first is None or last is None:
+        return _default_reply(f"{curve_name} on {on_date.isoformat()}")
+    held = f"{first.date().isoformat()} to {last.date().isoformat()}"
+    if on_date > dt.datetime.now(dt.UTC).date():
+        reason = f"that date is in the future. Talvrin holds this curve from {held}"
+    elif on_date < first.date():
+        reason = f"Talvrin's stored history of this curve starts on {first.date().isoformat()}"
+    else:
+        reason = (
+            f"Talvrin has no stored curve for the week up to {on_date.isoformat()} "
+            f"(it holds this curve from {held}, with some gaps)"
+        )
+    return ResearchAnswer(
+        text=f"Talvrin can't show the {curve_name} for {on_date.isoformat()}: {reason}.",
+        facts=None,
+        citations=[],
+        note=None,
+        allowed_output_type=AllowedOutputType.NEUTRAL_EDUCATION,
+        evidence_bundle_id=None,
+        fallback=True,
+    )
+
+
+def _past_date_wording(curve_date: dt.datetime, on_date: dt.date) -> str:
+    if curve_date.date() == on_date:
+        return ""
+    return (
+        f" Nothing was published for {on_date.isoformat()} (a weekend or holiday), "
+        f"so this is the closest earlier publication day."
+    )
+
+
+_PAST_DATE_NOTE = (
+    "This is the curve for a past market date, as Talvrin holds it today "
+    "(including any later corrections) - not a live quote."
+)
+
+
+async def _yield_curve_reply(
+    session: AsyncSession, query_text: str = "", *, on_date: dt.date | None = None
+) -> ResearchAnswer:
     """The curve's own points, not the gilt-facts branch's model-implied
     price derived FROM them — these are real, directly-published, reconciled
     facts (FACTUAL_EVIDENCE) in their own right, so a user asking about the
@@ -2954,9 +3334,27 @@ async def _yield_curve_reply(session: AsyncSession, query_text: str = "") -> Res
     if not await _display_allowed(session, "boe.yield-curve"):
         return _default_reply("UK yield curve")
 
-    latest_date = await _latest_curve_date(session)
-    if latest_date is None:
-        return _default_reply("UK yield curve")
+    if on_date is None:
+        on_date = _mentioned_market_date(query_text)
+    if on_date is None:
+        latest_date = await _latest_curve_date(session)
+        if latest_date is None:
+            return _default_reply("UK yield curve")
+    else:
+        latest_date = await _curve_date_on_or_before(
+            session,
+            subject_type=SUBJECT_TYPE_YIELD_CURVE_POINT,
+            metric_id=METRIC_UK_GILT_NOMINAL_SPOT_CURVE,
+            on_date=on_date,
+        )
+        if latest_date is None:
+            return await _curve_not_on_date_reply(
+                session,
+                subject_type=SUBJECT_TYPE_YIELD_CURVE_POINT,
+                metric_id=METRIC_UK_GILT_NOMINAL_SPOT_CURVE,
+                curve_name="Bank of England UK nominal gilt spot curve",
+                on_date=on_date,
+            )
 
     curve_facts = await _curve_point_facts_at(session, at=latest_date)
     if not curve_facts:
@@ -3025,6 +3423,8 @@ async def _yield_curve_reply(session: AsyncSession, query_text: str = "") -> Res
             "— the government's own published interest-rate curve, not any specific "
             "instrument's price."
         )
+    if on_date is not None:
+        text += _past_date_wording(latest_date, on_date)
     return ResearchAnswer(
         text=text,
         facts=FactTable(title="UK nominal gilt spot curve (Bank of England)", rows=rows),
@@ -3032,12 +3432,16 @@ async def _yield_curve_reply(session: AsyncSession, query_text: str = "") -> Res
             Citation(
                 label="Bank of England — daily nominal gilt spot curve",
                 meta=f"Published {as_of} — Open Government Licence v3.0",
-                pill=pill,
+                pill="SOURCE" if on_date is not None else pill,
                 kind="doc",
                 url="https://www.bankofengland.co.uk/statistics/yield-curves",
             )
         ],
-        note=_staleness_note(pill=pill, recorded_at=oldest_knowledge_time, now=now),
+        note=(
+            _PAST_DATE_NOTE
+            if on_date is not None
+            else _staleness_note(pill=pill, recorded_at=oldest_knowledge_time, now=now)
+        ),
         allowed_output_type=AllowedOutputType.FACTUAL_EVIDENCE,
         evidence_bundle_id=bundle.id,
     )
@@ -3103,7 +3507,9 @@ def _treasury_tenor_months(field: str) -> int:
     return count if match.group(2) == "MONTH" else count * 12
 
 
-async def _treasury_yield_curve_reply(session: AsyncSession, query_text: str = "") -> ResearchAnswer:
+async def _treasury_yield_curve_reply(
+    session: AsyncSession, query_text: str = "", *, on_date: dt.date | None = None
+) -> ResearchAnswer:
     """Mirrors _yield_curve_reply's own shape exactly: the published par
     yield curve itself, not a single headline number, since the feed
     directly names every tenor's own constant-maturity yield (see
@@ -3115,9 +3521,27 @@ async def _treasury_yield_curve_reply(session: AsyncSession, query_text: str = "
     if not await _display_allowed(session, "treasury.yield-curve"):
         return _default_reply("US Treasury yield curve")
 
-    latest_date = await _latest_treasury_curve_date(session)
-    if latest_date is None:
-        return _default_reply("US Treasury yield curve")
+    if on_date is None:
+        on_date = _mentioned_market_date(query_text)
+    if on_date is None:
+        latest_date = await _latest_treasury_curve_date(session)
+        if latest_date is None:
+            return _default_reply("US Treasury yield curve")
+    else:
+        latest_date = await _curve_date_on_or_before(
+            session,
+            subject_type=SUBJECT_TYPE_TREASURY_CURVE_POINT,
+            metric_id=METRIC_US_TREASURY_PAR_YIELD_CURVE,
+            on_date=on_date,
+        )
+        if latest_date is None:
+            return await _curve_not_on_date_reply(
+                session,
+                subject_type=SUBJECT_TYPE_TREASURY_CURVE_POINT,
+                metric_id=METRIC_US_TREASURY_PAR_YIELD_CURVE,
+                curve_name="US Treasury par yield curve",
+                on_date=on_date,
+            )
 
     curve_facts = await _treasury_curve_point_facts_at(session, at=latest_date)
     if not curve_facts:
@@ -3185,6 +3609,8 @@ async def _treasury_yield_curve_reply(session: AsyncSession, query_text: str = "
             "— the government's own published constant-maturity yields, not "
             "any specific security's traded price."
         )
+    if on_date is not None:
+        text += _past_date_wording(latest_date, on_date)
     return ResearchAnswer(
         text=text,
         facts=FactTable(title="US Treasury par yield curve", rows=rows),
@@ -3192,12 +3618,16 @@ async def _treasury_yield_curve_reply(session: AsyncSession, query_text: str = "
             Citation(
                 label="U.S. Department of the Treasury — Daily Par Yield Curve Rates",
                 meta=f"Published {as_of}",
-                pill=pill,
+                pill="SOURCE" if on_date is not None else pill,
                 kind="doc",
                 url="https://home.treasury.gov/resource-center/data-chart-center/interest-rates/",
             )
         ],
-        note=_staleness_note(pill=pill, recorded_at=oldest_knowledge_time, now=now),
+        note=(
+            _PAST_DATE_NOTE
+            if on_date is not None
+            else _staleness_note(pill=pill, recorded_at=oldest_knowledge_time, now=now)
+        ),
         allowed_output_type=AllowedOutputType.FACTUAL_EVIDENCE,
         evidence_bundle_id=bundle.id,
     )
@@ -3225,7 +3655,7 @@ def _not_yet_connected_reply(query_text: str, *, asset_class: str) -> ResearchAn
             f"{asset_class} yet, so it won't answer with invented figures - it only "
             "ever answers from accepted facts and deterministic calculations that "
             "trace back to a verifiable source. Currently live: UK gilt terms and "
-            "prices, the BoE yield curve, the US Treasury par yield curve, GBP/USD "
+            "model-estimated prices, the BoE yield curve, the US Treasury par yield curve, GBP/USD "
             "exchange rates, US equity prices for a small pilot list, and UK/US "
             "macroeconomic indicators."
         ),
@@ -3904,10 +4334,23 @@ async def _treasury_security_matches(
 
 
 def _treasury_security_name(terms: dict[str, Any]) -> str:
+    # Bills are discount securities: TreasuryDirect gives them no coupon
+    # (asking about one by CUSIP used to crash on the missing key).
+    if terms.get("coupon_rate") is None:
+        term = terms.get("security_term")
+        kind = f"{terms.get('security_type', 'security')}{f' ({term})' if term else ''}"
+        return f"US Treasury {kind}, maturing {terms['maturity_date']}"
     return (
         f"{Decimal(str(terms['coupon_rate'])).normalize():f}% US Treasury "
         f"{terms.get('security_type', 'security')}, maturing {terms['maturity_date']}"
     )
+
+
+def _treasury_coupon_text(terms: dict[str, Any]) -> str:
+    if terms.get("coupon_rate") is None:
+        rate = terms.get("high_rate")
+        return f"None - discount bill{f' (auction high rate {rate}%)' if rate else ''}"
+    return f"{Decimal(str(terms['coupon_rate'])).normalize():f}% semi-annual"
 
 
 async def _treasury_security_reply(session: AsyncSession, query_text: str) -> ResearchAnswer | None:
@@ -3947,7 +4390,7 @@ async def _treasury_security_reply(session: AsyncSession, query_text: str) -> Re
         ("CUSIP", cusip),
         ("Type", security_type),
         ("Original term", str(terms.value.get("security_term", "unknown"))),
-        ("Coupon", f"{Decimal(str(terms.value['coupon_rate'])).normalize():f}% semi-annual"),
+        ("Coupon", _treasury_coupon_text(terms.value)),
         ("Maturity", str(terms.value["maturity_date"])),
         ("Day count", "Actual/Actual"),
         ("Currency", "USD"),
@@ -4118,6 +4561,12 @@ async def _dispatch_answer(
         answer = await _day_count_reply(session)
     elif _mentions_ex_dividend(query_text):
         answer = await _ex_dividend_reply(session)
+    elif _is_treasury_inventory_query(query_text):
+        # "How many US Treasuries" used to reach the curve reply, and "how
+        # many treasuries do you cover" the no-data reply (2026-12-14).
+        # Checked before the gilt list branches so "how many gilts and US
+        # treasuries" answers both counts instead of gilts alone.
+        answer = await _treasury_inventory_reply(session, query_text)
     elif _is_gilt_year_list_query(query_text) and not _mentions_yield_curve(query_text):
         # "What gilts mature in 2026?" is a list request: show every match
         # in that year rather than the singular resolver's disambiguation
