@@ -515,8 +515,41 @@ async def test_how_many_gilts_and_treasuries_answers_both(db_session: AsyncSessi
     assert "1 UK gilt and 3 US Treasuries" in answer.text
     labels = [label for label, _ in answer.facts.rows]
     assert labels[0] == "4 1/4% Treasury Stock 2036"
-    assert dict(answer.facts.rows)[labels[0]].endswith("ISIN GB0032452392")
+    assert dict(answer.facts.rows)[labels[0]].endswith("ISIN GB0032452392 · outstanding")
     assert len(labels) == 4
+
+
+async def test_gilt_lists_mark_a_matured_gilt(db_session: AsyncSession) -> None:
+    """Found live 2026-12-14: the 0 3/8% 2026 gilt, redeemed 22 October, was
+    listed with nothing saying it had matured."""
+    await _allow(db_session)
+    for name, isin, redemption in (
+        ("0 3/8% Treasury Gilt 2026", "GB00BNNGP551", "2026-10-22"),
+        ("4 1/4% Treasury Stock 2036", "GB0032452392", "2036-03-07"),
+    ):
+        gilt = await _instrument(db_session, name=name, alias_type="ISIN", alias=isin)
+        await _fact(
+            db_session,
+            subject_id=gilt,
+            metric_id=METRIC_GILT_REFERENCE_TERMS,
+            valid=_OPEN,
+            value={"instrument_name": name, "coupon_rate": "0.375", "redemption_date": redemption},
+        )
+
+    answer = await assemble_research_answer(
+        db_session, query_text="show me all onboarded gilts", principal_id=None, account_id=None
+    )
+    assert answer.facts is not None
+    rows = dict(answer.facts.rows)
+    assert rows["0 3/8% Treasury Gilt 2026"].endswith("· matured")
+    assert rows["4 1/4% Treasury Stock 2036"].endswith("· outstanding")
+    assert "1 is still outstanding and 1 has matured" in answer.text
+
+    both = await assemble_research_answer(
+        db_session, query_text="how many gilts and us treasuries do you have?",
+        principal_id=None, account_id=None,
+    )
+    assert "2 UK gilts (1 still outstanding)" in both.text
 
 
 async def test_listing_one_treasury_type_and_a_bill_by_cusip(db_session: AsyncSession) -> None:

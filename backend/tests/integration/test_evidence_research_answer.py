@@ -924,6 +924,66 @@ async def test_macro_cpi_query_for_usa_returns_real_value(db_session: AsyncSessi
     assert rows["Value"] == "4.12%"
 
 
+async def test_latest_uk_inflation_is_the_ons_monthly_rate(db_session: AsyncSession) -> None:
+    """Found live 2026-12-14: "latest UK inflation" gave the World Bank's
+    2023 yearly figure. ONS's monthly rate is used first when it has data."""
+    await _seed_capability_and_jurisdiction(db_session)
+    await _seed_rights_profile(db_session, code="dbnomics.macro", actions=["display"])
+    await _seed_macro_fact(
+        db_session, metric_id="MACRO_CPI", series_code="A-FP.CPI.TOTL.ZG-GBR",
+        period="2023", value="7.3",
+    )
+    db_session.add(
+        AcceptedFact(
+            subject_type="MACRO_SERIES",
+            subject_id=macro_series_subject_id("ONS", "MM23", "D7G7.M"),
+            metric_id="MACRO_CPI",
+            valid_range=Range(
+                lower=dt.datetime(2026, 10, 1, tzinfo=dt.UTC),
+                upper=dt.datetime(2026, 11, 1, tzinfo=dt.UTC),
+                bounds="[)",
+            ),
+            knowledge_range=Range(lower=dt.datetime.now(dt.UTC), upper=None, bounds="[)"),
+            value={
+                "provider_code": "ONS", "dataset_code": "MM23", "series_code": "D7G7.M",
+                "period": "2026-10", "value": "3.6",
+            },
+            status="ACTIVE",
+        )
+    )
+    await db_session.flush()
+
+    answer = await assemble_research_answer(
+        db_session, query_text="latest UK inflation", principal_id=None, account_id=None,
+    )
+
+    assert answer.facts is not None
+    rows = dict(answer.facts.rows)
+    assert rows["Period"] == "October 2026"
+    assert rows["Value"] == "3.60%"
+    assert "latest month published by the Office for National Statistics" in answer.text
+    assert answer.citations[0].label.startswith("Office for National Statistics")
+
+
+async def test_uk_inflation_falls_back_to_the_yearly_series_and_names_its_year(
+    db_session: AsyncSession,
+) -> None:
+    await _seed_capability_and_jurisdiction(db_session)
+    await _seed_rights_profile(db_session, code="dbnomics.macro", actions=["display"])
+    await _seed_macro_fact(
+        db_session, metric_id="MACRO_CPI", series_code="A-FP.CPI.TOTL.ZG-GBR",
+        period="2023", value="7.3",
+    )
+
+    answer = await assemble_research_answer(
+        db_session, query_text="latest UK inflation", principal_id=None, account_id=None,
+    )
+
+    assert answer.facts is not None
+    assert dict(answer.facts.rows)["Period"] == "2023"
+    assert "2023 is the newest year this yearly World Bank series has published" in answer.text
+
+
 async def test_macro_query_without_country_falls_through(db_session: AsyncSession) -> None:
     await _seed_capability_and_jurisdiction(db_session)
     await _seed_rights_profile(db_session, code="dbnomics.macro", actions=["display"])

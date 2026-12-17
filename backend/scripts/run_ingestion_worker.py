@@ -146,7 +146,9 @@ UK_US_FX_QUERIES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("USD", ("GBP",)),
 )
 UK_US_MACRO_SERIES: tuple[tuple[str, str, str, str], ...] = tuple(
-    series for series in MACRO_PILOT_SERIES if series[2].endswith(("-GBR", "-USA"))
+    series
+    for series in MACRO_PILOT_SERIES
+    if series[0] == "ONS" or series[2].endswith(("-GBR", "-USA"))
 )
 
 #: A week of business days. The BoE workbook only holds the current month,

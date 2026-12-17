@@ -60,12 +60,21 @@ def test_production_fx_queries_are_gbp_usd_only() -> None:
 
 
 def test_production_macro_series_are_uk_and_us_gdp_and_cpi() -> None:
-    assert {(series[2].rsplit("-", 1)[1], series[3]) for series in UK_US_MACRO_SERIES} == {
+    world_bank = {
+        (series[2].rsplit("-", 1)[1], series[3])
+        for series in UK_US_MACRO_SERIES
+        if series[0] == "WB"
+    }
+    assert world_bank == {
         ("GBR", "MACRO_GDP"),
         ("GBR", "MACRO_CPI"),
         ("USA", "MACRO_GDP"),
         ("USA", "MACRO_CPI"),
     }
+    # Plus ONS's monthly UK CPI rate, so "latest UK inflation" is not a
+    # years-old World Bank figure - and nothing outside the UK/US.
+    assert ("ONS", "MM23", "D7G7.M", "MACRO_CPI") in UK_US_MACRO_SERIES
+    assert len(UK_US_MACRO_SERIES) == 5
 
 
 def test_every_source_runs_once_per_run() -> None:

@@ -8,12 +8,12 @@ period_start_day (e.g. "2023-01-01" — DBnomics' own pre-computed ISO
 date, so this never has to hand-parse annual/quarterly/monthly period
 strings itself), and value — plus an @frequency field (e.g. "annual").
 
-Only "annual" is supported today (both pilot series — GDP and CPI — are
-annual): a period's span (needed to build a valid_range) is derived from
-@frequency, and an unsupported frequency produces a RecordIssue for the
-whole series rather than silently guessing a span. A future
-quarterly/monthly series is a real, explicit extension here, not a
-same-day addition.
+"annual" (the World Bank GDP and CPI series) and "monthly" (ONS's UK CPI
+annual rate, D7G7.M - added 2026-12-17, verified live: @frequency
+"monthly", period "2026-10", period_start_day "2026-10-01") are supported.
+A period's span (needed to build a valid_range) is derived from
+@frequency, and any other frequency produces a RecordIssue for the whole
+series rather than silently guessing a span.
 
 Never coerces or guesses (DATA-002): a missing/malformed series.docs
 entry, a length mismatch between the three parallel arrays, or a
@@ -26,7 +26,8 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-SUPPORTED_FREQUENCY = "annual"
+#: @frequency -> period length in months.
+SUPPORTED_FREQUENCIES: dict[str, int] = {"annual": 12, "monthly": 1}
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,19 @@ def _add_years(d: dt.date, years: int) -> dt.date:
         return d.replace(month=2, day=28, year=d.year + years)
 
 
+def _add_months(d: dt.date, months: int) -> dt.date:
+    """Same day `months` later, clamped to the target month's last day.
+    DBnomics periods start on the 1st, so the clamp is only a safeguard."""
+    total = d.month - 1 + months
+    year, month = d.year + total // 12, total % 12 + 1
+    day = d.day
+    while True:
+        try:
+            return dt.date(year, month, day)
+        except ValueError:
+            day -= 1
+
+
 def parse_series_response(payload: Any) -> list["MacroObservationCandidate | RecordIssue"]:
     docs = None
     if isinstance(payload, dict):
@@ -69,13 +83,13 @@ def parse_series_response(payload: Any) -> list["MacroObservationCandidate | Rec
         return [RecordIssue(raw_period=None, reason="series.docs[0] is not an object")]
 
     frequency = doc.get("@frequency")
-    if frequency != SUPPORTED_FREQUENCY:
+    if frequency not in SUPPORTED_FREQUENCIES:
         return [
             RecordIssue(
                 raw_period=None,
                 reason=(
                     f"unsupported frequency {frequency!r} "
-                    f"(only {SUPPORTED_FREQUENCY!r} is handled)"
+                    f"(only {', '.join(sorted(SUPPORTED_FREQUENCIES))} are handled)"
                 ),
             )
         ]
@@ -149,7 +163,11 @@ def parse_series_response(payload: Any) -> list["MacroObservationCandidate | Rec
                 series_code=str(series_code),
                 period=str(period),
                 period_start_day=start_date,
-                period_end_day=_add_years(start_date, 1),
+                period_end_day=(
+                    _add_years(start_date, 1)
+                    if frequency == "annual"
+                    else _add_months(start_date, SUPPORTED_FREQUENCIES[str(frequency)])
+                ),
                 value=value,
             )
         )
