@@ -601,6 +601,13 @@ async def _try_ai_composed_text(
         # and its full facts table unchanged.
         return answer
 
+    if evidence_service.is_macro_answer(answer):
+        # One indicator, one period: the rule-based sentence already says
+        # exactly what the figure is (a 12-month rate, not an index level)
+        # and whether its period is the newest published, and composition
+        # lost both on production (2026-12-17).
+        return answer
+
     if answer.note is not None and answer.note.startswith("Deterministic convention answer"):
         # Day-count and ex-dividend answers are correctness-critical and
         # have already been contradicted by composition (30/360, "day
