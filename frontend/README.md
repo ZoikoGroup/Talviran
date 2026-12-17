@@ -1,103 +1,99 @@
 # frontend
 
-The web client — a chat-style research interface for Talvrin.
+The Talvrin web app, live at <https://app.talvrin.com>.
 
-It consumes the backend REST/JSON API (`API-001`) — it holds **no** business logic,
-never talks to data vendors or model providers directly, and treats server-side
-policy/rights decisions as authoritative.
-
-## Status
-
-**UI prototype.** The chat interface is built; **no backend is connected yet.**
-Replies come from a local placeholder in [`src/data/mockReply.ts`](src/data/mockReply.ts),
-which will be replaced by a call to `POST /api/v1/research` once the API exists.
+It calls the backend REST/JSON API (`API-001`) for everything. It holds **no**
+business logic, never talks to data vendors or model providers directly, and
+treats the server's policy and rights decisions as final.
 
 ## Stack
 
-- **React 18** + **Vite 6**
+- **React 18** + **Vite 6** + **React Router 7**
 - **TypeScript** (strict)
-- **Tailwind CSS 3** with CSS-variable design tokens
-- **shadcn/ui** structure (`components.json`, `@/components/ui`, `@/lib/utils`)
-- **lucide-react** icons
+- **Tailwind CSS 3** with CSS-variable design tokens, **shadcn/ui** structure
+- **lightweight-charts** and **recharts** for charts, **lucide-react** icons
+- **Vitest** (unit tests) and **Playwright** (browser tests)
 
 ## Running it
 
 ```bash
 cd frontend
 npm install
-npm run dev        # http://localhost:5173
+cp .env.example .env   # VITE_API_BASE_URL points at the backend (default http://localhost:8000)
+npm run dev            # http://localhost:5173
 ```
 
-Other scripts: `npm run build` (typechecks then builds), `npm run typecheck`,
-`npm run preview`.
+The backend must be running, with its research worker, or chat questions will
+wait forever (see `backend/README.md`).
 
-## Adding shadcn components
+`VITE_USE_MOCK=true` swaps the backend for canned replies from
+`src/data/mockReply.ts`, for offline work. A production build ignores it.
 
-The project is configured for the shadcn CLI, so new primitives drop straight in:
+## Checks
 
 ```bash
-npx shadcn@latest add dialog dropdown-menu tooltip
+npm run build       # tsc --noEmit, then vite build - the CI gate
+npm run typecheck   # tsc --noEmit alone
+npm test            # vitest unit tests (*.test.ts next to the code)
+npm run test:e2e    # Playwright tests in tests/, against the running dev server
 ```
 
-They land in `src/components/ui/`. **Keep that path** — the `@/components/ui`
-alias in `components.json` and `tsconfig.json` is what lets the CLI and every
-generated component resolve `cn()` and sibling primitives without hand-editing
-imports.
+## What's in the app
+
+Routes are defined in `src/main.tsx`. Everything except the public and legal pages
+requires sign-in and finished onboarding.
+
+- **Research chat** (`/`, `/research`) — answers with fact tables, citations,
+  freshness labels, an evidence panel, a dossier export and share links. Chats and
+  projects are loaded from the API. Nothing about a chat's content is cached in
+  the browser.
+- **Markets** (`/markets`), **Compare** (`/compare`), **Watchlists**
+  (`/watchlists`), **Monitoring** (`/monitoring`: rules, alerts, coverage
+  warnings), **Settings** (`/settings`: profile, password, two-factor sign-in,
+  account deletion).
+- **Sign-in**: email and password or Google, through the backend (Supabase Auth),
+  then a one-time onboarding.
+- **Public pages**: shared chats (`/shared/:token`), help, guides, contact and the
+  legal pages.
 
 ## Structure
 
 ```
 src/
-├── main.tsx                    app entry
-├── App.tsx                     layout, thread state, theme
-├── index.css                   Tailwind layers + design tokens + moon glow
-├── lib/
-│   └── utils.ts                cn() helper
-├── data/
-│   └── mockReply.ts            placeholder replies — replace with API call
-└── components/
-    ├── Sidebar.tsx             brand, threads, theme toggle, account
-    ├── Message.tsx             message + fact table + evidence card
-    ├── Composer.tsx            compact composer for active threads
-    └── ui/                     shadcn primitives
-        ├── button.tsx
-        ├── textarea.tsx
-        └── talvrin-moon-chat.tsx   hero / landing composer
+├── main.tsx          routes, auth and onboarding guards
+├── App.tsx           signed-in shell: chats, projects, pages
+├── lib/api.ts        every backend call, and the API types
+├── auth/             session and auth context
+├── context/          plan entitlements
+├── components/       pages (Markets, Monitoring, Watchlists...) and chat parts
+│   └── ui/           shadcn primitives
+├── pages/            sign-in, onboarding, public and legal pages
+├── hooks/            live quotes, alert polling and small UI hooks
+└── data/             static content: help, guides, plans, pricing
 ```
+
+Rename, move and delete for chats and projects update the screen straight away
+and roll back, with an error banner, if the server call fails.
+
+Anything kept in `localStorage` is namespaced by the signed-in account
+(`src/lib/accountStorage.ts`). An unscoped key once leaked one account's data into
+the next account's session on the same browser.
 
 ## Design tokens
 
 Theme is driven by CSS variables in `src/index.css`; the `.light` class on
-`<html>` overrides them. Alongside the standard shadcn tokens there are three
-Talvrin-specific semantic colours used by evidence pills:
+`<html>` overrides them. Three Talvrin-specific colours are used by the freshness
+pills:
 
 | Token | Meaning |
 |---|---|
-| `fresh` | data within its freshness SLO (`CURRENT`) |
-| `delayed` | delayed but within tolerance (`DELAYED`) |
+| `fresh` | within its freshness target (`CURRENT`) |
+| `delayed` | late but within tolerance (`DELAYED`) |
 | `stale` | beyond tolerance (`STALE`) |
 
-These map to the canonical freshness vocabulary in `PRD-001` Appendix A.
+These map to the freshness vocabulary in `PRD-001` Appendix A.
 
-The aurora arc behind the hero (`.moon-glow`) is pure CSS — no remote image — so
-it works offline and follows the active theme.
+## Deployment
 
-## What's implemented
-
-- Full-screen hero landing state with aurora glow, auto-resizing composer and
-  eight quick-action prompts
-- Chat thread with user bubbles, assistant turns and a typing indicator
-- Multiple research threads, auto-titled from the first message
-- Collapsible sidebar, light/dark toggle persisted to `localStorage`
-- **Evidence cards** — collapsible, per-source icons, as-of metadata and
-  freshness pills (the placeholder for `EVID-001`)
-- **Fact tables** — typed instrument terms with monospaced values
-- **Recommendation-safe guardrail demo** — asking "should I buy this?" is
-  redirected to factual workflows instead of answered, per `PRD-001 §11` /
-  `POL-001`
-
-## Not yet built
-
-Search, instrument evidence workspace, calculators, comparison, watchlists,
-monitoring rule creation and alert history (see `PRD-001` §7). Auth, real API
-wiring, freshness/degradation states end-to-end, i18n and an accessibility audit.
+A merge to `main` runs `.github/workflows/deploy.yml`, which builds the app with
+`npm run build` and replaces the served `dist/`.

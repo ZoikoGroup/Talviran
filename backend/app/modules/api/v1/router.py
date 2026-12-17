@@ -14,6 +14,7 @@ from app.modules.api.v1 import (
     organization,
     research,
     research_jobs,
+    research_runs,
     rules,
     support,
     sync,
@@ -26,6 +27,7 @@ router.include_router(organization.router)
 router.include_router(chats.router)
 router.include_router(research.router)
 router.include_router(research_jobs.router)
+router.include_router(research_runs.router)
 router.include_router(issuers.router)
 router.include_router(instruments.router)
 router.include_router(market.router)

@@ -23,6 +23,10 @@ reason: research.research_job is account-scoped (FORCE ROW LEVEL
 SECURITY), but nothing schedules which account's queue to check next, so
 every sweep walks every account looking for its next queued job.
 
+It also drives research runs (plan item 2.1, app/modules/research/runs/):
+every QUEUED or RUNNING run is stepped until none of its steps can start
+(executor.drive_run), so runs need no separate process.
+
 Run once (a cron target):
 
     uv run python -m scripts.run_research_worker
@@ -48,6 +52,8 @@ from app.modules.identity.models import Account, Principal
 from app.modules.identity.service import apply_rls_context
 from app.modules.research import jobs_service
 from app.modules.research.keys import get_key_wrapper
+from app.modules.research.runs import executor as runs_executor
+from app.modules.research.runs import service as runs_service
 from app.modules.research.service import account_dek
 
 logger = logging.getLogger(__name__)
@@ -138,7 +144,44 @@ async def _sweep_account(
         await apply_rls_context(session, account_id=account_id, principal_id=principal_id)
         await _process_one_job(session, job)
         processed += 1
-    return processed
+    return processed + await _sweep_runs(
+        session, account_id=account_id, principal_id=principal_id
+    )
+
+
+async def _sweep_runs(
+    session: AsyncSession, *, account_id: uuid.UUID, principal_id: uuid.UUID
+) -> int:
+    """Drives every active research run (plan item 2.1) for this account
+    until none of its steps can start. A run's own principal executes its
+    steps, so the PDP and rights checks inside them are that user's."""
+    await apply_rls_context(session, account_id=account_id, principal_id=principal_id)
+    run_ids = await runs_service.active_run_ids(session)
+    if not run_ids:
+        await session.commit()
+        return 0
+    dek = await account_dek(session, account_id=account_id, wrapper=get_key_wrapper())
+    await session.commit()
+    attempts = 0
+    for run_id in run_ids:
+        await apply_rls_context(session, account_id=account_id, principal_id=principal_id)
+        run = await runs_service.get_run(session, run_id=run_id)
+        await session.commit()
+        if run is None:
+            continue
+        try:
+            attempts += await runs_executor.drive_run(
+                session,
+                run_id=run_id,
+                account_id=account_id,
+                principal_id=run.principal_id,
+                dek=dek,
+                http=get_http_client(),
+            )
+        except Exception:  # noqa: BLE001 - one run must not stop the sweep
+            await session.rollback()
+            logger.exception("research run %s could not be driven", run_id)
+    return attempts
 
 
 async def sweep_once() -> int:
@@ -163,7 +206,7 @@ async def sweep_once() -> int:
 
 async def run(*, loop: bool, poll_seconds: float) -> int:
     processed = await sweep_once()
-    print(f"Processed {processed} research job(s).")
+    print(f"Processed {processed} research job(s) and run step(s).")
     if not loop:
         return 0
 
@@ -173,7 +216,7 @@ async def run(*, loop: bool, poll_seconds: float) -> int:
             await asyncio.sleep(poll_seconds)
             processed = await sweep_once()
             if processed:
-                print(f"Processed {processed} research job(s).")
+                print(f"Processed {processed} research job(s) and run step(s).")
     except KeyboardInterrupt:
         return 0
 

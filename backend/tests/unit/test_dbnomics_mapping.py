@@ -56,6 +56,38 @@ def test_parses_india_cpi_from_real_fixture() -> None:
     )
 
 
+def test_parses_ons_monthly_uk_cpi_from_real_fixture() -> None:
+    """ONS D7G7.M (UK CPI annual rate, monthly) via DBnomics, captured live
+    2026-12-17 and trimmed to its first two and last three months. The
+    early months are "NA" and must be issues, not zeros."""
+    results = parse_series_response(_load("dbnomics_uk_cpi_monthly.json"))
+    issues = [r for r in results if isinstance(r, RecordIssue)]
+    candidates = [r for r in results if isinstance(r, MacroObservationCandidate)]
+    assert [i.raw_period for i in issues] == ["1947-06", "1947-07"]
+    assert [c.period for c in candidates] == ["2026-08", "2026-09", "2026-10"]
+    latest = candidates[-1]
+    assert latest.provider_code == "ONS"
+    assert latest.series_code == "D7G7.M"
+    assert latest.period_start_day == dt.date(2026, 10, 1)
+    assert latest.period_end_day == dt.date(2026, 11, 1)
+    assert latest.value == Decimal("3.6")
+
+
+def test_monthly_period_ending_in_december_rolls_into_the_next_year() -> None:
+    doc = {
+        "@frequency": "monthly",
+        "provider_code": "ONS",
+        "dataset_code": "MM23",
+        "series_code": "D7G7.M",
+        "period": ["2025-12"],
+        "period_start_day": ["2025-12-01"],
+        "value": [3.4],
+    }
+    (candidate,) = parse_series_response({"series": {"docs": [doc]}})
+    assert isinstance(candidate, MacroObservationCandidate)
+    assert candidate.period_end_day == dt.date(2026, 1, 1)
+
+
 def test_missing_series_docs_is_a_record_issue_not_a_crash() -> None:
     result = parse_series_response({"message": "Series not found"})
     assert len(result) == 1

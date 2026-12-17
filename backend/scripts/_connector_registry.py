@@ -125,6 +125,9 @@ MACRO_PILOT_SERIES: tuple[tuple[str, str, str, str], ...] = (
     ("WB", "WDI", "A-FP.CPI.TOTL.ZG-GBR", "MACRO_CPI"),
     ("WB", "WDI", "A-NY.GDP.MKTP.CD-USA", "MACRO_GDP"),
     ("WB", "WDI", "A-FP.CPI.TOTL.ZG-USA", "MACRO_CPI"),
+    # ONS's monthly UK CPI 12-month rate (verified live 2026-12-17: latest
+    # 2026-10 = 3.6). The World Bank series above stop at 2023.
+    ("ONS", "MM23", "D7G7.M", "MACRO_CPI"),
 )
 
 _MACRO_POLICIES: dict[str, ReconciliationPolicy] = {

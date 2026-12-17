@@ -410,12 +410,77 @@ _MACRO_COUNTRY_TERMS: dict[str, str] = {
         r"|\bus\b(?=\s+(?:gdp|cpi|inflation|consumer price|gross domestic))"
     ),
 }
-_MACRO_SERIES_CODES: dict[tuple[str, str], str] = {
-    ("MACRO_GDP", "GBR"): "A-NY.GDP.MKTP.CD-GBR",
-    ("MACRO_CPI", "GBR"): "A-FP.CPI.TOTL.ZG-GBR",
-    ("MACRO_GDP", "USA"): "A-NY.GDP.MKTP.CD-USA",
-    ("MACRO_CPI", "USA"): "A-FP.CPI.TOTL.ZG-USA",
+
+
+@dataclass(frozen=True)
+class _MacroSeries:
+    """One DBnomics series an indicator question can be answered from - the
+    same (provider, dataset, series) triple scripts._connector_registry.
+    MACRO_PILOT_SERIES ingests, so macro_series_subject_id derives the
+    identical subject_id the pipeline wrote facts under."""
+
+    provider_code: str
+    dataset_code: str
+    series_code: str
+    indicator_label: str
+    citation_label: str
+    citation_url: str
+    monthly: bool = False
+
+    @property
+    def subject_id(self) -> uuid.UUID:
+        return macro_series_subject_id(self.provider_code, self.dataset_code, self.series_code)
+
+
+_WORLD_BANK_CITATION = "World Bank — World Development Indicators (via DBnomics)"
+
+
+def _world_bank(series_code: str, indicator_label: str) -> _MacroSeries:
+    return _MacroSeries(
+        "WB", "WDI", series_code, indicator_label, _WORLD_BANK_CITATION, "https://db.nomics.world/"
+    )
+
+
+#: Best series first. The World Bank's yearly series lag by about a year
+#: (in December 2026 its newest UK CPI year was 2023), so "latest UK
+#: inflation" read as a 2023 figure - found live 2026-12-14. ONS's own
+#: monthly 12-month CPI rate (D7G7.M, Open Government Licence) answers UK
+#: CPI first; the yearly series stays as the fallback. DBnomics' copy of
+#: BLS CPI stopped updating in January 2025, so US CPI stays yearly.
+_MACRO_SERIES: dict[tuple[str, str], tuple[_MacroSeries, ...]] = {
+    ("MACRO_GDP", "GBR"): (_world_bank("A-NY.GDP.MKTP.CD-GBR", "GDP (current US$)"),),
+    ("MACRO_CPI", "GBR"): (
+        _MacroSeries(
+            "ONS",
+            "MM23",
+            "D7G7.M",
+            "CPI inflation, 12-month rate",
+            "Office for National Statistics — consumer price inflation (via DBnomics)",
+            "https://www.ons.gov.uk/economy/inflationandpriceindices",
+            monthly=True,
+        ),
+        _world_bank("A-FP.CPI.TOTL.ZG-GBR", "Inflation, consumer prices (annual %)"),
+    ),
+    ("MACRO_GDP", "USA"): (_world_bank("A-NY.GDP.MKTP.CD-USA", "GDP (current US$)"),),
+    ("MACRO_CPI", "USA"): (
+        _world_bank("A-FP.CPI.TOTL.ZG-USA", "Inflation, consumer prices (annual %)"),
+    ),
 }
+
+
+async def _macro_series_with_data(
+    session: AsyncSession, metric_id: str, country: str
+) -> tuple[_MacroSeries, AcceptedFact | None]:
+    """The first series (best first) holding an accepted fact, with that
+    fact; the best series and None when none has data yet."""
+    options = _MACRO_SERIES[(metric_id, country)]
+    for series in options:
+        fact = await latest_accepted_fact(
+            session, subject_id=series.subject_id, metric_id=metric_id
+        )
+        if fact is not None:
+            return series, fact
+    return options[0], None
 # Deliberately specific phrasings only (not a bare "help") - a genuine data
 # question like "can you help me understand accrued interest" must still
 # reach the accrued-interest branch, not this one ("help me [do something]"
@@ -2053,16 +2118,16 @@ async def _change_detection_reply(session: AsyncSession, query_text: str) -> Res
         )
     if (macro_match := _mentioned_macro_series(query_text)) is not None:
         metric_id, country = macro_match
-        series_code = _MACRO_SERIES_CODES[(metric_id, country)]
+        series, _fact = await _macro_series_with_data(session, metric_id, country)
         return await _change_detection_single_reply(
             session,
-            subject_id=macro_series_subject_id("WB", "WDI", series_code),
+            subject_id=series.subject_id,
             metric_id=metric_id,
             rights_profile_code="dbnomics.macro",
-            subject_label=f"{_MACRO_COUNTRY_LABELS[country]} {_MACRO_INDICATOR_LABELS[metric_id]}",
+            subject_label=f"{_MACRO_COUNTRY_LABELS[country]} {series.indicator_label}",
             display_field="value",
-            citation_label="World Bank — World Development Indicators (via DBnomics)",
-            citation_url="https://db.nomics.world/",
+            citation_label=series.citation_label,
+            citation_url=series.citation_url,
         )
     return _default_reply(query_text)
 
@@ -2689,6 +2754,27 @@ def _mentioned_treasury_type(text: str) -> str | None:
     return None
 
 
+def _maturity_status(maturity: object, today: str) -> str:
+    """"outstanding" or "matured" for an ISO maturity/redemption date. A
+    security stays in the reference data after it matures (its terms are
+    still true), so every list row says which it is - found live 2026-12-14:
+    the 0 3/8% 2026 gilt, redeemed 22 October, was listed with no marker."""
+    return "outstanding" if str(maturity) >= today else "matured"
+
+
+def _gilt_count_text(gilt_facts: list[AcceptedFact], today: str) -> str:
+    count = len(gilt_facts)
+    text = f"{count} UK {'gilt' if count == 1 else 'gilts'}"
+    live = sum(
+        1
+        for fact in gilt_facts
+        if _maturity_status(fact.value.get("redemption_date", ""), today) == "outstanding"
+    )
+    if live != count:
+        text += f" ({live} still outstanding)"
+    return text
+
+
 async def _treasury_inventory_reply(session: AsyncSession, query_text: str) -> ResearchAnswer:
     """How many US Treasury securities Talvrin holds reference terms for,
     by type - or, when the question names a maturity year, each of that
@@ -2791,7 +2877,8 @@ async def _treasury_inventory_reply(session: AsyncSession, query_text: str) -> R
             (
                 str(fact.value.get("instrument_name", "UK gilt")),
                 f"{fact.value.get('coupon_rate')}% · {fact.value.get('redemption_date')} · "
-                f"ISIN {code_by_id.get(fact.subject_id, 'unknown')}",
+                f"ISIN {code_by_id.get(fact.subject_id, 'unknown')} · "
+                f"{_maturity_status(fact.value.get('redemption_date', ''), today)}",
             )
         )
     for fact in facts:
@@ -2801,7 +2888,7 @@ async def _treasury_inventory_reply(session: AsyncSession, query_text: str) -> R
                 _treasury_security_name(fact.value),
                 f"CUSIP {code_by_id.get(fact.subject_id, 'unknown')} · "
                 f"{fact.value.get('security_term', '')} · "
-                f"{'outstanding' if maturity >= today else 'matured'}",
+                f"{_maturity_status(maturity, today)}",
             )
         )
 
@@ -2823,9 +2910,8 @@ async def _treasury_inventory_reply(session: AsyncSession, query_text: str) -> R
     )
     if gilt_facts:
         text = (
-            f"Talvrin holds accepted reference terms for {len(gilt_facts)} UK "
-            f"{'gilt' if len(gilt_facts) == 1 else 'gilts'} and "
-            f"{treasury_text}."
+            f"Talvrin holds accepted reference terms for "
+            f"{_gilt_count_text(gilt_facts, today)} and {treasury_text}."
         )
         title = f"Onboarded UK gilts ({len(gilt_facts)}) and US Treasuries ({len(facts)})"
     else:
@@ -2885,6 +2971,7 @@ async def _gilt_inventory_reply(
         return _default_reply("gilt reference facts")
 
     now = dt.datetime.now(dt.UTC)
+    today = now.date().isoformat()
     decade = _mentioned_decade(query_text)
     mentioned_year = _mentioned_year(query_text)
 
@@ -3020,7 +3107,8 @@ async def _gilt_inventory_reply(
         rows.append(
             (
                 str(value["instrument_name"]),
-                f"{value['coupon_rate']}% · {value['redemption_date']} · {isin}{price_text}",
+                f"{value['coupon_rate']}% · {value['redemption_date']} · {isin}{price_text}"
+                f" · {_maturity_status(value['redemption_date'], today)}",
             )
         )
         session.add(
@@ -3061,12 +3149,23 @@ async def _gilt_inventory_reply(
         if used_price_ids
         else "Market-close prices are not available for this profile."
     )
+    listed = [fact for fact in facts if fact.subject_id in instrument_by_id]
+    matured = sum(
+        1 for fact in listed
+        if _maturity_status(fact.value["redemption_date"], today) == "matured"
+    )
+    matured_text = (
+        f" {len(rows) - matured} {'is' if len(rows) - matured == 1 else 'are'} still "
+        f"outstanding and {matured} {'has' if matured == 1 else 'have'} matured."
+        if matured
+        else ""
+    )
     return ResearchAnswer(
         text=(
             f"There {'is' if len(rows) == 1 else 'are'} {len(rows)} UK "
             f"{'gilt' if len(rows) == 1 else 'gilts'} {scope} with accepted "
-            f"reference terms. The table lists each instrument, coupon, maturity "
-            f"and ISIN. {price_note}"
+            f"reference terms.{matured_text} The table lists each instrument, "
+            f"coupon, maturity, ISIN and whether it is outstanding. {price_note}"
         ),
         facts=FactTable(title=f"Onboarded UK gilts ({len(rows)})", rows=rows),
         citations=citations,
@@ -4002,10 +4101,6 @@ async def _equity_price_reply(session: AsyncSession, query_text: str) -> Researc
     )
 
 
-_MACRO_INDICATOR_LABELS: dict[str, str] = {
-    "MACRO_GDP": "GDP (current US$)",
-    "MACRO_CPI": "Inflation, consumer prices (annual %)",
-}
 _MACRO_COUNTRY_LABELS: dict[str, str] = {"GBR": "United Kingdom", "USA": "United States"}
 
 
@@ -4016,32 +4111,39 @@ def _format_macro_value(metric_id: str, raw_value: str) -> str:
     return f"${value:,.0f}"
 
 
+def _macro_period_text(series: _MacroSeries, period: str) -> str:
+    """"October 2026" for a monthly "2026-10"; the year as given otherwise."""
+    if series.monthly:
+        try:
+            return dt.datetime.strptime(period, "%Y-%m").strftime("%B %Y")
+        except ValueError:
+            return period
+    return period
+
+
 async def _macro_reply(session: AsyncSession, metric_id: str, country: str) -> ResearchAnswer:
-    """WB/WDI series only, via DBnomics - the same (provider, dataset,
-    series) triple scripts._connector_registry.MACRO_PILOT_SERIES actually
-    ingests, so macro_series_subject_id here must derive the identical
-    subject_id that pipeline wrote facts under.
-    """
+    """The latest value of one indicator, from the best series that has
+    data (see _MACRO_SERIES). A yearly figure says which year it is and
+    that it is the newest year published, so a 2023 figure is never read
+    as this year's (found live 2026-12-14)."""
+    country_label = _MACRO_COUNTRY_LABELS[country]
     if not await _display_allowed(session, "dbnomics.macro"):
-        return _default_reply(f"{_MACRO_INDICATOR_LABELS[metric_id]} — {country}")
-
-    series_code = _MACRO_SERIES_CODES[(metric_id, country)]
-    now = dt.datetime.now(dt.UTC)
-    subject_id = macro_series_subject_id("WB", "WDI", series_code)
-    fact = await latest_accepted_fact(session, subject_id=subject_id, metric_id=metric_id)
+        best = _MACRO_SERIES[(metric_id, country)][0]
+        return _default_reply(f"{best.indicator_label} — {country_label}")
+    series, fact = await _macro_series_with_data(session, metric_id, country)
     if fact is None:
-        return _default_reply(f"{_MACRO_INDICATOR_LABELS[metric_id]} — {country}")
+        return _default_reply(f"{series.indicator_label} — {country_label}")
 
+    now = dt.datetime.now(dt.UTC)
     assert fact.knowledge_range.lower is not None  # our own rows always set this
     knowledge_time = fact.knowledge_range.lower
-    indicator_label = _MACRO_INDICATOR_LABELS[metric_id]
-    country_label = _MACRO_COUNTRY_LABELS[country]
     formatted_value = _format_macro_value(metric_id, fact.value["value"])
+    period = _macro_period_text(series, str(fact.value["period"]))
 
     rows = [
         ("Country", country_label),
-        ("Indicator", indicator_label),
-        ("Period", fact.value["period"]),
+        ("Indicator", series.indicator_label),
+        ("Period", period),
         ("Value", formatted_value),
     ]
 
@@ -4052,16 +4154,22 @@ async def _macro_reply(session: AsyncSession, metric_id: str, country: str) -> R
     await session.flush()
     session.add(EvidenceMember(evidence_bundle_id=bundle.id, kind="FACT", accepted_fact_id=fact.id))
 
+    text = f"{country_label} {series.indicator_label}, {period}: {formatted_value}."
+    if series.monthly:
+        text += f" This is the latest month published by the {series.citation_label.split(' —')[0]}."
+    else:
+        text += f" {period} is the newest year this yearly World Bank series has published."
+
     return ResearchAnswer(
-        text=(f"{country_label} {indicator_label}, {fact.value['period']}: {formatted_value}."),
-        facts=FactTable(title=f"{country_label} — {indicator_label}", rows=rows),
+        text=text,
+        facts=FactTable(title=f"{country_label} — {series.indicator_label}", rows=rows),
         citations=[
             Citation(
-                label="World Bank — World Development Indicators (via DBnomics)",
+                label=series.citation_label,
                 meta=f"As of {knowledge_time.isoformat()}",
                 pill=compute_freshness(metric_id=metric_id, knowledge_time=knowledge_time, now=now),
                 kind="link",
-                url="https://db.nomics.world/",
+                url=series.citation_url,
             )
         ],
         note=None,
@@ -5116,17 +5224,42 @@ async def messages_permitting(
         )
     ).all()
     bundle_by_message = {row[0]: row[1] for row in bundles}
-    rights_by_bundle = await _bundles_rights_profile_ids(session, list(bundle_by_message.values()))
+    by_bundle = await bundles_permitting(
+        session, bundle_ids=list(bundle_by_message.values()), action=action
+    )
+    return {
+        message_id: (
+            by_bundle[bundle_by_message[message_id]] if message_id in bundle_by_message else True
+        )
+        for message_id in message_ids
+    }
+
+
+async def bundles_permitting(
+    session: AsyncSession, *, bundle_ids: Sequence[uuid.UUID], action: RightsAction
+) -> dict[uuid.UUID, bool]:
+    """messages_permitting's rule applied to evidence bundles directly: a
+    bundle is permitted only if every source behind every member allows
+    `action` now, and a member whose source cannot be resolved denies. Used
+    where a bundle has no chat message, such as a research run's steps. A
+    bundle id that does not exist denies.
+    """
+    if not bundle_ids:
+        return {}
+    existing = set(
+        (
+            await session.execute(
+                select(EvidenceBundle.id).where(EvidenceBundle.id.in_(list(bundle_ids)))
+            )
+        ).scalars()
+    )
+    rights_by_bundle = await _bundles_rights_profile_ids(session, list(bundle_ids))
     decision_cache: dict[uuid.UUID, bool] = {}
     out: dict[uuid.UUID, bool] = {}
-    for message_id in message_ids:
-        bundle_id = bundle_by_message.get(message_id)
-        if bundle_id is None:
-            out[message_id] = True
-            continue
+    for bundle_id in bundle_ids:
         profile_ids, unresolved = rights_by_bundle[bundle_id]
-        if unresolved:
-            out[message_id] = False
+        if bundle_id not in existing or unresolved:
+            out[bundle_id] = False
             continue
         allowed = True
         for profile_id in profile_ids:
@@ -5135,5 +5268,5 @@ async def messages_permitting(
                     await evaluate_action(session, action, profile_id) == RightsDecision.ALLOW
                 )
             allowed = allowed and decision_cache[profile_id]
-        out[message_id] = allowed
+        out[bundle_id] = allowed
     return out

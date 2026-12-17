@@ -1,17 +1,19 @@
 # Talvrin
 
-**A Zoiko Group platform — global, source-linked evidence and monitoring for public markets.**
+**A Zoiko Group platform — source-linked evidence and monitoring for public markets.**
 
 > Reach a defensible view faster. Know when it changes.
 
-Talvrin is a global public-markets research & monitoring platform. It gives users
-**source-linked facts**, **reproducible financial calculations**, and **objective
-monitoring/alerts** — without ever producing a platform-authored investment
-recommendation (no buy/sell/hold, price targets, rankings or suitability advice).
+Talvrin answers questions about public markets with **source-linked facts**,
+**reproducible financial calculations**, and **objective monitoring and alerts**. It
+never gives a platform-authored investment recommendation: no buy/sell/hold, price
+targets, rankings or suitability advice. That limit is enforced in code
+(`policy.pdp`), not just in policy.
 
-The initial launch wedge is **UK gilts + US Treasuries**, but the core is
-**global-by-design**: new jurisdictions, markets, vendors, currencies, languages and
-asset classes are added through versioned **packs/adapters** — never by forking the core.
+The market scope is **UK and US**: UK gilts, US Treasuries, the Bank of England and
+US Treasury yield curves, GBP/USD, UK and US macro data, and a set of UK/US
+equities. The core is built so new markets are added as packs/adapters, not by
+forking it.
 
 ## Engineering doctrine
 
@@ -21,12 +23,55 @@ asset classes are added through versioned **packs/adapters** — never by forkin
 - **Three separate truth classes:** `SourceObservation` → `AcceptedFact` → `CalculationResult`, tied together by an immutable `EvidenceBundle`. AI can never write canonical truth.
 - **Bitemporal facts:** every fact carries valid-time and knowledge-time.
 - **Fail-closed** rights and jurisdiction/policy checks, enforced server-side.
-- **Monitoring is the recurring-value engine** — with proven coverage (a silently-dead rule is a product failure).
-- **AI only explains** pre-computed evidence, through a single controlled gateway, and is removable without breaking facts, calculations or monitoring.
+- **Monitoring is the recurring-value engine**, with proven coverage (a silently-dead rule is a product failure).
+- **AI only explains** pre-computed evidence, through a single controlled gateway, and can be switched off without breaking facts, calculations or monitoring.
+
+## Status
+
+Live in production:
+
+- Web app: <https://app.talvrin.com>
+- API: <https://api.talvrin.com> (versioned under `/api/v1`)
+
+What runs today:
+
+- A research chat that answers from accepted facts, calculations and indexed
+  documents, with citations, freshness labels and an evidence panel. AI wording
+  goes through the AI Gateway; when the gateway is off, a rule-based answer is
+  given instead.
+- Live data from the UK DMO (gilt terms), Bank of England (gilt curve, FX),
+  TreasuryDirect and FedInvest (Treasury terms and prices), the US Treasury yield
+  curve, Frankfurter (FX), DBnomics (World Bank and ONS macro data) and Twelve
+  Data (equities). Production refreshes four times a day.
+- Approved, golden-tested calculations: gilt and Treasury prices from the curves,
+  gilt price/yield, duration and DV01, holding-period return, and the
+  gilt–Treasury spread.
+- Watchlists, monitoring rules, alerts by email and in the app, with coverage
+  tracking and paging when monitoring stops.
+- Accounts on Supabase Auth, per-account encryption of research content,
+  row-level security, rights checks on every display, export and share.
+
+Work still to do is tracked in the completion plan (`docs/plan/plan.json`, built
+into `docs/Talvrin_Completion_Plan.docx`).
+
+## Repository layout
+
+| Path | What it holds |
+|------|---------------|
+| [`backend/`](backend/) | FastAPI modular monolith, Alembic migrations, workers and ops scripts |
+| [`frontend/`](frontend/) | React + Vite web app |
+| [`infra/`](infra/) | Local Postgres/Redis (Docker Compose) and the production ingestion timer |
+| [`db/`](db/) | Pointer to where the schema and migrations live |
+| [`landing/`](landing/) | Placeholder for the public marketing site (only a plan so far) |
+| [`docs/`](docs/) | The controlled engineering specifications |
+| `.github/workflows/` | Backend CI, the AI evaluation gate, and deploy on merge to `main` |
+
+`CLAUDE.md` is the most detailed and current guide to how the code fits together.
 
 ## Documentation
 
-The controlled engineering estate lives in [`docs/`](docs/). Start with:
+The controlled engineering estate lives in [`docs/`](docs/). Code comments cite
+these by section (for example "DATA-002 §7"). Start with:
 
 | Doc | Purpose |
 |-----|---------|
@@ -44,10 +89,6 @@ The controlled engineering estate lives in [`docs/`](docs/). Start with:
 | `SEC-001` | Security, privacy & access control |
 | `QE-001` | Quality engineering & release standard |
 | `OPS-001` | Platform operations, deployment & readiness |
-
-## Status
-
-Documentation baseline. Implementation not yet started.
 
 ---
 _Confidential — Internal._
