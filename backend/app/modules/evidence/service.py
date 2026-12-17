@@ -5224,17 +5224,42 @@ async def messages_permitting(
         )
     ).all()
     bundle_by_message = {row[0]: row[1] for row in bundles}
-    rights_by_bundle = await _bundles_rights_profile_ids(session, list(bundle_by_message.values()))
+    by_bundle = await bundles_permitting(
+        session, bundle_ids=list(bundle_by_message.values()), action=action
+    )
+    return {
+        message_id: (
+            by_bundle[bundle_by_message[message_id]] if message_id in bundle_by_message else True
+        )
+        for message_id in message_ids
+    }
+
+
+async def bundles_permitting(
+    session: AsyncSession, *, bundle_ids: Sequence[uuid.UUID], action: RightsAction
+) -> dict[uuid.UUID, bool]:
+    """messages_permitting's rule applied to evidence bundles directly: a
+    bundle is permitted only if every source behind every member allows
+    `action` now, and a member whose source cannot be resolved denies. Used
+    where a bundle has no chat message, such as a research run's steps. A
+    bundle id that does not exist denies.
+    """
+    if not bundle_ids:
+        return {}
+    existing = set(
+        (
+            await session.execute(
+                select(EvidenceBundle.id).where(EvidenceBundle.id.in_(list(bundle_ids)))
+            )
+        ).scalars()
+    )
+    rights_by_bundle = await _bundles_rights_profile_ids(session, list(bundle_ids))
     decision_cache: dict[uuid.UUID, bool] = {}
     out: dict[uuid.UUID, bool] = {}
-    for message_id in message_ids:
-        bundle_id = bundle_by_message.get(message_id)
-        if bundle_id is None:
-            out[message_id] = True
-            continue
+    for bundle_id in bundle_ids:
         profile_ids, unresolved = rights_by_bundle[bundle_id]
-        if unresolved:
-            out[message_id] = False
+        if bundle_id not in existing or unresolved:
+            out[bundle_id] = False
             continue
         allowed = True
         for profile_id in profile_ids:
@@ -5243,5 +5268,5 @@ async def messages_permitting(
                     await evaluate_action(session, action, profile_id) == RightsDecision.ALLOW
                 )
             allowed = allowed and decision_cache[profile_id]
-        out[message_id] = allowed
+        out[bundle_id] = allowed
     return out

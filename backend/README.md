@@ -17,7 +17,8 @@ Redis**, Python 3.12+, dependencies managed with `uv`.
 - `calculation` — versioned calculation specs, golden-tested implementations, results, job queue (FIN-001)
 - `monitoring` — rules, evaluation, alerts, email delivery and retries, coverage, dead-man watcher (MON-001)
 - `ai_gateway` — the only path to any AI model provider (AI-001)
-- `research` — chats, projects, messages, shares, research jobs (encrypted at rest per account)
+- `research` — chats, projects, messages, shares, research jobs and research runs (plans of
+  approved steps with limits, `research/runs/`), encrypted at rest per account
 - `rights` — data-rights decisions per action: retrieve, store, embed, display, export (RIGHTS-001)
 - `policy` — the fail-closed Policy Decision Point and the `AllowedOutputType` gate (POL-001)
 - `commercial` — plans, entitlements, usage quotas, checkout
