@@ -14,6 +14,8 @@ from app.modules.api.v1.research import (
 from app.modules.evidence.service import (
     SEED_GILT_ISIN,
     FactTable,
+    ResearchAnswer,
+    _bare_price_ticker,
     _is_about_request,
     _is_advice,
     _is_closing,
@@ -43,7 +45,9 @@ from app.modules.evidence.service import (
     _normalise_coupon_text,
     _prefers_document_explanation,
     _uncovered_price_symbol,
+    is_macro_answer,
 )
+from app.modules.policy.allowed_output_type import AllowedOutputType
 
 ADVICE_QUERIES = [
     "should I buy this gilt?",
@@ -590,3 +594,38 @@ def test_a_price_question_about_an_uncovered_large_cap_names_its_ticker() -> Non
     assert _uncovered_price_symbol("nvidia earnings and valuation") is None
     # Naming the company without asking for a price is not a price question.
     assert _uncovered_price_symbol("tell me about nvidia") is None
+
+
+def test_a_bare_upper_case_ticker_in_a_price_question_is_named() -> None:
+    """Live 2026-12-17: "What is the MELI share price?" got the generic
+    reply while "$MELI" was named."""
+    assert _bare_price_ticker("What is the MELI share price?") == "MELI"
+    assert _bare_price_ticker("KO stock price today") == "KO"
+    # Common upper-case words are never read as tickers.
+    assert _bare_price_ticker("What is the UK CPI price index?") is None
+    assert _bare_price_ticker("GBP USD price") is None
+    # Not a price question, a fundamentals question, or all capitals.
+    assert _bare_price_ticker("Tell me about MELI") is None
+    assert _bare_price_ticker("MELI market cap and price") is None
+    assert _bare_price_ticker("WHAT IS THE MELI PRICE") is None
+    # Lower-case words are not tickers.
+    assert _bare_price_ticker("what is the meli share price") is None
+
+
+def _answer_with(facts: FactTable | None) -> ResearchAnswer:
+    return ResearchAnswer(
+        text="x", facts=facts, citations=[], note=None,
+        allowed_output_type=AllowedOutputType.FACTUAL_EVIDENCE, evidence_bundle_id=None,
+    )
+
+
+def test_macro_answers_are_recognised_so_composition_keeps_their_wording() -> None:
+    macro = FactTable(
+        title="United Kingdom — CPI inflation, 12-month rate",
+        rows=[("Country", "United Kingdom"), ("Indicator", "CPI inflation, 12-month rate"),
+              ("Period", "October 2026"), ("Value", "3.60%")],
+    )
+    assert is_macro_answer(_answer_with(macro))
+    assert not is_macro_answer(_answer_with(None))
+    fx = FactTable(title="GBP/USD", rows=[("Currency pair", "GBP/USD")])
+    assert not is_macro_answer(_answer_with(fx))

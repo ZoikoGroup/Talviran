@@ -818,6 +818,34 @@ def _mentioned_cashtag_ticker(text: str) -> str | None:
     return match.group(1).upper() if match else None
 
 
+#: A bare upper-case word in a price question ("What is the MELI share
+#: price?") is read as a ticker, like a cashtag. Live 2026-12-17 that
+#: question got the fully generic reply while "$MELI" was named. Only
+#: checked after every real match, so the word is confirmed not to be a
+#: covered instrument; these common upper-case words are never tickers here.
+_BARE_TICKER_PATTERN = re.compile(r"\b([A-Z]{2,5})\b")
+_NOT_TICKERS = frozenset({
+    "UK", "US", "USA", "GB", "EU", "USD", "GBP", "EUR", "JPY", "FX", "CPI", "RPI",
+    "GDP", "ETF", "ETFS", "IPO", "ISIN", "CUSIP", "DMO", "BOE", "ONS", "ECB", "FED",
+    "BLS", "FTSE", "AI", "EOD", "PE", "NAV", "YTM", "YTD", "ATH", "TIPS", "FRN",
+    "FRNS", "ESG", "LSE", "NYSE", "OTC", "ADR", "API", "PDF", "CSV", "CEO", "OK",
+    "SONIA", "LIBOR", "SOFR", "GEMM", "OAT", "BUND", "GILT", "PLC", "INC", "LTD",
+})
+
+
+def _bare_price_ticker(text: str) -> str | None:
+    """The upper-case ticker in a plain price question, or None. A question
+    typed all in capitals says nothing about which word is a ticker."""
+    if text.upper() == text:
+        return None
+    if _FUNDAMENTALS_PATTERN.search(text) or not _PRICE_WORDING.search(text):
+        return None
+    for match in _BARE_TICKER_PATTERN.finditer(text):
+        if match.group(1) not in _NOT_TICKERS:
+            return match.group(1)
+    return None
+
+
 #: Only unambiguous month-name date forms, never bare numeric ones
 #: ("15/09/2026") — DD/MM vs MM/DD is genuinely ambiguous between UK and
 #: US convention on this platform, and DATA-002's "never guess" doctrine
@@ -2723,6 +2751,17 @@ def is_inventory_answer(answer: ResearchAnswer) -> bool:
     return answer.facts is not None and answer.facts.title.startswith(_INVENTORY_TITLE_PREFIX)
 
 
+def is_macro_answer(answer: ResearchAnswer) -> bool:
+    """A macro indicator answer (_macro_reply). Its rule-based sentence
+    names the indicator, its period and whether that period is the newest
+    published. Composition got this wrong live 2026-12-17: it called the
+    UK CPI 12-month rate an index value of 3.6, and dropped "2023 is the
+    newest year published" from the US answer."""
+    if answer.facts is None or len(answer.facts.rows) < 2:
+        return False
+    return answer.facts.rows[0][0] == "Country" and answer.facts.rows[1][0] == "Indicator"
+
+
 #: Plural labels, in the order a reader expects (shortest term first).
 _TREASURY_TYPE_LABELS: list[tuple[str, str]] = [
     ("Bill", "Bills"),
@@ -3766,6 +3805,14 @@ def _not_yet_connected_reply(query_text: str, *, asset_class: str) -> ResearchAn
     )
 
 
+#: Companies with more than one listed share class: ticker -> (company, the
+#: other class's ticker).
+_SHARE_CLASS_SIBLINGS: dict[str, tuple[str, str]] = {
+    "GOOGL": ("Alphabet", "GOOG"),
+    "GOOG": ("Alphabet", "GOOGL"),
+}
+
+
 async def _unsupported_ticker_reply(session: AsyncSession, symbol: str) -> ResearchAnswer:
     """E2 (2026-11-10 UAT gap analysis): names the specific ticker the user
     asked about, states plainly that it isn't covered, and lists what IS -
@@ -3800,13 +3847,30 @@ async def _unsupported_ticker_reply(session: AsyncSession, symbol: str) -> Resea
     ).all()
     covered = sorted({f"{name} ({alias.split(':')[-1]})" for alias, name in rows})
     covered_text = "; ".join(covered) if covered else "no equities are onboarded yet"
-    return ResearchAnswer(
-        text=(
+    covered_symbols = {alias.split(":")[-1].upper() for alias, _ in rows}
+    if (share_class := _SHARE_CLASS_SIBLINGS.get(symbol)) is not None:
+        # Alphabet trades as two share classes; naming only the one the
+        # word "Alphabet" maps to read as if the other were covered (live
+        # 2026-12-17). Name both, and say so if the other one is covered.
+        company, sibling = share_class
+        sibling_text = (
+            f"${sibling} is covered — ask for its price by that ticker."
+            if sibling in covered_symbols
+            else f"Neither ${symbol} nor ${sibling} is in Talvrin's current reconciled coverage."
+        )
+        lead = (
+            f"{company} has two listed share classes, ${symbol} and ${sibling}. "
+            f"{sibling_text} There's no accepted-fact price or financials to show "
+            f"for ${symbol} yet."
+        )
+    else:
+        lead = (
             f"${symbol} names a specific instrument, but it isn't in Talvrin's "
             f"current reconciled coverage — there's no accepted-fact price or "
-            f"financials to show for ${symbol} yet.\n\n"
-            f"Currently covered equities: {covered_text}."
-        ),
+            f"financials to show for ${symbol} yet."
+        )
+    return ResearchAnswer(
+        text=f"{lead}\n\nCurrently covered equities: {covered_text}.",
         facts=None,
         citations=[],
         note=None,
@@ -4773,6 +4837,8 @@ async def _dispatch_answer(
         # real _equity_price_reply match above) is confirmed unsupported or
         # ambiguous, never "no instrument named at all".
         answer = await _unsupported_ticker_reply(session, cashtag)
+    elif (bare_ticker := _bare_price_ticker(query_text)) is not None:
+        answer = await _unsupported_ticker_reply(session, bare_ticker)
     else:
         document_answer = await _document_backed_fallback_reply(session, query_text, http)
         answer = (

@@ -30,7 +30,11 @@ from app.modules.evidence.models import (
     EvidenceBundle,
     ParsedDocumentVersion,
 )
-from app.modules.evidence.service import SEED_GILT_ISIN, assemble_research_answer
+from app.modules.evidence.service import (
+    SEED_GILT_ISIN,
+    assemble_research_answer,
+    is_macro_answer,
+)
 from app.modules.market.models import (
     AcceptedFact,
     Dataset,
@@ -813,6 +817,40 @@ async def test_bare_cashtag_meli_names_the_ticker_and_lists_covered_equities(
     assert answer.evidence_bundle_id is None
 
 
+async def test_bare_upper_case_ticker_in_a_price_question_is_named(
+    db_session: AsyncSession,
+) -> None:
+    """Live 2026-12-17: "What is the MELI share price?" got the generic
+    reply, while "$MELI" was named."""
+    await _seed_capability_and_jurisdiction(db_session)
+    await _seed_rights_profile(db_session, code="twelve-data.equity", actions=["display"])
+    instrument = await _seed_equity(db_session, issuer_name="Apple Inc.", symbol="AAPL")
+    await _seed_equity_fact(db_session, instrument_id=instrument.id)
+
+    answer = await assemble_research_answer(
+        db_session, query_text="What is the MELI share price?",
+        principal_id=None, account_id=None,
+    )
+
+    assert "$MELI" in answer.text
+    assert "Apple" in answer.text
+    assert answer.facts is None
+
+
+async def test_alphabet_names_both_share_classes(db_session: AsyncSession) -> None:
+    """Live 2026-12-17: "Alphabet share price" named only GOOGL."""
+    await _seed_capability_and_jurisdiction(db_session)
+
+    answer = await assemble_research_answer(
+        db_session, query_text="What is the Alphabet share price?",
+        principal_id=None, account_id=None,
+    )
+
+    assert "Alphabet has two listed share classes, $GOOGL and $GOOG" in answer.text
+    assert "Neither $GOOGL nor $GOOG" in answer.text
+    assert answer.facts is None
+
+
 async def test_unsupported_ticker_is_distinguished_from_no_instrument(
     db_session: AsyncSession,
 ) -> None:
@@ -963,6 +1001,8 @@ async def test_latest_uk_inflation_is_the_ons_monthly_rate(db_session: AsyncSess
     assert rows["Value"] == "3.60%"
     assert "latest month published by the Office for National Statistics" in answer.text
     assert answer.citations[0].label.startswith("Office for National Statistics")
+    # Composition keeps this wording (live 2026-12-17 it called the rate an index value).
+    assert is_macro_answer(answer)
 
 
 async def test_uk_inflation_falls_back_to_the_yearly_series_and_names_its_year(
@@ -982,6 +1022,7 @@ async def test_uk_inflation_falls_back_to_the_yearly_series_and_names_its_year(
     assert answer.facts is not None
     assert dict(answer.facts.rows)["Period"] == "2023"
     assert "2023 is the newest year this yearly World Bank series has published" in answer.text
+    assert is_macro_answer(answer)
 
 
 async def test_macro_query_without_country_falls_through(db_session: AsyncSession) -> None:
