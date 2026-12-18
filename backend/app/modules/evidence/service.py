@@ -5141,6 +5141,26 @@ async def get_evidence_bundle_items(
     return await _resolve_bundle_items(session, bundle_id)
 
 
+async def source_conflict_notices(session: AsyncSession, *, bundle_id: uuid.UUID) -> list[str]:
+    """Each open disagreement between sources behind a fact in the bundle,
+    once (market.conflicts, TAL-GAP-001 G07). Empty when nothing is
+    disputed."""
+    items = await get_evidence_bundle_items(session, bundle_id=bundle_id)
+    return list(dict.fromkeys(i.source_conflict for i in items or [] if i.source_conflict))
+
+
+async def link_bundle_to_message(
+    session: AsyncSession, *, bundle_id: uuid.UUID, message_id: uuid.UUID
+) -> None:
+    """Ties an answer's evidence bundle to the stored assistant message that
+    shows it, so GET /research/{message_id}/evidence and the export check
+    find it, and marks the bundle READY."""
+    bundle = await session.get(EvidenceBundle, bundle_id)
+    if bundle is not None:
+        bundle.research_message_id = message_id
+        bundle.status = "READY"
+
+
 async def get_evidence_for_message(
     session: AsyncSession, *, message_id: uuid.UUID
 ) -> EvidenceDetail | None:

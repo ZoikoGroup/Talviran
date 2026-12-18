@@ -84,12 +84,22 @@ async def _retrieve_evidence(
         account_id=ctx.account_id,
         http=ctx.http,
     )
+    text = answer.text
+    # The same closing lines a chat answer gets (api/v1/research.py), so a
+    # part never hides what it left out or a dispute between its sources.
+    if answer.unanswered:
+        text = f"{text.rstrip()}\n\n**Not answered here:** {' '.join(answer.unanswered)}"
     if answer.evidence_bundle_id is not None:
         bundle = await ctx.session.get(EvidenceBundle, answer.evidence_bundle_id)
         if bundle is not None:
             bundle.status = "READY"
+        notices = await evidence_service.source_conflict_notices(
+            ctx.session, bundle_id=answer.evidence_bundle_id
+        )
+        if notices:
+            text = f"{text.rstrip()}\n\n**Sources disagree:** {' '.join(notices)}"
     return {
-        "text": answer.text,
+        "text": text,
         "facts": (
             {"title": answer.facts.title, "rows": [list(r) for r in answer.facts.rows]}
             if answer.facts is not None

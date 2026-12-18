@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
-import json
 import logging
 import re
 import uuid
@@ -411,32 +410,21 @@ def _ranking_superlative_leaks(query_text: str, text: str) -> bool:
 
 
 def _stored_message_content(answer: evidence_service.ResearchAnswer) -> str:
-    """The content persisted as the assistant message. Facts and citations
-    ride along in a trailing <!--METADATA--> comment (Message.tsx strips it
-    and renders them) so a reloaded chat can still show them. An answer with
-    neither is stored as exactly its text.
-
-    The note joins that block only when there already is one. A
-    market-data answer's staleness warning (evidence/service.py) must
-    survive a reload, and those answers always carry facts. A note-only
-    answer, such as the advice refusal, stays plain text, identical to the
-    text the endpoint returned - the round trip
-    tests/integration/test_research_endpoint.py pins (it caught the first
-    version of this change, which stored every note).
-    """
-    metadata: dict[str, Any] = {}
-    if answer.facts is not None:
-        metadata["facts"] = {"title": answer.facts.title, "rows": answer.facts.rows}
-    if answer.citations:
-        metadata["citations"] = [
+    """The content persisted as the assistant message (see
+    research_service.answer_message_content)."""
+    return research_service.answer_message_content(
+        text=answer.text,
+        facts=(
+            {"title": answer.facts.title, "rows": answer.facts.rows}
+            if answer.facts is not None
+            else None
+        ),
+        citations=[
             {"label": c.label, "meta": c.meta, "pill": c.pill, "kind": c.kind, "url": c.url}
             for c in answer.citations
-        ]
-    if not metadata:
-        return answer.text
-    if answer.note:
-        metadata["note"] = answer.note
-    return f"{answer.text}\n\n<!--METADATA\n{json.dumps(metadata)}\n-->"
+        ],
+        note=answer.note,
+    )
 
 
 def _gateway_api_keys() -> dict[str, str]:
@@ -711,10 +699,9 @@ async def _with_source_conflicts(
     reconciled value as undisputed (TAL-GAP-001 G07, plan item 1.9)."""
     if answer.evidence_bundle_id is None:
         return answer
-    items = await evidence_service.get_evidence_bundle_items(
+    notices = await evidence_service.source_conflict_notices(
         db, bundle_id=answer.evidence_bundle_id
     )
-    notices = list(dict.fromkeys(i.source_conflict for i in items or [] if i.source_conflict))
     if not notices:
         return answer
     return dataclasses.replace(

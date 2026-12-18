@@ -16,6 +16,7 @@ migration 0011, which apply the share's own validity rules.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import uuid
 from dataclasses import dataclass
 from typing import Any, cast
@@ -37,6 +38,42 @@ ROLE_SYSTEM = "SYSTEM"
 #: column type. Generous enough not to annoy, tight enough to bound a row.
 MAX_TITLE_LENGTH = 400
 MAX_MESSAGE_LENGTH = 100_000
+
+
+def answer_message_content(
+    *,
+    text: str,
+    facts: dict[str, Any] | None,
+    citations: list[dict[str, Any]],
+    note: str | None,
+) -> str:
+    """The stored form of an assistant answer. Facts and citations ride in a
+    trailing <!--METADATA--> comment (the frontend's Message.tsx strips it
+    and renders them) so a reloaded chat still shows them. An answer with
+    neither is stored as exactly its text.
+
+    The note joins that block only when there already is one. A
+    market-data answer's staleness warning must survive a reload, and those
+    answers always carry facts. A note-only answer, such as the advice
+    refusal, stays plain text, identical to the text the endpoint returned
+    (tests/integration/test_research_endpoint.py pins this round trip).
+
+    `facts` is {"title", "rows"}; each citation is {"label", "meta", "pill",
+    "kind", "url"}. Used by POST /research, the research-job worker and
+    research runs, so an answer is stored the same way whichever produced it.
+    """
+    metadata: dict[str, Any] = {}
+    if facts is not None:
+        metadata["facts"] = {"title": facts["title"], "rows": [list(r) for r in facts["rows"]]}
+    if citations:
+        metadata["citations"] = [
+            {k: c.get(k) for k in ("label", "meta", "pill", "kind", "url")} for c in citations
+        ]
+    if not metadata:
+        return text
+    if note:
+        metadata["note"] = note
+    return f"{text}\n\n<!--METADATA\n{json.dumps(metadata)}\n-->"
 
 
 def _rows_affected(result: Result[Any]) -> int:

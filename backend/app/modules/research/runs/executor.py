@@ -62,6 +62,7 @@ from app.modules.research.runs.operators import (
     check_parts,
 )
 from app.modules.research.runs.plan import STANDARD_LIMITS
+from app.modules.research.runs.transcript import write_transcript
 
 logger = logging.getLogger(__name__)
 
@@ -331,6 +332,16 @@ async def _finalize(session: AsyncSession, *, run: runs.ResearchRun, dek: bytes)
     else:
         state, reason = runs.PARTIAL, None
 
+    await write_transcript(
+        session,
+        account_id=run.account_id,
+        conversation_id=run.conversation_id,
+        question=run.question(dek=dek),
+        parts=parts,
+        limitation_text={p["step"]: _part_unavailable_text(p) for p in parts},
+        dek=dek,
+    )
+
     result = None
     if state != runs.FAILED:
         result = runs.encrypt_json(
@@ -355,6 +366,27 @@ async def _finalize(session: AsyncSession, *, run: runs.ResearchRun, dek: bytes)
             "incomplete_steps": [i["step"] for i in incomplete],
         },
     )
+
+
+_NOT_COMPLETED_REASONS = {
+    DEADLINE_EXCEEDED: "the research run reached its time limit first",
+    BUDGET_EXCEEDED: "the research run's cost budget ran out first",
+    DEPENDENCY_FAILED: "a step it depends on failed",
+}
+
+
+def _part_unavailable_text(part: dict[str, Any]) -> str:
+    """What the chat shows for a part that has no answer to show. The part's
+    question is already in the message heading."""
+    outcome = part["outcome"]
+    if outcome == "WITHHELD":
+        return "Not shown: a source no longer allows its data to be displayed."
+    if outcome == "UNCITED":
+        return "Not shown: the answer did not cite its source."
+    reason = _NOT_COMPLETED_REASONS.get(
+        part.get("reason_code") or "", "this step failed, including its retries"
+    )
+    return f"Not answered: {reason}. Ask this part again on its own to retry it."
 
 
 def _limitation_text(part: dict[str, Any]) -> str:

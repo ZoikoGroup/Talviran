@@ -198,6 +198,77 @@ async def test_all_parts_answered_publishes(
     assert result["limitations"] == []
 
 
+async def _messages(ctx: Ctx) -> list[research_service.Message]:
+    await ctx.rls()
+    messages = await research_service.list_messages(
+        ctx.session, conversation_id=ctx.conversation_id, dek=ctx.dek
+    )
+    await ctx.session.commit()
+    await ctx.rls()
+    return messages
+
+
+async def test_a_finished_run_is_written_into_its_chat(
+    db_session: AsyncSession, supabase_http: httpx.AsyncClient, script: Any
+) -> None:
+    """The chat shows a run as its question plus one answer per part, the
+    same live and reopened. Each answer keeps its citations and its own
+    evidence bundle, so the Evidence panel and export work on it."""
+    ctx = await _setup(db_session, supabase_http)
+    script({"What is UK inflation?": ["fail"]})
+    run = await _create(ctx, "What is GBP/USD? What is UK inflation?")
+    await _drive(ctx, run.id)
+    run, _ = await _state(ctx, run.id)
+    assert run.state == runs.PARTIAL
+
+    messages = await _messages(ctx)
+    assert [m.role for m in messages] == ["USER", "ASSISTANT", "ASSISTANT"]
+    assert messages[0].content == "What is GBP/USD? What is UK inflation?"
+    assert messages[1].content.startswith(
+        "**Part 1 of 2:** What is GBP/USD?\n\nanswer to What is GBP/USD?"
+    )
+    assert '"citations"' in messages[1].content  # the METADATA block
+    assert messages[2].content == (
+        "**Part 2 of 2:** What is UK inflation?\n\n"
+        "Not answered: this step failed, including its retries. "
+        "Ask this part again on its own to retry it."
+    )
+
+    result = run.result(dek=ctx.dek)
+    assert result is not None
+    assert result["parts"][0]["message_id"] == str(messages[1].id)
+    bundle = await ctx.session.get(
+        EvidenceBundle, uuid.UUID(result["parts"][0]["answer"]["evidence_bundle_id"])
+    )
+    assert bundle is not None
+    assert bundle.research_message_id == messages[1].id
+    assert bundle.status == "READY"
+
+
+async def test_a_one_part_run_has_no_part_heading(
+    db_session: AsyncSession, supabase_http: httpx.AsyncClient, script: Any
+) -> None:
+    ctx = await _setup(db_session, supabase_http)
+    script({})
+    run = await _create(ctx, "What is GBP/USD?")
+    await _drive(ctx, run.id)
+    messages = await _messages(ctx)
+    assert messages[1].content.startswith("answer to What is GBP/USD?")
+
+
+async def test_a_canceled_run_writes_nothing_to_the_chat(
+    db_session: AsyncSession, supabase_http: httpx.AsyncClient, script: Any
+) -> None:
+    ctx = await _setup(db_session, supabase_http)
+    script({})
+    run = await _create(ctx, "What is GBP/USD? What is UK inflation?")
+    await runs.request_cancel(ctx.session, run_id=run.id)
+    await ctx.session.commit()
+    await ctx.rls()
+    await _drive(ctx, run.id)
+    assert await _messages(ctx) == []
+
+
 async def test_a_transient_failure_is_retried_and_counted_in_the_budget(
     db_session: AsyncSession, supabase_http: httpx.AsyncClient, script: Any
 ) -> None:
