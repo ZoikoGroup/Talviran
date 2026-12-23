@@ -1,5 +1,5 @@
 import { Check, CircleDashed, Loader2, MinusCircle, X } from 'lucide-react'
-import type { ResearchRun, ResearchRunStep } from '@/lib/api'
+import { RESEARCH_RUN_ANSWER_OPERATORS, type ResearchRun, type ResearchRunStep } from '@/lib/api'
 
 /** What a step's state means to the reader. A step waiting on another, or
  * on a free slot, is just "Waiting"; a skipped one names why. */
@@ -35,8 +35,9 @@ function StepIcon({ step }: { step: ResearchRunStep }) {
  * the final source-and-citation check. Shown in place of the typing dots
  * while the run works; the answers themselves arrive as chat messages. */
 export default function RunProgress({ run }: { run: ResearchRun }) {
-  const parts = run.steps.filter((s) => s.operator === 'retrieve_evidence')
-  const checks = run.steps.filter((s) => s.operator !== 'retrieve_evidence')
+  const parts = run.steps.filter((s) => RESEARCH_RUN_ANSWER_OPERATORS.has(s.operator))
+  const lookups = run.steps.filter((s) => s.operator === 'resolve_instrument')
+  const checks = run.steps.filter((s) => s.operator === 'validate_publication')
   const done = parts.filter((s) => s.state === 'SUCCEEDED').length
   return (
     <div className="w-full max-w-xl" aria-live="polite">
@@ -45,6 +46,15 @@ export default function RunProgress({ run }: { run: ResearchRun }) {
         done
       </div>
       <ol className="space-y-1.5 rounded-xl border border-border/70 bg-card/60 px-3 py-2.5">
+        {lookups.map((step) => (
+          <li key={step.key} className="flex items-start gap-2 text-[12.5px]">
+            <span className="pt-0.5">
+              <StepIcon step={step} />
+            </span>
+            <span className="flex-1 text-muted-foreground">Finding the instrument</span>
+            <span className="shrink-0 text-[11.5px] text-muted-foreground">{stepLabel(step)}</span>
+          </li>
+        ))}
         {parts.map((step, i) => (
           <li key={step.key} className="flex items-start gap-2 text-[12.5px]">
             <span className="pt-0.5">

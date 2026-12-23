@@ -8,20 +8,31 @@ always come from the run itself (the executor's OperatorContext), never
 from step inputs, so a question or a document cannot widen what a step can
 see (INT-05.3).
 
-This first set is deliberately small:
+The registered set:
 
-retrieve_evidence v1   answers one part of the question through the same
-                       deterministic evidence routes as the chat
-                       (evidence_service.assemble_research_answer), PDP
-                       check included. Its evidence bundle is kept with the
-                       step's output, so rights can be rechecked later.
-validate_publication v1 checks each part before anything is published:
-                       sources still allow display, and an answer that
-                       claims data cites it. Deterministic, no model.
+retrieve_evidence v1    answers one part of the question through the same
+                        deterministic evidence routes as the chat
+                        (evidence_service.assemble_research_answer), PDP
+                        check included. Its evidence bundle is kept with the
+                        step's output, so rights can be rechecked later.
+resolve_instrument v1   one instrument from an exact identifier (ISIN,
+                        CUSIP, ticker or exact name). Not found or ambiguous
+                        fails the step; it never guesses.
+calculate_metric v1     one risk measure (yield, modified or Macaulay
+                        duration, DV01, convexity) of the instrument a
+                        resolve_instrument step found, read from its latest
+                        approved calculation result. Never computes.
+compare_series v1       two series (benchmarks or covered equities) over a
+                        30, 90, 180 or 365-day window: latest values,
+                        changes and the gap between them.
+validate_publication v1 checks each answer before anything is published:
+                        sources still allow display, and an answer that
+                        claims data cites it. Deterministic, no model.
 
-The spec's other operators (resolve_subject, compare_series,
-calculate_metric, evaluate_hypothesis, run_scenario, ...) are added with
-the plan items that need them (2.2 onwards).
+The answering operators (ANSWER_OPERATORS) each take a "question": the part
+of the user's question the step answers, shown as its heading. The spec's
+other operators (evaluate_hypothesis, run_scenario, ...) are added with the
+plan items that need them.
 """
 
 from __future__ import annotations
@@ -37,10 +48,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.evidence import service as evidence_service
 from app.modules.evidence.models import EvidenceBundle
+from app.modules.market import instrument_resolver
 from app.modules.research.runs.plan import OperatorSpec
 
 RETRIEVE_EVIDENCE = "retrieve_evidence"
 VALIDATE_PUBLICATION = "validate_publication"
+RESOLVE_INSTRUMENT = "resolve_instrument"
+CALCULATE_METRIC = "calculate_metric"
+COMPARE_SERIES = "compare_series"
+
+#: Operators whose output is an answer shown to the user: each one is a
+#: "part" of the run's result and of the chat transcript.
+ANSWER_OPERATORS = frozenset({RETRIEVE_EVIDENCE, CALCULATE_METRIC, COMPARE_SERIES})
+
+# Step failure reasons.
+INSTRUMENT_NOT_FOUND = "INSTRUMENT_NOT_FOUND"
+INSTRUMENT_AMBIGUOUS = "INSTRUMENT_AMBIGUOUS"
+
+DEFAULT_COMPARE_DAYS = "90"
+COMPARE_WINDOWS = frozenset({"30", "90", "180", "365"})
 
 # Per-part outcomes from validation.
 PART_ANSWERED = "ANSWERED"  # evidence-backed, cited, still displayable
@@ -74,19 +100,14 @@ OperatorFn = Callable[
 ]
 
 
-async def _retrieve_evidence(
-    ctx: OperatorContext, inputs: Mapping[str, str], upstream: Mapping[str, dict[str, Any]]
+async def _answer_output(
+    ctx: OperatorContext, answer: evidence_service.ResearchAnswer
 ) -> dict[str, Any]:
-    answer = await evidence_service.assemble_research_answer(
-        ctx.session,
-        query_text=inputs["question"],
-        principal_id=ctx.principal_id,
-        account_id=ctx.account_id,
-        http=ctx.http,
-    )
+    """The output every answering step returns: what the chat would show,
+    plus the evidence bundle, so validation and publication can recheck it.
+    It gets the same closing lines a chat answer gets (api/v1/research.py),
+    so a part never hides what it left out or a dispute between sources."""
     text = answer.text
-    # The same closing lines a chat answer gets (api/v1/research.py), so a
-    # part never hides what it left out or a dispute between its sources.
     if answer.unanswered:
         text = f"{text.rstrip()}\n\n**Not answered here:** {' '.join(answer.unanswered)}"
     if answer.evidence_bundle_id is not None:
@@ -116,6 +137,84 @@ async def _retrieve_evidence(
             str(answer.evidence_bundle_id) if answer.evidence_bundle_id is not None else None
         ),
     }
+
+
+def is_answer_output(output: Mapping[str, Any]) -> bool:
+    """True for an answering step's output (see _answer_output), as opposed
+    to an intermediate result such as a resolved instrument."""
+    return "text" in output and "citations" in output
+
+
+async def _retrieve_evidence(
+    ctx: OperatorContext, inputs: Mapping[str, str], upstream: Mapping[str, dict[str, Any]]
+) -> dict[str, Any]:
+    answer = await evidence_service.assemble_research_answer(
+        ctx.session,
+        query_text=inputs["question"],
+        principal_id=ctx.principal_id,
+        account_id=ctx.account_id,
+        http=ctx.http,
+    )
+    return await _answer_output(ctx, answer)
+
+
+async def _resolve_instrument(
+    ctx: OperatorContext, inputs: Mapping[str, str], upstream: Mapping[str, dict[str, Any]]
+) -> dict[str, Any]:
+    """One instrument from an exact identifier (instrument_resolver.
+    resolve_identifier). Not found or ambiguous fails the step with a
+    reason code, so every step that depends on it is skipped and the part
+    says why: a guessed instrument is worse than none (DATA-002)."""
+    resolution = await instrument_resolver.resolve_identifier(ctx.session, inputs["identifier"])
+    if resolution.status == instrument_resolver.ResolutionStatus.AMBIGUOUS:
+        raise OperatorFailed(INSTRUMENT_AMBIGUOUS)
+    if resolution.instrument is None:
+        raise OperatorFailed(INSTRUMENT_NOT_FOUND)
+    found = resolution.instrument
+    return {
+        "instrument_id": str(found.instrument_id),
+        "name": found.name,
+        "instrument_type": found.instrument_type,
+        "currency_code": found.currency_code,
+        "matched_on": found.matched_on,
+    }
+
+
+async def _calculate_metric(
+    ctx: OperatorContext, inputs: Mapping[str, str], upstream: Mapping[str, dict[str, Any]]
+) -> dict[str, Any]:
+    """One risk measure of a resolved instrument, read from its latest
+    approved calculation result (evidence_service.instrument_measure_answer).
+    Reads, never computes: calculations run in the calculation pipeline
+    under an approved specification."""
+    instrument = upstream.get(inputs["instrument"])
+    if instrument is None or "instrument_id" not in instrument:
+        raise OperatorFailed(INSTRUMENT_NOT_FOUND)
+    answer = await evidence_service.instrument_measure_answer(
+        ctx.session,
+        instrument_id=uuid.UUID(instrument["instrument_id"]),
+        measure=inputs["measure"],
+        principal_id=ctx.principal_id,
+        account_id=ctx.account_id,
+    )
+    return await _answer_output(ctx, answer)
+
+
+async def _compare_series(
+    ctx: OperatorContext, inputs: Mapping[str, str], upstream: Mapping[str, dict[str, Any]]
+) -> dict[str, Any]:
+    """Two series over a window (evidence_service.series_comparison_answer):
+    benchmarks such as "UK 10Y Gilt" / "US 10Y Treasury" / "GBP/USD", or a
+    covered equity's ticker."""
+    answer = await evidence_service.series_comparison_answer(
+        ctx.session,
+        left=inputs["left"],
+        right=inputs["right"],
+        days=int(inputs.get("days", DEFAULT_COMPARE_DAYS)),
+        principal_id=ctx.principal_id,
+        account_id=ctx.account_id,
+    )
+    return await _answer_output(ctx, answer)
 
 
 async def check_parts(
@@ -150,7 +249,8 @@ async def check_parts(
 async def _validate_publication(
     ctx: OperatorContext, inputs: Mapping[str, str], upstream: Mapping[str, dict[str, Any]]
 ) -> dict[str, Any]:
-    return {"parts": await check_parts(ctx.session, upstream)}
+    answers = {key: out for key, out in upstream.items() if is_answer_output(out)}
+    return {"parts": await check_parts(ctx.session, answers)}
 
 
 @dataclass(frozen=True)
@@ -168,6 +268,30 @@ _OPERATORS = (
         OperatorSpec(VALIDATE_PUBLICATION, 1, required_inputs=frozenset()),
         _validate_publication,
     ),
+    Operator(
+        OperatorSpec(RESOLVE_INSTRUMENT, 1, required_inputs=frozenset({"identifier"})),
+        _resolve_instrument,
+    ),
+    Operator(
+        OperatorSpec(
+            CALCULATE_METRIC,
+            1,
+            required_inputs=frozenset({"question", "instrument", "measure"}),
+            step_inputs=frozenset({"instrument"}),
+            input_choices={"measure": frozenset(evidence_service.RISK_MEASURES)},
+        ),
+        _calculate_metric,
+    ),
+    Operator(
+        OperatorSpec(
+            COMPARE_SERIES,
+            1,
+            required_inputs=frozenset({"question", "left", "right"}),
+            optional_inputs=frozenset({"days"}),
+            input_choices={"days": COMPARE_WINDOWS},
+        ),
+        _compare_series,
+    ),
 )
 
 OPERATORS: dict[tuple[str, int], Operator] = {
@@ -177,12 +301,18 @@ REGISTRY: dict[tuple[str, int], OperatorSpec] = {key: op.spec for key, op in OPE
 
 
 __all__ = [
+    "ANSWER_OPERATORS",
+    "CALCULATE_METRIC",
+    "COMPARE_SERIES",
+    "INSTRUMENT_AMBIGUOUS",
+    "INSTRUMENT_NOT_FOUND",
     "OPERATORS",
     "PART_ANSWERED",
     "PART_NO_EVIDENCE",
     "PART_UNCITED",
     "PART_WITHHELD",
     "REGISTRY",
+    "RESOLVE_INSTRUMENT",
     "RETRIEVE_EVIDENCE",
     "VALIDATE_PUBLICATION",
     "Operator",
@@ -190,4 +320,5 @@ __all__ = [
     "OperatorFailed",
     "TransientOperatorError",
     "check_parts",
+    "is_answer_output",
 ]

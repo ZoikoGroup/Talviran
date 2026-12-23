@@ -51,10 +51,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.identity.service import apply_rls_context
 from app.modules.research.runs import service as runs
 from app.modules.research.runs.operators import (
+    ANSWER_OPERATORS,
+    INSTRUMENT_AMBIGUOUS,
+    INSTRUMENT_NOT_FOUND,
     OPERATORS,
     PART_ANSWERED,
     PART_NO_EVIDENCE,
-    RETRIEVE_EVIDENCE,
     VALIDATE_PUBLICATION,
     OperatorContext,
     OperatorFailed,
@@ -172,7 +174,7 @@ async def claim_step(
         dep_task = by_key[dep]
         if dep_task.state == runs.TASK_SUCCEEDED:
             output = dep_task.output(dek=dek, conversation_id=run.conversation_id)
-            if output is not None and dep_task.operator_id == RETRIEVE_EVIDENCE:
+            if output is not None:
                 upstream[dep] = output
     assert run.deadline_at is not None
     return Claim(
@@ -283,7 +285,8 @@ async def _finalize(session: AsyncSession, *, run: runs.ResearchRun, dek: bytes)
     FAILED     nothing publishable (NO_VALID_RESULT), or every step failed.
     """
     tasks = await runs.list_tasks(session, run_id=run.id)
-    retrieve = [t for t in tasks if t.operator_id == RETRIEVE_EVIDENCE]
+    by_key = {t.task_key: t for t in tasks}
+    retrieve = [t for t in tasks if t.operator_id in ANSWER_OPERATORS]
     outputs = {
         t.task_key: out
         for t in retrieve
@@ -300,6 +303,8 @@ async def _finalize(session: AsyncSession, *, run: runs.ResearchRun, dek: bytes)
         if disposition is None:
             part["outcome"] = "NOT_COMPLETED"
             part["reason_code"] = task.reason_code
+            if task.reason_code == DEPENDENCY_FAILED:
+                part["upstream_reason_code"] = _root_failure(task, by_key)
         else:
             part["outcome"] = disposition
             if disposition in (PART_ANSWERED, PART_NO_EVIDENCE):
@@ -372,7 +377,32 @@ _NOT_COMPLETED_REASONS = {
     DEADLINE_EXCEEDED: "the research run reached its time limit first",
     BUDGET_EXCEEDED: "the research run's cost budget ran out first",
     DEPENDENCY_FAILED: "a step it depends on failed",
+    INSTRUMENT_NOT_FOUND: "the instrument it names was not found in Talvrin's coverage",
+    INSTRUMENT_AMBIGUOUS: (
+        "the instrument it names matches more than one listing; ask again with its "
+        "exchange-qualified ticker or ISIN"
+    ),
 }
+
+
+def _root_failure(task: runs.RunTask, by_key: dict[str, runs.RunTask]) -> str | None:
+    """Why a step was skipped: the reason of the first dependency, followed
+    back through skipped steps, that actually failed or was stopped."""
+    seen: set[str] = set()
+    current = task
+    while current.task_key not in seen:
+        seen.add(current.task_key)
+        failed = [
+            by_key[d]
+            for d in current.depends_on
+            if d in by_key and by_key[d].state in runs.TASK_TERMINAL - {runs.TASK_SUCCEEDED}
+        ]
+        if not failed:
+            return None
+        if failed[0].reason_code != DEPENDENCY_FAILED:
+            return failed[0].reason_code
+        current = failed[0]
+    return None
 
 
 def _part_unavailable_text(part: dict[str, Any]) -> str:
@@ -383,9 +413,14 @@ def _part_unavailable_text(part: dict[str, Any]) -> str:
         return "Not shown: a source no longer allows its data to be displayed."
     if outcome == "UNCITED":
         return "Not shown: the answer did not cite its source."
-    reason = _NOT_COMPLETED_REASONS.get(
-        part.get("reason_code") or "", "this step failed, including its retries"
-    )
+    code = part.get("upstream_reason_code") or part.get("reason_code") or ""
+    reason = _NOT_COMPLETED_REASONS.get(code)
+    if reason is None:
+        reason = (
+            "a step it depends on failed"
+            if part.get("reason_code") == DEPENDENCY_FAILED
+            else "this step failed, including its retries"
+        )
     return f"Not answered: {reason}. Ask this part again on its own to retry it."
 
 
@@ -398,7 +433,7 @@ def _limitation_text(part: dict[str, Any]) -> str:
         return f'"{q}": not shown, because a source no longer allows its data to be displayed.'
     if outcome == "UNCITED":
         return f'"{q}": not shown, because the answer did not cite its source.'
-    reason = part.get("reason_code") or "not completed"
+    reason = part.get("upstream_reason_code") or part.get("reason_code") or "not completed"
     return f'"{q}": not answered ({reason}).'
 
 

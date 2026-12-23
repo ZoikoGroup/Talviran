@@ -601,6 +601,14 @@ export const RESEARCH_RUN_TERMINAL: ReadonlySet<ResearchRunState> = new Set([
   'CANCELED',
 ])
 
+/** Steps whose result is an answer shown in the chat (one per part of
+ * the question); mirrors research/runs/operators.py ANSWER_OPERATORS. */
+export const RESEARCH_RUN_ANSWER_OPERATORS: ReadonlySet<string> = new Set([
+  'retrieve_evidence',
+  'calculate_metric',
+  'compare_series',
+])
+
 export type ResearchRunStepState =
   | 'PENDING'
   | 'READY'

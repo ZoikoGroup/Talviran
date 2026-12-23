@@ -35,6 +35,7 @@ import {
   patchChat,
   patchProject,
   postResearchJob,
+  RESEARCH_RUN_ANSWER_OPERATORS,
   RESEARCH_RUN_TERMINAL,
   type ChatMessageWire,
   type ResearchJob,
@@ -503,7 +504,9 @@ export default function App() {
       return
     }
     if (finished.state === 'CANCELED') return
-    const partCount = finished.steps.filter((s) => s.operator === 'retrieve_evidence').length
+    const partCount = finished.steps.filter((s) =>
+      RESEARCH_RUN_ANSWER_OPERATORS.has(s.operator)
+    ).length
     if (partCount === 0) {
       note(planRejectedText(finished.reasonCode))
       return

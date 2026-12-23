@@ -23,6 +23,7 @@ import datetime as dt
 import hashlib
 import json
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -279,11 +280,16 @@ async def create_run(
     dek: bytes,
     idempotency_key: str,
     limits: plan_module.RunLimits = plan_module.STANDARD_LIMITS,
+    plan: Sequence[plan_module.PlanStep] | None = None,
 ) -> ResearchRun:
     """Plans and compiles the question in the same transaction as the run
     is created, so a run is never QUEUED with a plan that failed its checks:
     a rejected plan leaves a FAILED run with the reason code and no steps.
-    Does not commit."""
+    Does not commit.
+
+    `plan` replaces the deterministic planner's plan (planner.plan_question)
+    with one built elsewhere. It goes through exactly the same compile_plan
+    checks, so it can use only registered operators within the limits."""
     existing = await find_by_idempotency_key(
         session, account_id=account_id, idempotency_key=idempotency_key
     )
@@ -325,7 +331,9 @@ async def create_run(
 
     try:
         compiled = plan_module.compile_plan(
-            plan_question(question), registry=REGISTRY, limits=limits
+            plan_question(question) if plan is None else plan,
+            registry=REGISTRY,
+            limits=limits,
         )
     except plan_module.PlanRejected as rejected:
         await session.execute(
