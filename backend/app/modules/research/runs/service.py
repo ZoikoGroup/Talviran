@@ -61,6 +61,12 @@ TASK_TERMINAL = frozenset({TASK_SUCCEEDED, TASK_FAILED, TASK_BLOCKED, TASK_CANCE
 
 CANCELED_BY_USER = "CANCELED_BY_USER"
 
+#: Where a run's plan came from, recorded on its RUN_PLANNED event.
+PLAN_SOURCE_DETERMINISTIC = "DETERMINISTIC"  # planner.plan_question
+PLAN_SOURCE_SUPPLIED = "SUPPLIED"  # create_run(plan=...)
+PLAN_SOURCE_MODEL = "MODEL"  # proposed by a model, accepted first time
+PLAN_SOURCE_MODEL_REPAIRED = "MODEL_REPAIRED"  # accepted after the one repair
+
 
 class IdempotencyConflict(Exception):
     """The Idempotency-Key was already used for a different request."""
@@ -281,6 +287,7 @@ async def create_run(
     idempotency_key: str,
     limits: plan_module.RunLimits = plan_module.STANDARD_LIMITS,
     plan: Sequence[plan_module.PlanStep] | None = None,
+    defer_planning: bool = False,
 ) -> ResearchRun:
     """Plans and compiles the question in the same transaction as the run
     is created, so a run is never QUEUED with a plan that failed its checks:
@@ -289,7 +296,11 @@ async def create_run(
 
     `plan` replaces the deterministic planner's plan (planner.plan_question)
     with one built elsewhere. It goes through exactly the same compile_plan
-    checks, so it can use only registered operators within the limits."""
+    checks, so it can use only registered operators within the limits.
+
+    `defer_planning` leaves the run RECEIVED with no steps, for the worker
+    to plan (runs/planning.py: a model-proposed plan, or the deterministic
+    one), so the request never waits on a model call."""
     existing = await find_by_idempotency_key(
         session, account_id=account_id, idempotency_key=idempotency_key
     )
@@ -328,13 +339,31 @@ async def create_run(
         },
     )
     await append_event(session, run_id=run_id, kind="RUN_RECEIVED")
-
-    try:
-        compiled = plan_module.compile_plan(
-            plan_question(question) if plan is None else plan,
-            registry=REGISTRY,
-            limits=limits,
+    if not defer_planning:
+        await compile_and_queue(
+            session, run_id=run_id, account_id=account_id, conversation_id=conversation_id,
+            steps=plan_question(question) if plan is None else plan, limits=limits, dek=dek,
+            source=PLAN_SOURCE_DETERMINISTIC if plan is None else PLAN_SOURCE_SUPPLIED,
         )
+    return await _get_run_or_raise(session, run_id)
+
+
+async def compile_and_queue(
+    session: AsyncSession,
+    *,
+    run_id: uuid.UUID,
+    account_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    steps: Sequence[plan_module.PlanStep],
+    limits: plan_module.RunLimits,
+    dek: bytes,
+    source: str,
+) -> bool:
+    """Compiles the plan and, if it passes, stores its steps and queues the
+    run. A rejected plan leaves the run FAILED with the reason code and no
+    steps. Returns whether the run was queued. Does not commit."""
+    try:
+        compiled = plan_module.compile_plan(steps, registry=REGISTRY, limits=limits)
     except plan_module.PlanRejected as rejected:
         await session.execute(
             text(
@@ -349,13 +378,13 @@ async def create_run(
             kind="PLAN_REJECTED",
             detail={"reason_code": rejected.reason_code, "detail": rejected.detail},
         )
-        return await _get_run_or_raise(session, run_id)
+        return False
 
     await insert_plan(
         session, run_id=run_id, account_id=account_id, conversation_id=conversation_id,
-        compiled=compiled, dek=dek,
+        compiled=compiled, dek=dek, source=source,
     )
-    return await _get_run_or_raise(session, run_id)
+    return True
 
 
 async def insert_plan(
@@ -366,6 +395,7 @@ async def insert_plan(
     conversation_id: uuid.UUID,
     compiled: plan_module.CompiledPlan,
     dek: bytes,
+    source: str = PLAN_SOURCE_DETERMINISTIC,
 ) -> None:
     for compiled_step in compiled.steps:
         step = compiled_step.step
@@ -404,6 +434,7 @@ async def insert_plan(
         run_id=run_id,
         kind="RUN_PLANNED",
         detail={
+            "source": source,
             "steps": [
                 {
                     "key": c.step.key,
@@ -558,16 +589,47 @@ async def request_cancel(session: AsyncSession, *, run_id: uuid.UUID) -> str:
     return CANCELED
 
 
+async def has_event(session: AsyncSession, *, run_id: uuid.UUID, kind: str) -> bool:
+    row = (
+        await session.execute(
+            text(
+                "SELECT 1 FROM research.research_run_event "
+                "WHERE run_id = :id AND kind = :kind LIMIT 1"
+            ),
+            {"id": run_id, "kind": kind},
+        )
+    ).first()
+    return row is not None
+
+
+async def plan_source(session: AsyncSession, *, run_id: uuid.UUID) -> str | None:
+    """Where the run's plan came from (PLAN_SOURCE_*), or None before it is
+    planned. A run planned before sources were recorded counts as
+    DETERMINISTIC: that was the only planner then."""
+    row = (
+        await session.execute(
+            text(
+                "SELECT detail->>'source' AS source FROM research.research_run_event "
+                "WHERE run_id = :id AND kind = 'RUN_PLANNED' ORDER BY seq DESC LIMIT 1"
+            ),
+            {"id": run_id},
+        )
+    ).first()
+    if row is None:
+        return None
+    return row.source or PLAN_SOURCE_DETERMINISTIC
+
+
 async def active_run_ids(session: AsyncSession) -> list[uuid.UUID]:
     """Runs a worker should drive, for the account in this session's RLS
     context, oldest first."""
     rows = (
         await session.execute(
             text(
-                "SELECT id FROM research.research_run WHERE state IN (:q, :r, :c) "
+                "SELECT id FROM research.research_run WHERE state IN (:v, :q, :r, :c) "
                 "ORDER BY created_at"
             ),
-            {"q": QUEUED, "r": RUNNING, "c": CANCEL_REQUESTED},
+            {"v": RECEIVED, "q": QUEUED, "r": RUNNING, "c": CANCEL_REQUESTED},
         )
     ).all()
     return [r.id for r in rows]

@@ -25,7 +25,9 @@ _reconcile, run under the lock before every claim:
   (DEPENDENCY_FAILED) when a required one failed;
 - a READY step whose cost no longer fits the budget is BLOCKED
   (BUDGET_EXCEEDED): the budget only ever shrinks, so it never would.
-- once every step is finished, the run is published (see _finalize).
+- once every step is finished, the run gets its one repair pass if a
+  step failed for a reason a second try could cure (see _repair), and is
+  otherwise published (see _finalize).
 
 Limits are enforced at claim time from the run row, which was fixed from
 the server's limits profile when the run was created: no request or plan
@@ -75,6 +77,7 @@ LEASE_EXPIRED = "LEASE_EXPIRED"
 RETRIES_EXHAUSTED = "RETRIES_EXHAUSTED"
 OPERATOR_ERROR = "OPERATOR_ERROR"
 OPERATOR_TIMEOUT = "OPERATOR_TIMEOUT"
+TRANSIENT_ERROR = "TRANSIENT_ERROR"
 NO_VALID_RESULT = "NO_VALID_RESULT"
 RESULT_SCHEMA_VERSION = 1
 
@@ -107,6 +110,10 @@ async def claim_step(
     its concurrency limit. Does not commit."""
     run = await runs.lock_run(session, run_id=run_id)
     if run is None or run.state in runs.TERMINAL_STATES:
+        return None
+    if run.state in (runs.RECEIVED, runs.PLANNED):
+        # Not planned yet (planning.plan_received_run does that): with no
+        # steps, reconciling would wrongly finish the run.
         return None
     if run.state == runs.QUEUED:
         await session.execute(
@@ -267,9 +274,91 @@ async def _reconcile(
 
     tasks = await runs.list_tasks(session, run_id=run.id)
     if all(t.state in runs.TASK_TERMINAL for t in tasks):
+        if await _repair(session, run=run, tasks=tasks):
+            return await runs.list_tasks(session, run_id=run.id)
         await _finalize(session, run=run, dek=dek)
         return None
     return tasks
+
+
+#: Failures a second try could cure: time ran out, the worker lost its
+#: lease, or a transient error outlasted the step's retries. A step that
+#: failed deterministically (an identifier not found, an operator bug) would
+#: fail the same way again, so it is never repaired.
+REPAIRABLE_REASONS = frozenset({
+    RETRIES_EXHAUSTED, LEASE_EXPIRED, OPERATOR_TIMEOUT, TRANSIENT_ERROR,
+})
+
+
+async def _repair(
+    session: AsyncSession, *, run: runs.ResearchRun, tasks: list[runs.RunTask]
+) -> bool:
+    """The run's one repair pass (TAL-GAP-002 §3: "one repair pass may
+    return failed tasks to RUNNING within the original budget"; V09).
+
+    Once every step has finished, inside the deadline, and only once per
+    run: each step that FAILED for a REPAIRABLE_REASONS reason gets one
+    more attempt (READY, max_attempts raised by one), and every step that
+    waits on it, directly or not, goes back to PENDING: those it blocked,
+    and the validation step that already checked without it. Steps that
+    succeeded otherwise keep their results.
+
+    Only if the remaining budget covers one attempt of every repaired step:
+    the budget is never raised, and a repair that could not run would only
+    turn the real reason (retries used up) into BUDGET_EXCEEDED. Returns
+    whether a repair started. Does not commit."""
+    failed = [
+        t for t in tasks
+        if t.state == runs.TASK_FAILED and t.reason_code in REPAIRABLE_REASONS
+    ]
+    if not failed or await runs.has_event(session, run_id=run.id, kind="RUN_REPAIR_STARTED"):
+        return False
+    if sum(t.cost_units for t in failed) > run.budget_units - run.budget_used:
+        return False
+
+    repaired = {t.task_key for t in failed}
+    waiting: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for task in tasks:
+            if task.task_key in repaired or task.task_key in waiting:
+                continue
+            if not repaired.union(waiting).intersection(task.depends_on):
+                continue
+            blocked = task.state == runs.TASK_BLOCKED and task.reason_code == DEPENDENCY_FAILED
+            rechecks = task.state == runs.TASK_SUCCEEDED and task.dependencies_optional
+            if blocked or rechecks:
+                waiting.add(task.task_key)
+                changed = True
+
+    await runs.append_event(
+        session, run_id=run.id, kind="RUN_REPAIR_STARTED",
+        detail={"steps": sorted(repaired), "waiting": sorted(waiting)},
+    )
+    for task in failed:
+        await session.execute(
+            text(
+                "UPDATE research.research_run_task SET max_attempts = attempts + 1, "
+                "finished_at = NULL WHERE id = :id"
+            ),
+            {"id": task.id},
+        )
+        await runs.set_task_state(
+            session, task=task, state=runs.TASK_READY, reason_code=None,
+            event_kind="STEP_REPAIR_SCHEDULED",
+        )
+    for task in tasks:
+        if task.task_key in waiting:
+            await session.execute(
+                text("UPDATE research.research_run_task SET finished_at = NULL WHERE id = :id"),
+                {"id": task.id},
+            )
+            await runs.set_task_state(
+                session, task=task, state=runs.TASK_PENDING, reason_code=None,
+                event_kind="STEP_PENDING",
+            )
+    return True
 
 
 async def _finalize(session: AsyncSession, *, run: runs.ResearchRun, dek: bytes) -> None:
@@ -531,11 +620,11 @@ async def execute_claim(
     except TimeoutError:
         transient, reason = True, OPERATOR_TIMEOUT
     except (TransientOperatorError, OperationalError, httpx.TransportError):
-        transient, reason = True, "TRANSIENT_ERROR"
+        transient, reason = True, TRANSIENT_ERROR
     except OperatorFailed as exc:
         transient, reason = False, exc.reason_code
     except DBAPIError:
-        transient, reason = True, "TRANSIENT_ERROR"
+        transient, reason = True, TRANSIENT_ERROR
     except Exception:  # noqa: BLE001 - one bad step must not crash the worker
         logger.exception("research run %s step %s failed", claim.run_id, claim.task_key)
         transient, reason = False, OPERATOR_ERROR
@@ -588,7 +677,9 @@ __all__ = [
     "NO_VALID_RESULT",
     "OPERATOR_ERROR",
     "OPERATOR_TIMEOUT",
+    "REPAIRABLE_REASONS",
     "RETRIES_EXHAUSTED",
+    "TRANSIENT_ERROR",
     "Claim",
     "claim_step",
     "complete_step",

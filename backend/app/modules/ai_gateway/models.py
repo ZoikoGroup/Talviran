@@ -58,6 +58,12 @@ def kill_switch_model_code(model_id: uuid.UUID) -> str:
 #: task_type recorded on the forensic row of a query-interpretation call
 #: (ai_gateway/query_interpretation.py) - the one call allowed no bundle.
 TASK_QUERY_INTERPRETATION = "query_interpretation"
+#: task_type of a research-run plan proposal (ai_gateway/plan_proposal.py):
+#: the other ungrounded call, which produces a plan, never an answer.
+TASK_RESEARCH_PLAN = "research_plan_proposal"
+#: The only task types the database lets run without an EvidenceBundle
+#: (ck_ai_model_execution_grounded, migrations 0046 and 0048).
+UNGROUNDED_TASK_TYPES = frozenset({TASK_QUERY_INTERPRETATION, TASK_RESEARCH_PLAN})
 
 class AIProvider(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     __tablename__ = "ai_provider"
@@ -105,10 +111,12 @@ class AIModelExecution(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
 
     __tablename__ = "ai_model_execution"
     __table_args__ = (
-        # Only a query-interpretation call may lack an evidence bundle (it
-        # restates a question; it never writes an answer) - migration 0046.
+        # Only a query-interpretation or plan-proposal call may lack an
+        # evidence bundle (one restates a question, the other proposes a
+        # plan; neither writes an answer) - migrations 0046 and 0048.
         CheckConstraint(
-            f"evidence_bundle_id IS NOT NULL OR task_type = '{TASK_QUERY_INTERPRETATION}'",
+            "evidence_bundle_id IS NOT NULL OR task_type IN "
+            f"('{TASK_QUERY_INTERPRETATION}', '{TASK_RESEARCH_PLAN}')",
             name="ck_ai_model_execution_grounded",
         ),
         {"schema": "ai_gateway"},

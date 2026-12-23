@@ -47,17 +47,21 @@ caller wired into the live product.
 
 import datetime as dt
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.modules.ai_gateway.evidence_path import BundleTooLarge, render_grounded_prompt
 from app.modules.ai_gateway.models import (
     KILL_SWITCH_GLOBAL_CODE,
     STATUS_PRODUCTION,
     TASK_QUERY_INTERPRETATION,
+    TASK_RESEARCH_PLAN,
+    UNGROUNDED_TASK_TYPES,
     AIModel,
     AIModelExecution,
     AIProvider,
@@ -65,6 +69,13 @@ from app.modules.ai_gateway.models import (
     kill_switch_model_code,
     kill_switch_provider_code,
 )
+from app.modules.ai_gateway.plan_proposal import (
+    OperatorCard,
+    ProposedStep,
+    RejectedProposal,
+    parse_plan,
+)
+from app.modules.ai_gateway.plan_proposal import build_prompt as build_plan_prompt
 from app.modules.ai_gateway.providers import gemini_client, groq_client
 from app.modules.ai_gateway.providers.gemini_client import GeminiGenerationError
 from app.modules.ai_gateway.providers.groq_client import GroqGenerationError
@@ -388,25 +399,36 @@ class InterpretResult:
     question: str
 
 
-async def interpret_query(
+def configured_api_keys() -> dict[str, str]:
+    """Provider keys from settings, by provider code; a provider with no
+    key is simply absent (its routes are skipped)."""
+    settings = get_settings()
+    return {
+        code: key.get_secret_value()
+        for code, key in {"gemini": settings.gemini_api_key, "groq": settings.groq_api_key}.items()
+        if key
+    }
+
+
+async def _ungrounded_generate(
     session: AsyncSession,
     *,
     model_tier: str,
-    message: str,
-    history: list[Turn],
+    prompt: str,
+    task_type: str,
     http: httpx.AsyncClient,
     api_keys: dict[str, str],
     principal_id: uuid.UUID | None,
     account_id: uuid.UUID | None,
     jurisdiction_code: str | None,
-    today: dt.date,
-) -> InterpretResult | InvokeRejected:
-    """Restate the latest message as one standalone question (see
-    query_interpretation.py for why, and why this is safe without an
-    EvidenceBundle). Same kill switches, PDP and route order as
-    invoke_model; the conversation's model tier (talvrin-go / talvrin-pro)
-    picks the routes. No regeneration: an unusable reply just means the
-    original routing stands, so a second paid call buys nothing."""
+) -> AIModelExecution | InvokeRejected:
+    """The first route's reply to a call that needs no EvidenceBundle
+    (UNGROUNDED_TASK_TYPES: it produces a question or a plan, never an
+    answer). Same kill switches, PDP and route order as invoke_model; the
+    conversation's model tier (talvrin-go / talvrin-pro) picks the routes.
+    The caller parses the reply; nothing here is shown to a user."""
+    if task_type not in UNGROUNDED_TASK_TYPES:
+        raise ValueError(f"task_type {task_type!r} must be grounded in an EvidenceBundle")
     if await _kill_switch_active(session, code=KILL_SWITCH_GLOBAL_CODE):
         return InvokeRejected(reason="AI Gateway global kill switch is active")
 
@@ -433,7 +455,6 @@ async def interpret_query(
     if not candidates:
         return InvokeRejected(reason=f"no PRODUCTION model registered for {model_tier!r}")
 
-    prompt = build_prompt(message=message, history=history, today=today)
     unavailable: list[str] = []
     for model in candidates:
         ready = await _route_ready(session, model=model, api_keys=api_keys)
@@ -443,16 +464,102 @@ async def interpret_query(
         provider, api_key = ready
         generated = await _generate(
             session, http=http, provider=provider, model=model, api_key=api_key,
-            prompt=prompt, task_type=TASK_QUERY_INTERPRETATION, evidence_bundle_id=None,
+            prompt=prompt, task_type=task_type, evidence_bundle_id=None,
         )
         if isinstance(generated, _RouteUnavailable):
             unavailable.append(generated.reason)
             continue
-        question = parse_question(generated.response_text or "")
-        if question is None:
-            return InvokeRejected(reason="interpretation reply was not a usable question")
-        return InterpretResult(execution_id=generated.id, question=question)
+        return generated
 
     return InvokeRejected(
         reason=f"all routes unavailable for {model_tier!r}: {'; '.join(unavailable)}"
     )
+
+
+async def interpret_query(
+    session: AsyncSession,
+    *,
+    model_tier: str,
+    message: str,
+    history: list[Turn],
+    http: httpx.AsyncClient,
+    api_keys: dict[str, str],
+    principal_id: uuid.UUID | None,
+    account_id: uuid.UUID | None,
+    jurisdiction_code: str | None,
+    today: dt.date,
+) -> InterpretResult | InvokeRejected:
+    """Restate the latest message as one standalone question (see
+    query_interpretation.py for why, and why this is safe without an
+    EvidenceBundle). No regeneration: an unusable reply just means the
+    original routing stands, so a second paid call buys nothing."""
+    generated = await _ungrounded_generate(
+        session, model_tier=model_tier,
+        prompt=build_prompt(message=message, history=history, today=today),
+        task_type=TASK_QUERY_INTERPRETATION, http=http, api_keys=api_keys,
+        principal_id=principal_id, account_id=account_id, jurisdiction_code=jurisdiction_code,
+    )
+    if isinstance(generated, InvokeRejected):
+        return generated
+    question = parse_question(generated.response_text or "")
+    if question is None:
+        return InvokeRejected(reason="interpretation reply was not a usable question")
+    return InterpretResult(execution_id=generated.id, question=question)
+
+
+@dataclass(frozen=True)
+class UnusableProposal(InvokeRejected):
+    """The model replied, but not with a plan of the closed shape. Kept
+    apart from other rejections so the one repair attempt can quote it."""
+
+    execution_id: uuid.UUID
+    reply: str
+
+
+@dataclass(frozen=True)
+class PlanProposal:
+    execution_id: uuid.UUID
+    reply: str
+    steps: list[ProposedStep]
+
+
+async def propose_plan(
+    session: AsyncSession,
+    *,
+    model_tier: str,
+    question: str,
+    operators: Sequence[OperatorCard],
+    http: httpx.AsyncClient,
+    api_keys: dict[str, str],
+    principal_id: uuid.UUID | None,
+    account_id: uuid.UUID | None,
+    jurisdiction_code: str | None,
+    today: dt.date,
+    rejected: RejectedProposal | None = None,
+) -> PlanProposal | InvokeRejected:
+    """A proposed plan for a research run (see plan_proposal.py for why
+    this is safe without an EvidenceBundle). The steps are only shaped
+    here: the caller compiles them with the run's own compiler, which
+    alone decides whether they may run. `rejected` makes this the one
+    repair attempt, telling the model why its previous plan was not used.
+    A reply that is not the closed shape is InvokeRejected, with the reply
+    kept so the caller can quote it in that repair."""
+    generated = await _ungrounded_generate(
+        session, model_tier=model_tier,
+        prompt=build_plan_prompt(
+            question=question, operators=operators, today=today, rejected=rejected
+        ),
+        task_type=TASK_RESEARCH_PLAN, http=http, api_keys=api_keys,
+        principal_id=principal_id, account_id=account_id, jurisdiction_code=jurisdiction_code,
+    )
+    if isinstance(generated, InvokeRejected):
+        return generated
+    reply = generated.response_text or ""
+    steps = parse_plan(reply)
+    if steps is None:
+        return UnusableProposal(
+            reason="plan reply was not the JSON shape asked for",
+            execution_id=generated.id, reply=reply,
+        )
+    return PlanProposal(execution_id=generated.id, reply=reply, steps=steps)
+

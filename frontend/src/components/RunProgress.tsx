@@ -39,6 +39,14 @@ export default function RunProgress({ run }: { run: ResearchRun }) {
   const lookups = run.steps.filter((s) => s.operator === 'resolve_instrument')
   const checks = run.steps.filter((s) => s.operator === 'validate_publication')
   const done = parts.filter((s) => s.state === 'SUCCEEDED').length
+  if (run.steps.length === 0) {
+    // Received, not yet planned: the worker is choosing the steps.
+    return (
+      <div className="w-full max-w-xl text-[12.5px] text-muted-foreground" aria-live="polite">
+        Planning the steps…
+      </div>
+    )
+  }
   return (
     <div className="w-full max-w-xl" aria-live="polite">
       <div className="mb-2 text-[12.5px] text-muted-foreground">

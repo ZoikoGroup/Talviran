@@ -293,8 +293,11 @@ async def test_retries_stop_at_two_and_the_run_reports_the_unfinished_step(
     run, tasks = await _state(ctx, run.id)
 
     assert tasks["part_1"].state == runs.TASK_FAILED
-    assert tasks["part_1"].attempts == 3  # first attempt + 2 retries, never more
+    # first attempt + 2 retries, then the run's one repair attempt, never more
+    assert tasks["part_1"].attempts == 4
     assert tasks["part_1"].reason_code == executor.RETRIES_EXHAUSTED
+    kinds = [e.kind for e in await runs.list_events(ctx.session, run_id=run.id)]
+    assert kinds.count("RUN_REPAIR_STARTED") == 1
     assert run.state == runs.PARTIAL
     result = run.result(dek=ctx.dek)
     assert result is not None
@@ -306,6 +309,59 @@ async def test_retries_stop_at_two_and_the_run_reports_the_unfinished_step(
          "reason_code": "RETRIES_EXHAUSTED"}
     ]
     assert any("What is GBP/USD?" in x for x in result["limitations"])
+
+
+async def test_the_one_repair_pass_rescues_a_step_that_ran_out_of_retries(
+    db_session: AsyncSession, supabase_http: httpx.AsyncClient, script: Any
+) -> None:
+    """V09 / TAL-GAP-002 §3: once every step has finished, one repair pass
+    returns the failed step to work within the original budget; the
+    validation step checks again with it, and the run publishes whole."""
+    ctx = await _setup(db_session, supabase_http)
+    script({"What is GBP/USD?": ["transient", "transient", "transient", "ok"]})
+    run = await _create(ctx, "What is GBP/USD? What is UK inflation?")
+    await _drive(ctx, run.id)
+    run, tasks = await _state(ctx, run.id)
+
+    assert run.state == runs.PUBLISHED
+    assert tasks["part_1"].state == runs.TASK_SUCCEEDED
+    assert tasks["part_1"].attempts == 4
+    assert tasks["validate"].state == runs.TASK_SUCCEEDED
+    assert tasks["validate"].attempts == 2  # checked once without part 1, then with it
+    # part_1: 4 attempts, part_2: 1, validate: 2 - all inside the same 40 units
+    assert run.budget_used == 7
+    result = run.result(dek=ctx.dek)
+    assert result is not None
+    assert [p["outcome"] for p in result["parts"]] == [ops.PART_ANSWERED] * 2
+    events = await runs.list_events(ctx.session, run_id=run.id)
+    repair = [e for e in events if e.kind == "RUN_REPAIR_STARTED"]
+    assert [e.detail for e in repair] == [{"steps": ["part_1"], "waiting": ["validate"]}]
+    assert [e.detail["step"] for e in events if e.kind == "STEP_REPAIR_SCHEDULED"] == ["part_1"]
+    texts = [m.content for m in await _messages(ctx)]
+    assert len(texts) == 3 and "Not answered" not in texts[1]
+
+
+async def test_a_step_that_failed_for_good_is_not_repaired(
+    db_session: AsyncSession, supabase_http: httpx.AsyncClient, script: Any
+) -> None:
+    """A deterministic failure would fail the same way again, and a repair
+    the remaining budget cannot pay for is not started."""
+    ctx = await _setup(db_session, supabase_http)
+    script({"What is GBP/USD?": ["fail"], "What is UK inflation?": ["transient"]})
+    tight = dataclasses.replace(STANDARD_LIMITS, budget_units=5)
+    run = await _create(ctx, "What is GBP/USD? What is UK inflation?", limits=tight)
+    await _drive(ctx, run.id)
+    run, tasks = await _state(ctx, run.id)
+
+    assert tasks["part_1"].attempts == 1
+    assert tasks["part_1"].reason_code == "SCRIPTED_FAILURE"
+    # part_2 used 3 units, part_1 1 and validation 1: nothing left to repair with
+    assert tasks["part_2"].attempts == 3
+    assert tasks["part_2"].reason_code == executor.RETRIES_EXHAUSTED
+    assert run.budget_used == 5
+    events = await runs.list_events(ctx.session, run_id=run.id)
+    assert not [e for e in events if e.kind == "RUN_REPAIR_STARTED"]
+    assert run.state == runs.FAILED
 
 
 async def test_a_permanent_failure_is_not_retried(
