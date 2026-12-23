@@ -208,3 +208,38 @@ def test_a_rejection_reason_never_quotes_the_users_words() -> None:
     reason = planning.check_faithful(question, steps)
     assert reason is not None
     assert "secret" not in reason and "GBP" not in reason
+
+
+def _scenario_plan(value: str, question: str) -> list[PlanStep]:
+    return _steps(_reply(
+        _step("find", "resolve_instrument", {"identifier": "GB0032452392"}),
+        _step("shock", "run_scenario",
+              {"question": question, "instrument": "find", "operation": "add",
+               "value": value, "unit": "bp"},
+              "find"),
+        _step("validate", "validate_publication", {}, "shock"),
+    ))
+
+
+def test_a_scenario_may_only_use_a_size_of_change_the_user_wrote() -> None:
+    rise = "What if GB0032452392 yields rose 50bp?"
+    assert planning.check_faithful(rise, _scenario_plan("50", rise)) is None
+    fall = "What if GB0032452392 yields fell by 25 bp?"
+    assert planning.check_faithful(fall, _scenario_plan("-25", fall)) is None
+
+    vague = "What if GB0032452392 yields rose?"
+    reason = planning.check_faithful(vague, _scenario_plan("50", vague))
+    assert reason == "step 'shock' uses a size of change the question does not state"
+    assert planning.check_faithful(rise, _scenario_plan("75", rise)) is not None
+    assert planning.check_faithful(rise, _scenario_plan("fifty", rise)) is not None
+
+
+def test_the_scenario_operator_is_described_with_its_fixed_choices() -> None:
+    prompt = build_prompt(question=_QUESTION, operators=planning.operator_cards(), today=_TODAY)
+    assert "- run_scenario (version 1):" in prompt
+    assert "input operation (required): one of add, multiply, set" in prompt
+    assert "input unit (required): one of bp, pct, x" in prompt
+    compiled = compile_plan(
+        _scenario_plan("50", "q"), registry=REGISTRY, limits=STANDARD_LIMITS
+    )
+    assert [c.step.key for c in compiled.steps] == ["find", "shock", "validate"]

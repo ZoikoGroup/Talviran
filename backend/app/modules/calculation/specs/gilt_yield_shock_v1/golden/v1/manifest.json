@@ -1,0 +1,6 @@
+{
+  "version": "v1",
+  "sha256": "1446deebec739fc6a96b474bd66da1b103a4daba8c585a08c4051aa8fb414b58",
+  "reason": "Initial corpus: TAL-GAP-002 section 8's exact one-period fixture and its unit/domain rejections, plus 40 typed-shock scenarios on gilt_price_yield_v1's 8 DMO worked-example bonds (production output frozen at 12 dp after agreeing with the independent shadow implementation).",
+  "created_at": "2026-12-23T12:04:27.073870+00:00"
+}

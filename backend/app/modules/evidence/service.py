@@ -56,6 +56,7 @@ from app.modules.calculation.models import (
     CalculationResult,
     CalculationSpecification,
 )
+from app.modules.calculation.pipeline import gilt_yield_shock_scenario
 from app.modules.calculation.pipeline.curve_pricing import METRIC_MODEL_IMPLIED_CLEAN_PRICE
 from app.modules.calculation.pipeline.gilt_holding_period_return_pricing import (
     HoldingPeriodReturnComputed,
@@ -73,6 +74,7 @@ from app.modules.calculation.pipeline.treasury_risk_metrics_pricing import (
     METRIC_TREASURY_RISK_METRICS,
 )
 from app.modules.calculation.queries import latest_calculation_result
+from app.modules.calculation.specs.gilt_yield_shock_v1 import implementation as gilt_yield_shock
 from app.modules.evidence.embeddings.gemini_client import GeminiEmbeddingError
 from app.modules.evidence.models import (
     CitationLocator,
@@ -4340,6 +4342,92 @@ _SCENARIO_PATTERN = re.compile(
     re.I | re.S,
 )
 _SCENARIO_SIZE_PATTERN = re.compile(r"[+-]?\d+(?:\.\d+)?\s*(?:bp|bps|basis\s+points?)\b", re.I)
+# A yield shock stated in a question (plan item 2.2): "what if ... rose 50
+# bp", "suppose yields fell by 0.25 percentage points", "if its yield were
+# 6%", "what if yields doubled". Only the wording below counts; a coupon
+# such as "4 1/4%" is never read as a yield.
+_SHOCK_CUE = re.compile(
+    r"\b(?:what\s+if|if|suppose|supposing|assum(?:e|ing)|scenario|shock(?:ed|s)?|stress)\b",
+    re.I,
+)
+_RISE = r"rose|rises?|rising|risen|up|increase[sd]?|increasing|higher|climb(?:s|ed)?|jump(?:s|ed)?"
+_FALL = (
+    r"fell|falls?|falling|fallen|down|decrease[sd]?|decreasing|lower|drop(?:s|ped)?|"
+    r"declin(?:e|es|ed)"
+)
+_SHOCK_UNIT = (
+    r"(?P<unit>bps?|basis\s+points?|percentage\s+points?|pp|%|per\s*cent|percent)?"
+)
+_SHOCK_MOVE = re.compile(
+    rf"\b(?P<dir>{_RISE}|{_FALL})\s+(?:by\s+)?(?:another\s+|a\s+further\s+)?"
+    rf"(?P<num>\d+(?:\.\d+)?)\s*{_SHOCK_UNIT}(?![\w%])",
+    re.I,
+)
+_SHOCK_SIGNED = re.compile(
+    r"(?<![\w.])(?P<num>[+-]\d+(?:\.\d+)?)\s*(?P<unit>bps?|basis\s+points?|percentage\s+points?|pp)\b",
+    re.I,
+)
+_SHOCK_SET = re.compile(
+    r"\byields?\s+(?:of|at|to|were|was|is|became|hit|reach(?:ed|es)?|went\s+to|moved\s+to)\s+"
+    r"(?P<num>\d+(?:\.\d+)?)\s*(?P<unit>%|per\s*cent|percent)?(?![\w%])",
+    re.I,
+)
+_SHOCK_FACTOR = re.compile(
+    r"\byields?\s+(?P<word>doubled?|halved?|tripled?)\b|"
+    r"\b(?P<word2>doubl|halv|tripl)(?:e|es|ed|ing)\s+(?:the\s+|its\s+)?yields?\b",
+    re.I,
+)
+_FACTORS = {"doubl": Decimal(2), "halv": Decimal("0.5"), "tripl": Decimal(3)}
+
+
+def _shock_unit(raw: str | None, *, setting: bool) -> str | None:
+    """bp / pct, or None when the unit is missing or ambiguous. A bare "%"
+    on a move ("rose 1%") could mean a percentage point or 1% of the yield,
+    so it is ambiguous; on a level ("a yield of 6%") it is plain."""
+    unit = (raw or "").lower().replace(" ", "")
+    if unit in ("bp", "bps", "basispoint", "basispoints"):
+        return None if setting else gilt_yield_shock.UNIT_BP
+    if unit in ("percentagepoint", "percentagepoints", "pp"):
+        return None if setting else gilt_yield_shock.UNIT_PCT
+    if unit in ("%", "percent"):
+        return gilt_yield_shock.UNIT_PCT if setting else None
+    return None
+
+
+def parse_yield_shock(text: str) -> gilt_yield_shock.YieldShock | None:
+    """The yield shock a question states, or None if it states none. A move
+    with no unit, or a bare "%", comes back with unit None: the scenario
+    then says it needs a unit, rather than guessing one."""
+    if not _SHOCK_CUE.search(text):
+        return None
+    if (m := _SHOCK_SIGNED.search(text)) is not None:
+        return gilt_yield_shock.YieldShock(
+            gilt_yield_shock.OPERATION_ADD, Decimal(m["num"]),
+            _shock_unit(m["unit"], setting=False),
+        )
+    if (m := _SHOCK_MOVE.search(text)) is not None and re.search(
+        r"\byields?\b|\brates?\b", text, re.I
+    ):
+        size = Decimal(m["num"])
+        falling = re.fullmatch(_FALL, m["dir"], re.I) is not None
+        return gilt_yield_shock.YieldShock(
+            gilt_yield_shock.OPERATION_ADD, -size if falling else size,
+            _shock_unit(m["unit"], setting=False),
+        )
+    if (m := _SHOCK_SET.search(text)) is not None:
+        return gilt_yield_shock.YieldShock(
+            gilt_yield_shock.OPERATION_SET, Decimal(m["num"]),
+            _shock_unit(m["unit"], setting=True),
+        )
+    if (m := _SHOCK_FACTOR.search(text)) is not None:
+        word = (m["word"] or m["word2"]).lower()
+        factor = next(v for k, v in _FACTORS.items() if word.startswith(k))
+        return gilt_yield_shock.YieldShock(
+            gilt_yield_shock.OPERATION_MULTIPLY, factor, gilt_yield_shock.UNIT_FACTOR
+        )
+    return None
+
+
 _FUNDAMENTAL_TERMS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("P/E ratio", re.compile(r"\bp\s*/\s*e\b|\bpe\s+ratio\b|price[\s-]+to[\s-]+earnings", re.I)),
     ("earnings per share", re.compile(r"\beps\b|earnings\s+per\s+share", re.I)),
@@ -4394,8 +4482,9 @@ def _unanswered_parts(query_text: str, answer: ResearchAnswer) -> tuple[str, ...
         size = _SCENARIO_SIZE_PATTERN.search(query_text)
         move = f"a {size.group(0).strip()} move" if size else "the scenario you describe"
         parts.append(
-            f"The effect of {move} is not calculated: Talvrin does not run scenario "
-            "calculations yet, so this answer shows current data only."
+            f"The effect of {move} is not calculated here: Talvrin runs yield scenarios "
+            "for a named UK gilt - for example \"what if the 4 1/4% 2036 gilt's yield "
+            "rose 50 bp?\" - so this answer shows current data only."
         )
 
     fundamentals = [
@@ -4729,6 +4818,12 @@ async def _dispatch_answer(
         # names an ISIN and the word "gilt", and those branches only ever
         # show current reference facts, never a two-date return.
         answer = await _holding_period_return_reply(session, query_text)
+    elif (shock := parse_yield_shock(query_text)) is not None and (
+        _mentions_gilt(query_text) or _mentioned_isin(query_text) is not None
+    ) and not _mentions_treasury(query_text):
+        # A stated yield shock on a named gilt (plan item 2.2). Checked
+        # before the gilt and ISIN branches, which only show current data.
+        answer = await _chat_scenario_reply(session, query_text, shock)
     elif _SPREAD_TRIGGER_PATTERN.search(query_text) and (
         _mentions_treasury(query_text) or _mentions_gilt(query_text)
     ):
@@ -5091,6 +5186,211 @@ async def instrument_measure_answer(
         evidence_bundle_id=bundle.id,
     )
     return await _gated(session, answer, principal_id=principal_id, account_id=account_id)
+
+
+_SCENARIO_REFUSALS = {
+    gilt_yield_shock_scenario.METHOD_UNAPPROVED: (
+        "Scenarios are not available yet: the scenario method has not passed its approval "
+        "checks."
+    ),
+    gilt_yield_shock_scenario.NO_BASELINE: (
+        "Talvrin holds no current yield and price calculation for it to start from."
+    ),
+    gilt_yield_shock_scenario.BASELINE_INCONSISTENT: (
+        "its stored calculation could not be reproduced exactly, so no scenario is run "
+        "from it."
+    ),
+    gilt_yield_shock.UNIT_AMBIGUOUS: (
+        "the change needs a unit - for example +50 bp, -0.25 percentage points, or "
+        "\"a yield of 5%\"."
+    ),
+    gilt_yield_shock.INVALID_DOMAIN: (
+        "that yield is outside what the gilt price formula can price."
+    ),
+    gilt_yield_shock.OUT_OF_RANGE: (
+        "scenarios cover a move of up to 500 bp, to a yield between -1% and 20%."
+    ),
+}
+
+
+def shock_phrase(shock: gilt_yield_shock.YieldShock) -> str:
+    """The shock in words: "rose by 50 bp", "were 6.5%", ..."""
+    value = shock.value
+    if shock.operation == gilt_yield_shock.OPERATION_ADD:
+        verb = "rose" if value >= 0 else "fell"
+        size = abs(value).normalize()
+        if shock.unit == gilt_yield_shock.UNIT_BP:
+            return f"{verb} by {size:f} bp"
+        return f"{verb} by {size:f} percentage point{'' if size == 1 else 's'}"
+    if shock.operation == gilt_yield_shock.OPERATION_SET:
+        return f"were {value.normalize():f}%"
+    return f"were {value.normalize():f} times its level"
+
+
+async def _chat_scenario_reply(
+    session: AsyncSession, query_text: str, shock: gilt_yield_shock.YieldShock
+) -> ResearchAnswer:
+    """A typed scenario question: the gilt it names (by ISIN, or by maturity
+    year narrowed by its exact name - the gilt answer's own deterministic
+    rule), then _scenario_reply. Never a guessed gilt."""
+    def ask(text: str) -> ResearchAnswer:
+        return _step_no_data(text)
+
+    if not await _display_allowed(session, "uk-dmo.gilts"):
+        return _default_reply("gilt reference facts")
+    if (isin := _mentioned_isin(query_text)) is not None:
+        resolved = await resolve_instrument_by_isin(session, isin)
+        if isinstance(resolved, UnresolvedIdentity):
+            return ask(f"I don't have {isin} in Talvrin's reference data, so I can't run a "
+                       "scenario for it.")
+        return await _scenario_reply(session, instrument_id=resolved.instrument_id, shock=shock)
+
+    year = _mentioned_year(query_text)
+    if year is None:
+        return ask("Which gilt should the scenario use? Name it by ISIN or maturity year - "
+                   "for example \"what if the 4 1/4% 2036 gilt's yield rose 50 bp?\"")
+    matches = await _gilts_maturing_in(session, year=year, now=dt.datetime.now(dt.UTC))
+    if not matches:
+        return ask(f"I don't have reconciled data for a gilt maturing in {year}.")
+    if len(matches) > 1:
+        query_normalised = _normalise_coupon_text(query_text)
+        narrowed = [
+            (inst, fact) for inst, fact in matches
+            if _normalise_coupon_text(str(fact.value["instrument_name"])) in query_normalised
+        ]
+        if len(narrowed) != 1:
+            options = []
+            for inst, fact in matches:
+                isin_for_inst = await _isin_for_instrument(session, inst.id)
+                options.append(f"{fact.value['instrument_name']} ({isin_for_inst})")
+            names = "; ".join(options)
+            return ask(f"More than one gilt matures in {year}: {names}. Which one should the "
+                       "scenario use?")
+        matches = narrowed
+    return await _scenario_reply(session, instrument_id=matches[0][0].id, shock=shock)
+
+
+async def scenario_answer(
+    session: AsyncSession,
+    *,
+    instrument_id: uuid.UUID,
+    shock: gilt_yield_shock.YieldShock,
+    principal_id: uuid.UUID | None,
+    account_id: uuid.UUID | None,
+) -> ResearchAnswer:
+    """_scenario_reply, gated through the PDP (for research-run steps; the
+    chat gates every answer once, after dispatch)."""
+    return await _gated(
+        session,
+        await _scenario_reply(session, instrument_id=instrument_id, shock=shock),
+        principal_id=principal_id,
+        account_id=account_id,
+    )
+
+
+async def _scenario_reply(
+    session: AsyncSession, *, instrument_id: uuid.UUID, shock: gilt_yield_shock.YieldShock
+) -> ResearchAnswer:
+    """A yield-shock scenario for one conventional gilt (plan item 2.2,
+    gilt_yield_shock_v1): the gilt repriced at the shocked yield, beside
+    the baseline it started from, with duration and convexity estimates
+    labelled as approximations. A conditional calculation - never a
+    forecast or a recommendation - and the baseline is never changed."""
+    instrument = await session.get(Instrument, instrument_id)
+    if instrument is None:
+        return _step_no_data("No scenario is available: the instrument was not found.")
+    name = instrument.name
+    if not (
+        instrument.instrument_type.startswith("FI_SOVEREIGN")
+        and instrument.currency_code == "GBP"
+    ):
+        return _step_no_data(
+            f"No scenario is available for {name}: yield scenarios cover UK gilts only so far."
+        )
+
+    # The baseline is the model estimate priced off the Bank of England curve
+    # (its lineage holds only the gilt's terms; the curve is one hop further),
+    # so the scenario is shown under the same check the model estimate itself
+    # is (_gilt_risk_results) - and nothing is computed or stored without it.
+    if not await _display_allowed(session, "boe.yield-curve"):
+        return _step_no_data(
+            f"No scenario is available for {name}: the curve data its starting price "
+            "comes from may not be shown."
+        )
+    outcome = await gilt_yield_shock_scenario.run_gilt_yield_shock(
+        session, instrument_id=instrument_id, shock=shock
+    )
+    if isinstance(outcome, gilt_yield_shock_scenario.ScenarioRefused):
+        reason = _SCENARIO_REFUSALS.get(outcome.reason_code, "it could not be run.")
+        text = (
+            reason
+            if outcome.reason_code == gilt_yield_shock_scenario.METHOD_UNAPPROVED
+            else f"No scenario is available for {name}: {reason}"
+        )
+        return _step_no_data(text)
+
+    scenario = await session.get(CalculationResult, outcome.calculation_result_id)
+    assert scenario is not None
+    v = scenario.value
+    out, base = v["outputs"], v["baseline"]
+    y0, y1 = Decimal(base["yield_pct"]), Decimal(out["scenario_yield_pct"])
+    p0, p1 = Decimal(out["baseline_dirty_price"]), Decimal(out["scenario_dirty_price"])
+    change, rel = Decimal(out["absolute_change"]), Decimal(out["relative_change_pct"])
+    first, second = Decimal(out["duration_estimate"]), Decimal(out["duration_convexity_estimate"])
+    as_of = base["as_of_date"]
+    estimate = bool(v.get("is_model_estimate"))
+    phrase = shock_phrase(shock)
+    direction = "rise" if change > 0 else "fall" if change < 0 else "stay"
+
+    bundle = EvidenceBundle(
+        purpose_type="FACTUAL_EXPLANATION", knowledge_time=dt.datetime.now(dt.UTC),
+        status="ASSEMBLING",
+    )
+    session.add(bundle)
+    await session.flush()
+    session.add(
+        EvidenceMember(
+            evidence_bundle_id=bundle.id, kind="CALCULATION", calculation_result_id=scenario.id
+        )
+    )
+    baseline_label = "Baseline (model estimate)" if estimate else "Baseline"
+    answer = ResearchAnswer(
+        text=(
+            f"If {name}'s yield {phrase}, from {y0:.3f}% to {y1:.3f}%, its dirty price would "
+            f"{direction} from £{p0:.2f} to £{p1:.2f} per £100 nominal "
+            f"({change:+.2f}, {rel:+.2f}%), repriced with the DMO price/yield formula. "
+            f"Duration alone would estimate {first:+.2f}; with convexity, {second:+.2f}."
+        ),
+        facts=FactTable(
+            title=f"{name} — yield scenario",
+            rows=[
+                ("Instrument", name),
+                (baseline_label, f"{y0:.3f}% yield, £{p0:.4f} dirty, as of {as_of}"),
+                ("Scenario", f"yield {phrase}"),
+                ("Scenario yield", f"{y1:.3f}%"),
+                ("Scenario dirty price", f"£{p1:.4f}"),
+                ("Change", f"{change:+.4f} ({rel:+.2f}%)"),
+                ("Duration estimate (approximation)", f"{first:+.4f}"),
+                ("Duration + convexity estimate (approximation)", f"{second:+.4f}"),
+            ],
+        ),
+        citations=[
+            Citation(
+                label="Calculated by Talvrin — gilt_yield_shock_v1 (scenario)",
+                meta=(
+                    f"Conditional calculation from the {as_of} "
+                    f"{'model estimate' if estimate else 'calculation'}; "
+                    "DMO price/yield formula"
+                ),
+                pill="SOURCE",
+                kind="book",
+            )
+        ],
+        note=" ".join(v.get("limitations", [])),
+        allowed_output_type=AllowedOutputType.CALCULATION_RESULT,
+        evidence_bundle_id=bundle.id,
+    )
+    return answer
 
 
 def _series_value_text(value: Decimal, unit: str) -> str:

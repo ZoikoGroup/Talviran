@@ -59,6 +59,7 @@ from app.modules.research.runs.operators import (
     OPERATORS,
     PART_ANSWERED,
     PART_NO_EVIDENCE,
+    SHOCK_VALUE_INVALID,
     VALIDATE_PUBLICATION,
     OperatorContext,
     OperatorFailed,
@@ -471,6 +472,7 @@ _NOT_COMPLETED_REASONS = {
         "the instrument it names matches more than one listing; ask again with its "
         "exchange-qualified ticker or ISIN"
     ),
+    SHOCK_VALUE_INVALID: "the size of the change it asks about is not a number",
 }
 
 

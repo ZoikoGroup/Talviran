@@ -607,6 +607,7 @@ export const RESEARCH_RUN_ANSWER_OPERATORS: ReadonlySet<string> = new Set([
   'retrieve_evidence',
   'calculate_metric',
   'compare_series',
+  'run_scenario',
 ])
 
 export type ResearchRunStepState =

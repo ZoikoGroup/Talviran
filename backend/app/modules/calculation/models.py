@@ -39,6 +39,10 @@ STATUS_DEPRECATED = "DEPRECATED"
 
 BASIS_MODEL_IMPLIED = "MODEL_IMPLIED"
 BASIS_OBSERVED_YIELD_DERIVED = "OBSERVED_YIELD_DERIVED"
+#: A conditional experiment (gilt_yield_shock_v1): "if the yield were Y, the
+#: price would be P". Never an observation and never the current value of
+#: anything; always stored under its own scenario metric_id.
+BASIS_SCENARIO = "SCENARIO"
 
 
 class CalculationSpecification(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):

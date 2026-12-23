@@ -43,6 +43,7 @@ import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 
 import httpx
 from sqlalchemy import text
@@ -74,6 +75,7 @@ from app.modules.research.runs.operators import (
     REGISTRY,
     RESOLVE_INSTRUMENT,
     RETRIEVE_EVIDENCE,
+    RUN_SCENARIO,
     VALIDATE_PUBLICATION,
 )
 from app.modules.research.runs.planner import plan_question, split_question
@@ -106,6 +108,11 @@ _PURPOSES = {
     COMPARE_SERIES: (
         "compares two daily series over a window: latest values, changes and the gap."
     ),
+    RUN_SCENARIO: (
+        "reprices the UK gilt an earlier resolve_instrument step found after a change to "
+        "its yield the user stated: add (unit bp or pct), set (unit pct) or multiply "
+        "(unit x). A conditional calculation, never a forecast."
+    ),
     VALIDATE_PUBLICATION: "checks every answer before it is published. Always last.",
 }
 
@@ -121,6 +128,7 @@ def operator_cards() -> list[OperatorCard]:
             "right": "a series, as for left",
         },
         RESOLVE_INSTRUMENT: {"identifier": "an ISIN, CUSIP, ticker or name the user wrote"},
+        RUN_SCENARIO: {"value": "the number the user wrote, without its unit (e.g. 50 or -0.25)"},
     }
     cards = []
     for (operator_id, version), spec in sorted(REGISTRY.items()):
@@ -149,6 +157,23 @@ def _ordered(values: frozenset[str]) -> list[str]:
 
 def _norm(value: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9]+", " ", value.lower()).split())
+
+
+_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+
+
+def _number(text: str) -> Decimal | None:
+    try:
+        value = Decimal(text.strip())
+    except InvalidOperation:
+        return None
+    return value if value.is_finite() else None
+
+
+def _numbers(question: str) -> set[Decimal]:
+    """Every number written in the question, as a magnitude ("-25bp" and
+    "fall 25 bp" both give 25)."""
+    return {Decimal(n) for n in _NUMBER.findall(question.replace(",", ""))}
 
 
 def to_plan_steps(proposed: Sequence[ProposedStep]) -> list[plan_module.PlanStep]:
@@ -193,6 +218,12 @@ def check_faithful(question: str, steps: Sequence[plan_module.PlanStep]) -> str 
             identifier = _norm(step.inputs.get("identifier", ""))
             if not identifier or f" {identifier} " not in f" {_norm(question)} ":
                 return f"step {step.key!r} looks up an identifier the question does not contain"
+        if step.operator_id == RUN_SCENARIO:
+            size = _number(step.inputs.get("value", ""))
+            if size is None or abs(size) not in _numbers(question):
+                return (
+                    f"step {step.key!r} uses a size of change the question does not state"
+                )
         if step.operator_id == COMPARE_SERIES:
             for side in ("left", "right"):
                 value = step.inputs.get(side, "")

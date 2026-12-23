@@ -41,11 +41,13 @@ import datetime as dt
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.calculation.specs.gilt_yield_shock_v1 import implementation as gilt_yield_shock
 from app.modules.evidence import service as evidence_service
 from app.modules.evidence.models import EvidenceBundle
 from app.modules.market import instrument_resolver
@@ -56,14 +58,18 @@ VALIDATE_PUBLICATION = "validate_publication"
 RESOLVE_INSTRUMENT = "resolve_instrument"
 CALCULATE_METRIC = "calculate_metric"
 COMPARE_SERIES = "compare_series"
+RUN_SCENARIO = "run_scenario"
 
 #: Operators whose output is an answer shown to the user: each one is a
 #: "part" of the run's result and of the chat transcript.
-ANSWER_OPERATORS = frozenset({RETRIEVE_EVIDENCE, CALCULATE_METRIC, COMPARE_SERIES})
+ANSWER_OPERATORS = frozenset(
+    {RETRIEVE_EVIDENCE, CALCULATE_METRIC, COMPARE_SERIES, RUN_SCENARIO}
+)
 
 # Step failure reasons.
 INSTRUMENT_NOT_FOUND = "INSTRUMENT_NOT_FOUND"
 INSTRUMENT_AMBIGUOUS = "INSTRUMENT_AMBIGUOUS"
+SHOCK_VALUE_INVALID = "SHOCK_VALUE_INVALID"
 
 DEFAULT_COMPARE_DAYS = "90"
 COMPARE_WINDOWS = frozenset({"30", "90", "180", "365"})
@@ -200,6 +206,33 @@ async def _calculate_metric(
     return await _answer_output(ctx, answer)
 
 
+async def _run_scenario(
+    ctx: OperatorContext, inputs: Mapping[str, str], upstream: Mapping[str, dict[str, Any]]
+) -> dict[str, Any]:
+    """A yield-shock scenario for a resolved gilt (evidence_service.
+    scenario_answer, plan item 2.2): run by the calculation pipeline under
+    the approved gilt_yield_shock_v1, never by this operator."""
+    instrument = upstream.get(inputs["instrument"])
+    if instrument is None or "instrument_id" not in instrument:
+        raise OperatorFailed(INSTRUMENT_NOT_FOUND)
+    try:
+        value = Decimal(inputs["value"])
+    except InvalidOperation:
+        raise OperatorFailed(SHOCK_VALUE_INVALID) from None
+    if not value.is_finite():
+        raise OperatorFailed(SHOCK_VALUE_INVALID)
+    answer = await evidence_service.scenario_answer(
+        ctx.session,
+        instrument_id=uuid.UUID(instrument["instrument_id"]),
+        shock=gilt_yield_shock.YieldShock(
+            operation=inputs["operation"], value=value, unit=inputs["unit"]
+        ),
+        principal_id=ctx.principal_id,
+        account_id=ctx.account_id,
+    )
+    return await _answer_output(ctx, answer)
+
+
 async def _compare_series(
     ctx: OperatorContext, inputs: Mapping[str, str], upstream: Mapping[str, dict[str, Any]]
 ) -> dict[str, Any]:
@@ -292,6 +325,19 @@ _OPERATORS = (
         ),
         _compare_series,
     ),
+    Operator(
+        OperatorSpec(
+            RUN_SCENARIO,
+            1,
+            required_inputs=frozenset({"question", "instrument", "operation", "value", "unit"}),
+            step_inputs=frozenset({"instrument"}),
+            input_choices={
+                "operation": frozenset(gilt_yield_shock.UNITS_BY_OPERATION),
+                "unit": frozenset().union(*gilt_yield_shock.UNITS_BY_OPERATION.values()),
+            },
+        ),
+        _run_scenario,
+    ),
 )
 
 OPERATORS: dict[tuple[str, int], Operator] = {
@@ -314,6 +360,8 @@ __all__ = [
     "REGISTRY",
     "RESOLVE_INSTRUMENT",
     "RETRIEVE_EVIDENCE",
+    "RUN_SCENARIO",
+    "SHOCK_VALUE_INVALID",
     "VALIDATE_PUBLICATION",
     "Operator",
     "OperatorContext",
