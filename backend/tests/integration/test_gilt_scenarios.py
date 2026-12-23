@@ -286,6 +286,7 @@ async def test_the_answer_is_labelled_conditional_and_cites_the_scenario(
         )
     ).scalars().all()
     [row] = await _scenario_rows(db_session)
+    assert answer.evidence_bundle_id is not None
     assert [(m.kind, m.calculation_result_id) for m in members] == [("CALCULATION", row.id)]
     assert await evidence_service.bundles_permitting(
         db_session, bundle_ids=[answer.evidence_bundle_id], action="display"
