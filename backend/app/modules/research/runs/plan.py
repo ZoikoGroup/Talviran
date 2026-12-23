@@ -7,6 +7,8 @@ anything is wrong, so a bad plan never reaches an operator:
 
 - an operator (or operator version) that is not registered;
 - an input the operator does not declare, or a required input left out;
+- an input that names another step it does not depend on, or a value
+  outside the operator's fixed choices;
 - a dependency on a step that does not exist, or on itself;
 - a cycle;
 - more steps than the limits allow, or a dependency chain deeper than that;
@@ -73,6 +75,13 @@ class OperatorSpec:
     required_inputs: frozenset[str]
     optional_inputs: frozenset[str] = frozenset()
     cost_units: int = 1
+    #: Inputs whose value is the key of another step whose output this step
+    #: reads. The compiler requires that step to be a declared dependency,
+    #: so a step can never read a result it does not wait for.
+    step_inputs: frozenset[str] = frozenset()
+    #: Inputs limited to a fixed set of values (e.g. which measure). Any
+    #: other value is rejected before the plan runs.
+    input_choices: Mapping[str, frozenset[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -154,6 +163,18 @@ def compile_plan(
             raise PlanRejected(
                 OPERATOR_INPUT_INVALID, f"step {step.key!r}: " + ", ".join(parts)
             )
+        for name in spec.step_inputs & given:
+            if step.inputs[name] not in step.depends_on:
+                raise PlanRejected(
+                    OPERATOR_INPUT_INVALID,
+                    f"step {step.key!r}: input {name!r} names a step it does not depend on",
+                )
+        for name, allowed in spec.input_choices.items():
+            if name in given and step.inputs[name] not in allowed:
+                raise PlanRejected(
+                    OPERATOR_INPUT_INVALID,
+                    f"step {step.key!r}: input {name!r} must be one of {sorted(allowed)}",
+                )
         for dep in step.depends_on:
             if dep == step.key or dep not in by_key:
                 raise PlanRejected(
@@ -194,20 +215,23 @@ def compile_plan(
 
 
 def _topological_order(steps: Sequence[PlanStep]) -> list[str]:
-    """Kahn's algorithm, keeping the plan's own order among ready steps so
-    positions are stable. Raises PLAN_CYCLE naming a step on the cycle."""
+    """Kahn's algorithm taking one step at a time, always the earliest ready
+    step in the plan's own order. A step therefore keeps its written place
+    unless it must wait for a later one, so answer parts come out in the
+    order the question asked them (not grouped by depth, which would put a
+    one-step comparison ahead of an earlier lookup-then-calculate part).
+    Raises PLAN_CYCLE naming a step on the cycle."""
     remaining = {s.key: set(s.depends_on) for s in steps}
     order: list[str] = []
     while remaining:
-        ready = [s.key for s in steps if s.key in remaining and not remaining[s.key]]
-        if not ready:
+        key = next((s.key for s in steps if s.key in remaining and not remaining[s.key]), None)
+        if key is None:
             stuck = sorted(remaining)[0]
             raise PlanRejected(PLAN_CYCLE, f"step {stuck!r} is part of a dependency cycle")
-        for key in ready:
-            order.append(key)
-            del remaining[key]
+        order.append(key)
+        del remaining[key]
         for deps in remaining.values():
-            deps.difference_update(ready)
+            deps.discard(key)
     return order
 
 

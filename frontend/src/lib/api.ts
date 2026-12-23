@@ -579,6 +579,111 @@ export const cancelResearchJob = (jobId: string): Promise<ResearchJob> =>
     fromResearchJobWire
   )
 
+// ------------------------------------------------------------ research runs
+
+/** Plan item 2.1: a question with several parts runs as a research run, a
+ * fixed plan of checked steps (one per part, then a publication check).
+ * The worker writes the finished run into the chat as ordinary messages,
+ * so the chat reloads its transcript when a run ends. */
+export type ResearchRunState =
+  | 'RECEIVED'
+  | 'QUEUED'
+  | 'RUNNING'
+  | 'PUBLISHED'
+  | 'PARTIAL'
+  | 'FAILED'
+  | 'CANCELED'
+
+export const RESEARCH_RUN_TERMINAL: ReadonlySet<ResearchRunState> = new Set([
+  'PUBLISHED',
+  'PARTIAL',
+  'FAILED',
+  'CANCELED',
+])
+
+/** Steps whose result is an answer shown in the chat (one per part of
+ * the question); mirrors research/runs/operators.py ANSWER_OPERATORS. */
+export const RESEARCH_RUN_ANSWER_OPERATORS: ReadonlySet<string> = new Set([
+  'retrieve_evidence',
+  'calculate_metric',
+  'compare_series',
+  'run_scenario',
+])
+
+export type ResearchRunStepState =
+  | 'PENDING'
+  | 'READY'
+  | 'LEASED'
+  | 'SUCCEEDED'
+  | 'FAILED'
+  | 'BLOCKED'
+  | 'CANCELED'
+
+export interface ResearchRunStep {
+  key: string
+  operator: string
+  state: ResearchRunStepState
+  attempts: number
+  reasonCode: string | null
+  /** The part of the question this step answers; null for the check step. */
+  question: string | null
+}
+
+export interface ResearchRun {
+  runId: string
+  conversationId: string
+  state: ResearchRunState
+  reasonCode: string | null
+  steps: ResearchRunStep[]
+}
+
+interface ResearchRunWire {
+  run_id: string
+  conversation_id: string
+  state: ResearchRunState
+  reason_code: string | null
+  steps: {
+    key: string
+    operator: string
+    state: ResearchRunStepState
+    attempts: number
+    reason_code: string | null
+    question: string | null
+  }[]
+}
+
+function fromResearchRunWire(r: ResearchRunWire): ResearchRun {
+  return {
+    runId: r.run_id,
+    conversationId: r.conversation_id,
+    state: r.state,
+    reasonCode: r.reason_code,
+    steps: r.steps.map((s) => ({
+      key: s.key,
+      operator: s.operator,
+      state: s.state,
+      attempts: s.attempts,
+      reasonCode: s.reason_code,
+      question: s.question,
+    })),
+  }
+}
+
+export const createResearchRun = (conversationId: string, question: string): Promise<ResearchRun> =>
+  apiFetch<ResearchRunWire>('/api/v1/research/runs', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': crypto.randomUUID() },
+    body: JSON.stringify({ conversation_id: conversationId, question }),
+  }).then(fromResearchRunWire)
+
+export const getResearchRun = (runId: string): Promise<ResearchRun> =>
+  apiFetch<ResearchRunWire>(`/api/v1/research/runs/${runId}`).then(fromResearchRunWire)
+
+export const cancelResearchRun = (runId: string): Promise<ResearchRun> =>
+  apiFetch<ResearchRunWire>(`/api/v1/research/runs/${runId}/cancel`, { method: 'POST' }).then(
+    fromResearchRunWire
+  )
+
 // --------------------------------------------------------- research evidence
 
 export interface EvidenceItem {

@@ -24,17 +24,25 @@ import {
   createProject as apiCreateProject,
   deleteChat as apiDeleteChat,
   cancelResearchJob,
+  cancelResearchRun,
+  createResearchRun,
   deleteProject as apiDeleteProject,
   getChat,
   getResearchJob,
+  getResearchRun,
   listChats,
   listProjects,
   patchChat,
   patchProject,
   postResearchJob,
+  RESEARCH_RUN_ANSWER_OPERATORS,
+  RESEARCH_RUN_TERMINAL,
   type ChatMessageWire,
   type ResearchJob,
+  type ResearchRun,
 } from '@/lib/api'
+import { isMultiPartQuestion } from '@/lib/questionParts'
+import RunProgress from '@/components/RunProgress'
 import { useEntitlement } from '@/context/EntitlementContext'
 import { useAlertSurveillance } from '@/hooks/useAlertSurveillance'
 import brandIcon from '@/assets/brand/talvrin-icon.svg'
@@ -92,6 +100,35 @@ async function pollResearchJobToCompletion(jobId: string): Promise<ResearchJob> 
   }
 }
 
+const RESEARCH_RUN_POLL_INTERVAL_MS = 1200
+// A run's own deadline is 180 s; watch a little longer than that.
+const RESEARCH_RUN_MAX_POLLS = 200
+
+/** Plan item 2.1: polls a research run until it finishes, reporting each
+ * state to `onUpdate` so the progress panel moves step by step. Returns
+ * null if the run outlives the watch window (it keeps running server-side
+ * and its answers appear in the chat when it ends). */
+async function pollResearchRun(
+  runId: string,
+  onUpdate: (run: ResearchRun) => void
+): Promise<ResearchRun | null> {
+  for (let attempt = 0; attempt < RESEARCH_RUN_MAX_POLLS; attempt++) {
+    const run = await getResearchRun(runId)
+    onUpdate(run)
+    if (RESEARCH_RUN_TERMINAL.has(run.state)) return run
+    await new Promise((resolve) => setTimeout(resolve, RESEARCH_RUN_POLL_INTERVAL_MS))
+  }
+  return null
+}
+
+/** Why a run never started: its plan was rejected before any step ran. */
+function planRejectedText(reasonCode: string | null): string {
+  if (reasonCode === 'PLAN_TOO_LARGE') {
+    return 'This question has more parts than one research run can take (at most 23). Please split it into smaller questions.'
+  }
+  return `This question couldn't be planned as a research run (${reasonCode ?? 'unknown reason'}). Please ask its parts separately.`
+}
+
 function errorMessageFor(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.code === 'RATE_LIMITED') {
@@ -144,6 +181,9 @@ export default function App() {
   // visible Cancel action has something real to cancel server-side rather
   // than just hiding the spinner client-side.
   const [activeJobId, setActiveJobId] = useState<string | null>(null)
+  // Plan item 2.1 - the in-flight research run (a multi-part question), if
+  // any: drives the step-by-step progress panel and its Cancel button.
+  const [activeRun, setActiveRun] = useState<ResearchRun | null>(null)
   const [collapsed, setCollapsed] = useState(
     () => localStorage.getItem('talvrin-sidebar') === 'collapsed'
   )
@@ -442,6 +482,56 @@ export default function App() {
     })()
   }
 
+  /** Plan item 2.1: answers a multi-part question as a research run. The
+   * worker writes the finished run into the chat (the question, then one
+   * answer per part), so the answers are read back from the transcript:
+   * what shows now is exactly what a reopened chat shows. */
+  const answerWithResearchRun = async (
+    chatId: string,
+    backendId: string,
+    question: string,
+    effectiveModel: ModelId
+  ) => {
+    const created = await createResearchRun(backendId, question)
+    setActiveRun(created)
+    const finished = await pollResearchRun(created.runId, setActiveRun)
+    const note = (text: string) =>
+      appendAssistantMessage(chatId, {
+        role: 'assistant', model: effectiveModel, text, facts: null, citations: [], note: null,
+      })
+    if (finished === null) {
+      note("This is taking longer than expected. It's still running — its answers will appear in this chat when it finishes.")
+      return
+    }
+    if (finished.state === 'CANCELED') return
+    const partCount = finished.steps.filter((s) =>
+      RESEARCH_RUN_ANSWER_OPERATORS.has(s.operator)
+    ).length
+    if (partCount === 0) {
+      note(planRejectedText(finished.reasonCode))
+      return
+    }
+    const detail = await getChat(backendId)
+    const written = detail.messages.slice(-(partCount + 1))
+    if (written.length !== partCount + 1 || written[0].role.toLowerCase() !== 'user') {
+      note('The research run finished, but its answers could not be loaded. Reopen this chat to see them.')
+      return
+    }
+    setChats((prev) =>
+      prev.map((c) =>
+        c.id === chatId
+          ? {
+              ...c,
+              messages: [
+                ...c.messages,
+                ...written.slice(1).map((m) => ({ ...toDisplayMessage(m), model: effectiveModel })),
+              ],
+            }
+          : c
+      )
+    )
+  }
+
   const send = (text?: string, assetOverride?: TaggedAsset | null, targetChatId?: string) => {
     const currentAsset = assetOverride !== undefined ? assetOverride : taggedAsset
     let content = (text ?? draft).trim()
@@ -519,6 +609,11 @@ export default function App() {
           ? `[Context: Tagged Asset ${currentAsset.name} (${currentAsset.symbol}), Asset Class: ${currentAsset.assetClass || 'SOVEREIGN'}, Authoritative Source: ${currentAsset.source || 'Primary Market'}]. Query: ${content}`
           : content
 
+        if (!currentAsset && isMultiPartQuestion(content)) {
+          await answerWithResearchRun(chatId, backendId, content, effectiveModel)
+          return
+        }
+
         const job = await postResearchJob(backendId, wireQuery, effectiveModel)
         setActiveJobId(job.jobId)
         const finished = await pollResearchJobToCompletion(job.jobId)
@@ -577,6 +672,7 @@ export default function App() {
         })
       } finally {
         setActiveJobId(null)
+        setActiveRun(null)
         setThinking(false)
       }
     })()
@@ -589,6 +685,12 @@ export default function App() {
   // guards) is what actually prevents a half-written reply from appearing,
   // this button only asks for that to happen.
   const cancelActiveResearch = () => {
+    if (activeRun) {
+      // Cancels at once server-side; the poll then sees CANCELED, and a
+      // canceled run writes nothing to the chat.
+      void cancelResearchRun(activeRun.runId).catch(() => {})
+      return
+    }
     if (!activeJobId) return
     void cancelResearchJob(activeJobId).catch(() => {
       // Best-effort: pollResearchJobToCompletion's own loop will still
@@ -1040,10 +1142,13 @@ export default function App() {
 
                 {thinking && (
                   <div className="mb-7 flex items-start justify-between gap-3.5">
-                    <div className="flex gap-3.5">
+                    <div className="flex min-w-0 flex-1 gap-3.5">
                       <img src={brandIcon} alt="" className="h-7 w-7 shrink-0 rounded-lg" />
-                      <div className="pt-0.5">
+                      <div className="min-w-0 flex-1 pt-0.5">
                         <div className="mb-1.5 text-[13px] font-semibold">Talvrin</div>
+                        {activeRun ? (
+                          <RunProgress run={activeRun} />
+                        ) : (
                         <div className="flex gap-1.5 pt-1.5">
                           {[0, 1, 2].map((i) => (
                             <span
@@ -1053,9 +1158,10 @@ export default function App() {
                             />
                           ))}
                         </div>
+                        )}
                       </div>
                     </div>
-                    {activeJobId && (
+                    {(activeJobId || activeRun) && (
                       <button
                         type="button"
                         onClick={cancelActiveResearch}

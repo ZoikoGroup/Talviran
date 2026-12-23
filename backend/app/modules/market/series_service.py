@@ -33,6 +33,9 @@ MAX_DAYS = 3650
 class SeriesPoint:
     date: dt.date
     value: Decimal
+    #: The accepted_fact this value came from, so an answer built on the
+    #: series can cite it in an evidence bundle.
+    fact_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -126,7 +129,9 @@ async def get_series(
                 continue
             day = fact.valid_range.lower.date()
             # Ordered oldest first, so a later fact for the same day wins.
-            by_date[day] = SeriesPoint(date=day, value=Decimal(str(fact.value[target.value_key])))
+            by_date[day] = SeriesPoint(
+                date=day, value=Decimal(str(fact.value[target.value_key])), fact_id=fact.id
+            )
             if target.unit == UNIT_PRICE:
                 currency = str(fact.value.get("currency_code") or "") or currency
         if not by_date:

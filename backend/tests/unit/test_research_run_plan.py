@@ -146,3 +146,68 @@ def test_a_question_with_too_many_parts_is_rejected_not_truncated() -> None:
 
 def test_a_question_with_no_real_parts_plans_nothing() -> None:
     assert plan_question("?? ;") == []
+
+
+def _resolve(key: str, identifier: str = "GB0032452392") -> PlanStep:
+    return PlanStep(
+        key=key, operator_id="resolve_instrument", operator_version=1,
+        inputs={"identifier": identifier},
+    )
+
+
+def _measure(key: str, instrument: str, measure: str = "dv01", *deps: str) -> PlanStep:
+    return PlanStep(
+        key=key, operator_id="calculate_metric", operator_version=1,
+        inputs={"question": "DV01?", "instrument": instrument, "measure": measure},
+        depends_on=deps,
+    )
+
+
+def test_a_lookup_then_calculation_plan_compiles() -> None:
+    compiled = compile_plan(
+        [_resolve("find"), _measure("dv01", "find", "dv01", "find")], registry=REGISTRY
+    )
+    assert [c.step.key for c in compiled.steps] == ["find", "dv01"]
+    assert compiled.steps[1].depth == 2
+
+
+def test_steps_keep_the_plans_order_unless_they_must_wait() -> None:
+    """Answer parts follow these positions, so a one-step part written
+    second must not jump ahead of a lookup-then-calculate part written
+    first; a step written before what it waits for still moves after it."""
+    compiled = compile_plan(
+        [
+            _resolve("find"),
+            _measure("dv01", "find", "dv01", "find"),
+            _retrieve("other"),
+            _retrieve("early", "late"),
+            _retrieve("late"),
+        ],
+        registry=REGISTRY,
+    )
+    assert [c.step.key for c in compiled.steps] == ["find", "dv01", "other", "late", "early"]
+    assert [c.position for c in compiled.steps] == [0, 1, 2, 3, 4]
+
+
+def test_a_step_reading_a_result_it_does_not_wait_for_is_rejected() -> None:
+    """calculate_metric names the lookup step whose result it reads; that
+    step must be one of its dependencies, or it could run before it."""
+    assert (
+        _reason([_resolve("find"), _measure("dv01", "find", "dv01")])
+        == plan_module.OPERATOR_INPUT_INVALID
+    )
+
+
+def test_a_value_outside_an_operators_fixed_choices_is_rejected() -> None:
+    assert (
+        _reason([_resolve("find"), _measure("pe", "find", "price_to_earnings", "find")])
+        == plan_module.OPERATOR_INPUT_INVALID
+    )
+    compare = PlanStep(
+        key="cmp", operator_id="compare_series", operator_version=1,
+        inputs={"question": "q", "left": "UK 10Y Gilt", "right": "US 10Y Treasury",
+                "days": "7"},
+    )
+    assert _reason([compare]) == plan_module.OPERATOR_INPUT_INVALID
+    ok = dataclasses.replace(compare, inputs={**compare.inputs, "days": "365"})
+    assert len(compile_plan([ok], registry=REGISTRY).steps) == 1

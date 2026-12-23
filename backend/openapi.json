@@ -3052,6 +3052,17 @@
           "limits": {
             "$ref": "#/components/schemas/RunLimitsOut"
           },
+          "plan_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Source"
+          },
           "question": {
             "title": "Question",
             "type": "string"

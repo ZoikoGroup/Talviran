@@ -232,3 +232,87 @@ async def find_equity_in_text(session: AsyncSession, text: str) -> EquityResolut
         return EquityResolution(ResolutionStatus.MULTIPLE)
     mention = sorted(shared)[0]
     return await _decide(session, matched, mention=mention)
+
+
+@dataclass(frozen=True)
+class IdentifiedInstrument:
+    instrument_id: uuid.UUID
+    name: str
+    instrument_type: str
+    currency_code: str
+    #: How it was matched, e.g. "ISIN GB0032452392" or "NASDAQ:AAPL".
+    matched_on: str
+
+
+@dataclass(frozen=True)
+class IdentifierResolution:
+    status: ResolutionStatus
+    instrument: IdentifiedInstrument | None = None
+    #: Names of the listings an ambiguous identifier matched.
+    candidates: tuple[str, ...] = ()
+
+
+async def resolve_identifier(session: AsyncSession, raw: str) -> IdentifierResolution:
+    """Any one instrument from an exact identifier: an ISIN or CUSIP, an
+    equity ticker (as resolve_equity_symbol reads it), or the instrument's
+    exact name ("4¼% Treasury Stock 2036", case and spacing aside). Used
+    by research-run steps, which receive an identifier rather than a
+    sentence. Never fuzzy: anything else is UNRESOLVED, and one identifier
+    matching two instruments is AMBIGUOUS, never a guess."""
+    key = _normalize(raw)
+    if not key:
+        return IdentifierResolution(ResolutionStatus.UNRESOLVED)
+
+    rows = (
+        await session.execute(
+            select(Instrument, InstrumentAlias.alias_type, InstrumentAlias.alias_value)
+            .join(InstrumentAlias, InstrumentAlias.instrument_id == Instrument.id)
+            .where(
+                InstrumentAlias.alias_type.in_(("ISIN", "CUSIP")),
+                InstrumentAlias.alias_value == key,
+            )
+        )
+    ).all()
+    by_id = {row[0].id: row for row in rows}
+    if len(by_id) == 1:
+        instrument, alias_type, alias_value = next(iter(by_id.values()))
+        return _identified(instrument, f"{alias_type} {alias_value}")
+    if len(by_id) > 1:
+        return IdentifierResolution(
+            ResolutionStatus.AMBIGUOUS, candidates=tuple(r[0].name for r in by_id.values())
+        )
+
+    equity = await resolve_equity_symbol(session, raw)
+    if equity.resolved is not None:
+        return _identified(equity.resolved.instrument, equity.resolved.ticker)
+    if equity.status == ResolutionStatus.AMBIGUOUS:
+        return IdentifierResolution(
+            ResolutionStatus.AMBIGUOUS, candidates=tuple(c.ticker for c in equity.candidates)
+        )
+
+    wanted = " ".join(raw.split()).lower()
+    named = [
+        i
+        for i in (await session.execute(select(Instrument))).scalars()
+        if " ".join(i.name.split()).lower() == wanted
+    ]
+    if len(named) == 1:
+        return _identified(named[0], "name")
+    if len(named) > 1:
+        return IdentifierResolution(
+            ResolutionStatus.AMBIGUOUS, candidates=tuple(i.name for i in named)
+        )
+    return IdentifierResolution(ResolutionStatus.UNRESOLVED)
+
+
+def _identified(instrument: Instrument, matched_on: str) -> IdentifierResolution:
+    return IdentifierResolution(
+        ResolutionStatus.RESOLVED,
+        IdentifiedInstrument(
+            instrument_id=instrument.id,
+            name=instrument.name,
+            instrument_type=instrument.instrument_type,
+            currency_code=instrument.currency_code,
+            matched_on=matched_on,
+        ),
+    )

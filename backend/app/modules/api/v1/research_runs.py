@@ -22,6 +22,7 @@ from fastapi import APIRouter, Header, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.errors import ErrorCode, TalvrinAPIError
 from app.modules.api.v1.deps import DekDep, IdentityDep, SessionDep
 from app.modules.evidence.service import WITHHELD_FROM_DISPLAY
@@ -67,6 +68,9 @@ class ResearchRunOut(BaseModel):
     state: str
     reason_code: str | None
     question: str
+    #: DETERMINISTIC, SUPPLIED, MODEL or MODEL_REPAIRED; null until the
+    #: worker has planned a run created with model planning on.
+    plan_source: str | None = None
     limits: RunLimitsOut
     steps: list[RunStepOut]
     last_event_seq: int
@@ -145,6 +149,7 @@ async def _run_out(db: AsyncSession, run: runs.ResearchRun, *, dek: bytes) -> Re
         state=run.state,
         reason_code=run.reason_code,
         question=run.question(dek=dek),
+        plan_source=await runs.plan_source(db, run_id=run.id),
         limits=RunLimitsOut(
             profile=run.limits_profile,
             max_concurrency=run.max_concurrency,
@@ -196,6 +201,8 @@ async def create_research_run(
             question=body.question,
             dek=dek,
             idempotency_key=idempotency_key,
+            # The worker plans it, so this request never waits on a model.
+            defer_planning=get_settings().research_run_model_planning,
         )
         out = await _run_out(db, run, dek=dek)
         await db.commit()

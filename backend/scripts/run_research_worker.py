@@ -25,7 +25,9 @@ every sweep walks every account looking for its next queued job.
 
 It also drives research runs (plan item 2.1, app/modules/research/runs/):
 every QUEUED or RUNNING run is stepped until none of its steps can start
-(executor.drive_run), so runs need no separate process.
+(executor.drive_run), so runs need no separate process. A run created with
+model planning on waits RECEIVED and is planned here first
+(runs/planning.py).
 
 Run once (a cron target):
 
@@ -47,12 +49,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session_factory
 from app.core.http_client import get_http_client
+from app.modules.ai_gateway.gateway import configured_api_keys
 from app.modules.api.v1.research import compose_and_persist_research_answer
 from app.modules.identity.models import Account, Principal
 from app.modules.identity.service import apply_rls_context
 from app.modules.research import jobs_service
 from app.modules.research.keys import get_key_wrapper
 from app.modules.research.runs import executor as runs_executor
+from app.modules.research.runs import planning as runs_planning
 from app.modules.research.runs import service as runs_service
 from app.modules.research.service import account_dek
 
@@ -170,6 +174,18 @@ async def _sweep_runs(
         if run is None:
             continue
         try:
+            if run.state == runs_service.RECEIVED:
+                # Created with defer_planning: plan it first (a model-
+                # proposed plan when usable, else the deterministic one).
+                await runs_planning.plan_received_run(
+                    session,
+                    run_id=run_id,
+                    account_id=account_id,
+                    principal_id=run.principal_id,
+                    dek=dek,
+                    http=get_http_client(),
+                    api_keys=configured_api_keys(),
+                )
             attempts += await runs_executor.drive_run(
                 session,
                 run_id=run_id,

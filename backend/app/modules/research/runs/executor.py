@@ -25,7 +25,9 @@ _reconcile, run under the lock before every claim:
   (DEPENDENCY_FAILED) when a required one failed;
 - a READY step whose cost no longer fits the budget is BLOCKED
   (BUDGET_EXCEEDED): the budget only ever shrinks, so it never would.
-- once every step is finished, the run is published (see _finalize).
+- once every step is finished, the run gets its one repair pass if a
+  step failed for a reason a second try could cure (see _repair), and is
+  otherwise published (see _finalize).
 
 Limits are enforced at claim time from the run row, which was fixed from
 the server's limits profile when the run was created: no request or plan
@@ -51,10 +53,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.identity.service import apply_rls_context
 from app.modules.research.runs import service as runs
 from app.modules.research.runs.operators import (
+    ANSWER_OPERATORS,
+    INSTRUMENT_AMBIGUOUS,
+    INSTRUMENT_NOT_FOUND,
     OPERATORS,
     PART_ANSWERED,
     PART_NO_EVIDENCE,
-    RETRIEVE_EVIDENCE,
+    SHOCK_VALUE_INVALID,
     VALIDATE_PUBLICATION,
     OperatorContext,
     OperatorFailed,
@@ -62,6 +67,7 @@ from app.modules.research.runs.operators import (
     check_parts,
 )
 from app.modules.research.runs.plan import STANDARD_LIMITS
+from app.modules.research.runs.transcript import write_transcript
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +78,7 @@ LEASE_EXPIRED = "LEASE_EXPIRED"
 RETRIES_EXHAUSTED = "RETRIES_EXHAUSTED"
 OPERATOR_ERROR = "OPERATOR_ERROR"
 OPERATOR_TIMEOUT = "OPERATOR_TIMEOUT"
+TRANSIENT_ERROR = "TRANSIENT_ERROR"
 NO_VALID_RESULT = "NO_VALID_RESULT"
 RESULT_SCHEMA_VERSION = 1
 
@@ -104,6 +111,10 @@ async def claim_step(
     its concurrency limit. Does not commit."""
     run = await runs.lock_run(session, run_id=run_id)
     if run is None or run.state in runs.TERMINAL_STATES:
+        return None
+    if run.state in (runs.RECEIVED, runs.PLANNED):
+        # Not planned yet (planning.plan_received_run does that): with no
+        # steps, reconciling would wrongly finish the run.
         return None
     if run.state == runs.QUEUED:
         await session.execute(
@@ -171,7 +182,7 @@ async def claim_step(
         dep_task = by_key[dep]
         if dep_task.state == runs.TASK_SUCCEEDED:
             output = dep_task.output(dek=dek, conversation_id=run.conversation_id)
-            if output is not None and dep_task.operator_id == RETRIEVE_EVIDENCE:
+            if output is not None:
                 upstream[dep] = output
     assert run.deadline_at is not None
     return Claim(
@@ -264,9 +275,91 @@ async def _reconcile(
 
     tasks = await runs.list_tasks(session, run_id=run.id)
     if all(t.state in runs.TASK_TERMINAL for t in tasks):
+        if await _repair(session, run=run, tasks=tasks):
+            return await runs.list_tasks(session, run_id=run.id)
         await _finalize(session, run=run, dek=dek)
         return None
     return tasks
+
+
+#: Failures a second try could cure: time ran out, the worker lost its
+#: lease, or a transient error outlasted the step's retries. A step that
+#: failed deterministically (an identifier not found, an operator bug) would
+#: fail the same way again, so it is never repaired.
+REPAIRABLE_REASONS = frozenset({
+    RETRIES_EXHAUSTED, LEASE_EXPIRED, OPERATOR_TIMEOUT, TRANSIENT_ERROR,
+})
+
+
+async def _repair(
+    session: AsyncSession, *, run: runs.ResearchRun, tasks: list[runs.RunTask]
+) -> bool:
+    """The run's one repair pass (TAL-GAP-002 §3: "one repair pass may
+    return failed tasks to RUNNING within the original budget"; V09).
+
+    Once every step has finished, inside the deadline, and only once per
+    run: each step that FAILED for a REPAIRABLE_REASONS reason gets one
+    more attempt (READY, max_attempts raised by one), and every step that
+    waits on it, directly or not, goes back to PENDING: those it blocked,
+    and the validation step that already checked without it. Steps that
+    succeeded otherwise keep their results.
+
+    Only if the remaining budget covers one attempt of every repaired step:
+    the budget is never raised, and a repair that could not run would only
+    turn the real reason (retries used up) into BUDGET_EXCEEDED. Returns
+    whether a repair started. Does not commit."""
+    failed = [
+        t for t in tasks
+        if t.state == runs.TASK_FAILED and t.reason_code in REPAIRABLE_REASONS
+    ]
+    if not failed or await runs.has_event(session, run_id=run.id, kind="RUN_REPAIR_STARTED"):
+        return False
+    if sum(t.cost_units for t in failed) > run.budget_units - run.budget_used:
+        return False
+
+    repaired = {t.task_key for t in failed}
+    waiting: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for task in tasks:
+            if task.task_key in repaired or task.task_key in waiting:
+                continue
+            if not repaired.union(waiting).intersection(task.depends_on):
+                continue
+            blocked = task.state == runs.TASK_BLOCKED and task.reason_code == DEPENDENCY_FAILED
+            rechecks = task.state == runs.TASK_SUCCEEDED and task.dependencies_optional
+            if blocked or rechecks:
+                waiting.add(task.task_key)
+                changed = True
+
+    await runs.append_event(
+        session, run_id=run.id, kind="RUN_REPAIR_STARTED",
+        detail={"steps": sorted(repaired), "waiting": sorted(waiting)},
+    )
+    for task in failed:
+        await session.execute(
+            text(
+                "UPDATE research.research_run_task SET max_attempts = attempts + 1, "
+                "finished_at = NULL WHERE id = :id"
+            ),
+            {"id": task.id},
+        )
+        await runs.set_task_state(
+            session, task=task, state=runs.TASK_READY, reason_code=None,
+            event_kind="STEP_REPAIR_SCHEDULED",
+        )
+    for task in tasks:
+        if task.task_key in waiting:
+            await session.execute(
+                text("UPDATE research.research_run_task SET finished_at = NULL WHERE id = :id"),
+                {"id": task.id},
+            )
+            await runs.set_task_state(
+                session, task=task, state=runs.TASK_PENDING, reason_code=None,
+                event_kind="STEP_PENDING",
+            )
+    return True
 
 
 async def _finalize(session: AsyncSession, *, run: runs.ResearchRun, dek: bytes) -> None:
@@ -282,7 +375,8 @@ async def _finalize(session: AsyncSession, *, run: runs.ResearchRun, dek: bytes)
     FAILED     nothing publishable (NO_VALID_RESULT), or every step failed.
     """
     tasks = await runs.list_tasks(session, run_id=run.id)
-    retrieve = [t for t in tasks if t.operator_id == RETRIEVE_EVIDENCE]
+    by_key = {t.task_key: t for t in tasks}
+    retrieve = [t for t in tasks if t.operator_id in ANSWER_OPERATORS]
     outputs = {
         t.task_key: out
         for t in retrieve
@@ -299,6 +393,8 @@ async def _finalize(session: AsyncSession, *, run: runs.ResearchRun, dek: bytes)
         if disposition is None:
             part["outcome"] = "NOT_COMPLETED"
             part["reason_code"] = task.reason_code
+            if task.reason_code == DEPENDENCY_FAILED:
+                part["upstream_reason_code"] = _root_failure(task, by_key)
         else:
             part["outcome"] = disposition
             if disposition in (PART_ANSWERED, PART_NO_EVIDENCE):
@@ -331,6 +427,16 @@ async def _finalize(session: AsyncSession, *, run: runs.ResearchRun, dek: bytes)
     else:
         state, reason = runs.PARTIAL, None
 
+    await write_transcript(
+        session,
+        account_id=run.account_id,
+        conversation_id=run.conversation_id,
+        question=run.question(dek=dek),
+        parts=parts,
+        limitation_text={p["step"]: _part_unavailable_text(p) for p in parts},
+        dek=dek,
+    )
+
     result = None
     if state != runs.FAILED:
         result = runs.encrypt_json(
@@ -357,6 +463,58 @@ async def _finalize(session: AsyncSession, *, run: runs.ResearchRun, dek: bytes)
     )
 
 
+_NOT_COMPLETED_REASONS = {
+    DEADLINE_EXCEEDED: "the research run reached its time limit first",
+    BUDGET_EXCEEDED: "the research run's cost budget ran out first",
+    DEPENDENCY_FAILED: "a step it depends on failed",
+    INSTRUMENT_NOT_FOUND: "the instrument it names was not found in Talvrin's coverage",
+    INSTRUMENT_AMBIGUOUS: (
+        "the instrument it names matches more than one listing; ask again with its "
+        "exchange-qualified ticker or ISIN"
+    ),
+    SHOCK_VALUE_INVALID: "the size of the change it asks about is not a number",
+}
+
+
+def _root_failure(task: runs.RunTask, by_key: dict[str, runs.RunTask]) -> str | None:
+    """Why a step was skipped: the reason of the first dependency, followed
+    back through skipped steps, that actually failed or was stopped."""
+    seen: set[str] = set()
+    current = task
+    while current.task_key not in seen:
+        seen.add(current.task_key)
+        failed = [
+            by_key[d]
+            for d in current.depends_on
+            if d in by_key and by_key[d].state in runs.TASK_TERMINAL - {runs.TASK_SUCCEEDED}
+        ]
+        if not failed:
+            return None
+        if failed[0].reason_code != DEPENDENCY_FAILED:
+            return failed[0].reason_code
+        current = failed[0]
+    return None
+
+
+def _part_unavailable_text(part: dict[str, Any]) -> str:
+    """What the chat shows for a part that has no answer to show. The part's
+    question is already in the message heading."""
+    outcome = part["outcome"]
+    if outcome == "WITHHELD":
+        return "Not shown: a source no longer allows its data to be displayed."
+    if outcome == "UNCITED":
+        return "Not shown: the answer did not cite its source."
+    code = part.get("upstream_reason_code") or part.get("reason_code") or ""
+    reason = _NOT_COMPLETED_REASONS.get(code)
+    if reason is None:
+        reason = (
+            "a step it depends on failed"
+            if part.get("reason_code") == DEPENDENCY_FAILED
+            else "this step failed, including its retries"
+        )
+    return f"Not answered: {reason}. Ask this part again on its own to retry it."
+
+
 def _limitation_text(part: dict[str, Any]) -> str:
     q = part["question"]
     outcome = part["outcome"]
@@ -366,7 +524,7 @@ def _limitation_text(part: dict[str, Any]) -> str:
         return f'"{q}": not shown, because a source no longer allows its data to be displayed.'
     if outcome == "UNCITED":
         return f'"{q}": not shown, because the answer did not cite its source.'
-    reason = part.get("reason_code") or "not completed"
+    reason = part.get("upstream_reason_code") or part.get("reason_code") or "not completed"
     return f'"{q}": not answered ({reason}).'
 
 
@@ -464,11 +622,11 @@ async def execute_claim(
     except TimeoutError:
         transient, reason = True, OPERATOR_TIMEOUT
     except (TransientOperatorError, OperationalError, httpx.TransportError):
-        transient, reason = True, "TRANSIENT_ERROR"
+        transient, reason = True, TRANSIENT_ERROR
     except OperatorFailed as exc:
         transient, reason = False, exc.reason_code
     except DBAPIError:
-        transient, reason = True, "TRANSIENT_ERROR"
+        transient, reason = True, TRANSIENT_ERROR
     except Exception:  # noqa: BLE001 - one bad step must not crash the worker
         logger.exception("research run %s step %s failed", claim.run_id, claim.task_key)
         transient, reason = False, OPERATOR_ERROR
@@ -521,7 +679,9 @@ __all__ = [
     "NO_VALID_RESULT",
     "OPERATOR_ERROR",
     "OPERATOR_TIMEOUT",
+    "REPAIRABLE_REASONS",
     "RETRIES_EXHAUSTED",
+    "TRANSIENT_ERROR",
     "Claim",
     "claim_step",
     "complete_step",

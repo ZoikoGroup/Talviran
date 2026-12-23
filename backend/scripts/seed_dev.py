@@ -463,6 +463,18 @@ async def seed() -> None:
                 "Product+Methodology sign-off."
             ),
         )
+        await _seed_calculation_specification(
+            session,
+            code="gilt_yield_shock_v1",
+            version="1",
+            description=(
+                "SCENARIO (conditional, never an observation): a conventional gilt "
+                "repriced with the DMO price/yield formula after a typed yield shock "
+                "(add bp/pct, set pct, multiply x), with duration and convexity "
+                "estimates labelled as approximations. TAL-GAP-002 section 8. DRAFT "
+                "until its golden gate passes (scripts.approve_calculation_spec)."
+            ),
+        )
         await session.commit()
     print("Seed complete.")
 

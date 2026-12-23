@@ -56,6 +56,7 @@ from app.modules.calculation.models import (
     CalculationResult,
     CalculationSpecification,
 )
+from app.modules.calculation.pipeline import gilt_yield_shock_scenario
 from app.modules.calculation.pipeline.curve_pricing import METRIC_MODEL_IMPLIED_CLEAN_PRICE
 from app.modules.calculation.pipeline.gilt_holding_period_return_pricing import (
     HoldingPeriodReturnComputed,
@@ -73,6 +74,7 @@ from app.modules.calculation.pipeline.treasury_risk_metrics_pricing import (
     METRIC_TREASURY_RISK_METRICS,
 )
 from app.modules.calculation.queries import latest_calculation_result
+from app.modules.calculation.specs.gilt_yield_shock_v1 import implementation as gilt_yield_shock
 from app.modules.evidence.embeddings.gemini_client import GeminiEmbeddingError
 from app.modules.evidence.models import (
     CitationLocator,
@@ -85,6 +87,8 @@ from app.modules.evidence.models import (
 )
 from app.modules.evidence.pipeline.embed import search_scored_chunks_by_semantic_query
 from app.modules.evidence.queries import search_chunks_by_text
+from app.modules.market import benchmark_service, series_service
+from app.modules.market.benchmark_service import format_benchmark_value
 from app.modules.market.change_detection import DetectedChange, NoChangeDetected, detect_change
 from app.modules.market.conflicts import describe_conflict, open_conflicts
 from app.modules.market.freshness import STATE_CURRENT, compute_freshness
@@ -2371,6 +2375,41 @@ def _default_reply(query: str) -> ResearchAnswer:
     )
 
 
+async def _gilt_risk_results(
+    session: AsyncSession, instrument_id: uuid.UUID
+) -> tuple[CalculationResult | None, CalculationResult | None]:
+    """(market-price risk metrics, model-estimate risk metrics) for a gilt,
+    each None when its source may not be displayed or it doesn't exist.
+
+    Duration/DV01 from an observed market price wins only when it is at
+    least as recent as the model estimate - a months-old market-price
+    figure is not better than today's model one (decided 2026-12-08: gilts
+    show the labelled model estimate until a gilt price licence). When the
+    market one loses, it comes back as None. One rule for the chat's gilt
+    answer and the research-run calculate_metric step."""
+    risk_metrics_result = None
+    if await _display_allowed(session, "talvrin.gilt-risk-metrics"):
+        risk_metrics_result = await latest_calculation_result(
+            session, subject_id=instrument_id, metric_id=METRIC_GILT_RISK_METRICS
+        )
+    model_risk_result = None
+    if await _display_allowed(session, "boe.yield-curve"):
+        model_risk_result = await latest_calculation_result(
+            session, subject_id=instrument_id, metric_id=METRIC_GILT_MODEL_RISK_METRICS
+        )
+    if (
+        risk_metrics_result is not None
+        and model_risk_result is not None
+        and (
+            model_risk_result.as_of_date > risk_metrics_result.as_of_date
+            or risk_metrics_result.value["outputs"]["calculation_status"]
+            not in ("OK", "EX_DIVIDEND")
+        )
+    ):
+        risk_metrics_result = None
+    return risk_metrics_result, model_risk_result
+
+
 async def _display_allowed(session: AsyncSession, rights_profile_code: str) -> bool:
     profile_id = (
         await session.execute(
@@ -2635,30 +2674,7 @@ async def _gilt_reference_reply(
                 )
             )
 
-    risk_metrics_result = None
-    if await _display_allowed(session, "talvrin.gilt-risk-metrics"):
-        risk_metrics_result = await latest_calculation_result(
-            session, subject_id=instrument.id, metric_id=METRIC_GILT_RISK_METRICS
-        )
-    model_risk_result = None
-    if await _display_allowed(session, "boe.yield-curve"):
-        model_risk_result = await latest_calculation_result(
-            session, subject_id=instrument.id, metric_id=METRIC_GILT_MODEL_RISK_METRICS
-        )
-    # Duration/DV01 from an observed market price wins only when it is at
-    # least as recent as the model estimate - a months-old market-price
-    # figure is not better than today's model one (decided 2026-12-08:
-    # gilts show the labelled model estimate until a gilt price licence).
-    if (
-        risk_metrics_result is not None
-        and model_risk_result is not None
-        and (
-            model_risk_result.as_of_date > risk_metrics_result.as_of_date
-            or risk_metrics_result.value["outputs"]["calculation_status"]
-            not in ("OK", "EX_DIVIDEND")
-        )
-    ):
-        risk_metrics_result = None
+    risk_metrics_result, model_risk_result = await _gilt_risk_results(session, instrument.id)
     if risk_metrics_result is None and model_risk_result is not None:
         model_outputs = model_risk_result.value["outputs"]
         rows.append(("Yield (model estimate)", f"{Decimal(model_outputs['yield_pct']):.3f}%"))
@@ -4326,6 +4342,92 @@ _SCENARIO_PATTERN = re.compile(
     re.I | re.S,
 )
 _SCENARIO_SIZE_PATTERN = re.compile(r"[+-]?\d+(?:\.\d+)?\s*(?:bp|bps|basis\s+points?)\b", re.I)
+# A yield shock stated in a question (plan item 2.2): "what if ... rose 50
+# bp", "suppose yields fell by 0.25 percentage points", "if its yield were
+# 6%", "what if yields doubled". Only the wording below counts; a coupon
+# such as "4 1/4%" is never read as a yield.
+_SHOCK_CUE = re.compile(
+    r"\b(?:what\s+if|if|suppose|supposing|assum(?:e|ing)|scenario|shock(?:ed|s)?|stress)\b",
+    re.I,
+)
+_RISE = r"rose|rises?|rising|risen|up|increase[sd]?|increasing|higher|climb(?:s|ed)?|jump(?:s|ed)?"
+_FALL = (
+    r"fell|falls?|falling|fallen|down|decrease[sd]?|decreasing|lower|drop(?:s|ped)?|"
+    r"declin(?:e|es|ed)"
+)
+_SHOCK_UNIT = (
+    r"(?P<unit>bps?|basis\s+points?|percentage\s+points?|pp|%|per\s*cent|percent)?"
+)
+_SHOCK_MOVE = re.compile(
+    rf"\b(?P<dir>{_RISE}|{_FALL})\s+(?:by\s+)?(?:another\s+|a\s+further\s+)?"
+    rf"(?P<num>\d+(?:\.\d+)?)\s*{_SHOCK_UNIT}(?![\w%])",
+    re.I,
+)
+_SHOCK_SIGNED = re.compile(
+    r"(?<![\w.])(?P<num>[+-]\d+(?:\.\d+)?)\s*(?P<unit>bps?|basis\s+points?|percentage\s+points?|pp)\b",
+    re.I,
+)
+_SHOCK_SET = re.compile(
+    r"\byields?\s+(?:of|at|to|were|was|is|became|hit|reach(?:ed|es)?|went\s+to|moved\s+to)\s+"
+    r"(?P<num>\d+(?:\.\d+)?)\s*(?P<unit>%|per\s*cent|percent)?(?![\w%])",
+    re.I,
+)
+_SHOCK_FACTOR = re.compile(
+    r"\byields?\s+(?P<word>doubled?|halved?|tripled?)\b|"
+    r"\b(?P<word2>doubl|halv|tripl)(?:e|es|ed|ing)\s+(?:the\s+|its\s+)?yields?\b",
+    re.I,
+)
+_FACTORS = {"doubl": Decimal(2), "halv": Decimal("0.5"), "tripl": Decimal(3)}
+
+
+def _shock_unit(raw: str | None, *, setting: bool) -> str | None:
+    """bp / pct, or None when the unit is missing or ambiguous. A bare "%"
+    on a move ("rose 1%") could mean a percentage point or 1% of the yield,
+    so it is ambiguous; on a level ("a yield of 6%") it is plain."""
+    unit = (raw or "").lower().replace(" ", "")
+    if unit in ("bp", "bps", "basispoint", "basispoints"):
+        return None if setting else gilt_yield_shock.UNIT_BP
+    if unit in ("percentagepoint", "percentagepoints", "pp"):
+        return None if setting else gilt_yield_shock.UNIT_PCT
+    if unit in ("%", "percent"):
+        return gilt_yield_shock.UNIT_PCT if setting else None
+    return None
+
+
+def parse_yield_shock(text: str) -> gilt_yield_shock.YieldShock | None:
+    """The yield shock a question states, or None if it states none. A move
+    with no unit, or a bare "%", comes back with unit None: the scenario
+    then says it needs a unit, rather than guessing one."""
+    if not _SHOCK_CUE.search(text):
+        return None
+    if (m := _SHOCK_SIGNED.search(text)) is not None:
+        return gilt_yield_shock.YieldShock(
+            gilt_yield_shock.OPERATION_ADD, Decimal(m["num"]),
+            _shock_unit(m["unit"], setting=False),
+        )
+    if (m := _SHOCK_MOVE.search(text)) is not None and re.search(
+        r"\byields?\b|\brates?\b", text, re.I
+    ):
+        size = Decimal(m["num"])
+        falling = re.fullmatch(_FALL, m["dir"], re.I) is not None
+        return gilt_yield_shock.YieldShock(
+            gilt_yield_shock.OPERATION_ADD, -size if falling else size,
+            _shock_unit(m["unit"], setting=False),
+        )
+    if (m := _SHOCK_SET.search(text)) is not None:
+        return gilt_yield_shock.YieldShock(
+            gilt_yield_shock.OPERATION_SET, Decimal(m["num"]),
+            _shock_unit(m["unit"], setting=True),
+        )
+    if (m := _SHOCK_FACTOR.search(text)) is not None:
+        word = (m["word"] or m["word2"]).lower()
+        factor = next(v for k, v in _FACTORS.items() if word.startswith(k))
+        return gilt_yield_shock.YieldShock(
+            gilt_yield_shock.OPERATION_MULTIPLY, factor, gilt_yield_shock.UNIT_FACTOR
+        )
+    return None
+
+
 _FUNDAMENTAL_TERMS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("P/E ratio", re.compile(r"\bp\s*/\s*e\b|\bpe\s+ratio\b|price[\s-]+to[\s-]+earnings", re.I)),
     ("earnings per share", re.compile(r"\beps\b|earnings\s+per\s+share", re.I)),
@@ -4380,8 +4482,9 @@ def _unanswered_parts(query_text: str, answer: ResearchAnswer) -> tuple[str, ...
         size = _SCENARIO_SIZE_PATTERN.search(query_text)
         move = f"a {size.group(0).strip()} move" if size else "the scenario you describe"
         parts.append(
-            f"The effect of {move} is not calculated: Talvrin does not run scenario "
-            "calculations yet, so this answer shows current data only."
+            f"The effect of {move} is not calculated here: Talvrin runs yield scenarios "
+            "for a named UK gilt - for example \"what if the 4 1/4% 2036 gilt's yield "
+            "rose 50 bp?\" - so this answer shows current data only."
         )
 
     fundamentals = [
@@ -4715,6 +4818,12 @@ async def _dispatch_answer(
         # names an ISIN and the word "gilt", and those branches only ever
         # show current reference facts, never a two-date return.
         answer = await _holding_period_return_reply(session, query_text)
+    elif (shock := parse_yield_shock(query_text)) is not None and (
+        _mentions_gilt(query_text) or _mentioned_isin(query_text) is not None
+    ) and not _mentions_treasury(query_text):
+        # A stated yield shock on a named gilt (plan item 2.2). Checked
+        # before the gilt and ISIN branches, which only show current data.
+        answer = await _chat_scenario_reply(session, query_text, shock)
     elif _SPREAD_TRIGGER_PATTERN.search(query_text) and (
         _mentions_treasury(query_text) or _mentions_gilt(query_text)
     ):
@@ -4888,6 +4997,502 @@ async def assemble_research_answer(
 
     unanswered = _unanswered_parts(query_text, answer)
     return dataclasses.replace(answer, unanswered=unanswered) if unanswered else answer
+
+
+# ------------------------------------------------- research-run step answers
+#
+# Answers for research-run steps (research/runs/operators.py) that work on an
+# already-resolved subject rather than free text. Built from the same facts
+# and calculation results as the chat answers, with an evidence bundle, and
+# gated through the PDP like assemble_research_answer.
+
+#: Risk measures a calculate_metric step may ask for, and their labels.
+RISK_MEASURES: dict[str, str] = {
+    "yield": "Yield to maturity",
+    "modified_duration": "Modified duration",
+    "macaulay_duration": "Macaulay duration",
+    "dv01": "DV01",
+    "convexity": "Convexity",
+}
+_RISK_OUTPUT_KEYS = {
+    "yield": "yield_pct",
+    "modified_duration": "modified_duration",
+    "macaulay_duration": "macaulay_duration",
+    "dv01": "dv01",
+    "convexity": "convexity",
+}
+#: The market-price gilt metrics (TAL-FI-GILT-001) name their outputs
+#: "<measure>_full" and carry no yield.
+_GILT_MARKET_OUTPUT_KEYS = {
+    "modified_duration": "modified_duration_full",
+    "macaulay_duration": "macaulay_duration_full",
+    "dv01": "dv01_full",
+    "convexity": "convexity_full",
+}
+
+
+def _format_measure(measure: str, value: Decimal, currency_code: str) -> str:
+    if measure == "yield":
+        return f"{value:.3f}%"
+    if measure in ("modified_duration", "macaulay_duration"):
+        return f"{value:.2f} yrs"
+    if measure == "dv01":
+        if currency_code == "GBP":
+            return f"£{value:.4f} per £100 nominal"
+        return f"${value:.4f} per $100 face"
+    return f"{value:.2f} yr²"
+
+
+async def _gated(
+    session: AsyncSession,
+    answer: ResearchAnswer,
+    *,
+    principal_id: uuid.UUID | None,
+    account_id: uuid.UUID | None,
+) -> ResearchAnswer:
+    permitted = await _pdp_permits(
+        session,
+        principal_id=principal_id,
+        account_id=account_id,
+        requested_output_type=answer.allowed_output_type,
+    )
+    return answer if permitted else _POLICY_BLOCKED_REPLY
+
+
+def _step_no_data(text: str) -> ResearchAnswer:
+    return ResearchAnswer(
+        text=text,
+        facts=None,
+        citations=[],
+        note=None,
+        allowed_output_type=AllowedOutputType.NEUTRAL_EDUCATION,
+        evidence_bundle_id=None,
+    )
+
+
+async def instrument_measure_answer(
+    session: AsyncSession,
+    *,
+    instrument_id: uuid.UUID,
+    measure: str,
+    principal_id: uuid.UUID | None,
+    account_id: uuid.UUID | None,
+) -> ResearchAnswer:
+    """One risk measure (RISK_MEASURES) for one gilt or US Treasury, from
+    its latest calculation result. Gilts follow the chat's rule
+    (_gilt_risk_results): the market-price figure when it is current,
+    otherwise the labelled model estimate. Nothing is computed here; a
+    bond with no result says so."""
+    label = RISK_MEASURES[measure]
+    instrument = await session.get(Instrument, instrument_id)
+    if instrument is None:
+        return _step_no_data(f"No {label.lower()} is available: the instrument was not found.")
+    name = instrument.name
+    if not instrument.instrument_type.startswith("FI_SOVEREIGN"):
+        return _step_no_data(
+            f"No {label.lower()} is available for {name}: Talvrin calculates yield, "
+            "duration and DV01 for gilts and US Treasury notes and bonds only."
+        )
+
+    now = dt.datetime.now(dt.UTC)
+    chosen: CalculationResult | None = None
+    value: str | None = None
+    estimate = False
+    citation: Citation | None = None
+    if instrument.currency_code == "GBP":
+        market, model = await _gilt_risk_results(session, instrument_id)
+        if (
+            market is not None
+            and measure in _GILT_MARKET_OUTPUT_KEYS
+            and market.value["outputs"]["calculation_status"] in ("OK", "EX_DIVIDEND")
+        ):
+            chosen, value = market, market.value["outputs"][_GILT_MARKET_OUTPUT_KEYS[measure]]
+            citation = Citation(
+                label="Calculated by Talvrin — TAL-FI-GILT-001 v1.0",
+                meta=(
+                    f"As of {market.as_of_date.isoformat()} — derived analytic, "
+                    "not a published market figure"
+                ),
+                pill="SOURCE",
+                kind="book",
+            )
+        elif model is not None:
+            chosen, value, estimate = model, model.value["outputs"][_RISK_OUTPUT_KEYS[measure]], True
+            citation = Citation(
+                label="Talvrin model estimate — duration and DV01 from the BoE-curve model price",
+                meta=(
+                    f"As of {model.as_of_date.isoformat()} — a model estimate, "
+                    "not calculated from a market price"
+                ),
+                pill="SOURCE",
+                kind="book",
+            )
+    elif await _display_allowed(session, "treasurydirect.fedinvest-prices"):
+        risk = await latest_calculation_result(
+            session, subject_id=instrument_id, metric_id=METRIC_TREASURY_RISK_METRICS
+        )
+        if risk is not None:
+            chosen, value = risk, risk.value["outputs"][_RISK_OUTPUT_KEYS[measure]]
+            citation = Citation(
+                label="Calculated by Talvrin — treasury_risk_metrics_v1",
+                meta=(
+                    f"As of {risk.as_of_date.isoformat()} — from the FedInvest price, "
+                    "Treasury price/yield formula (31 CFR 356 App. B)"
+                ),
+                pill="SOURCE",
+                kind="book",
+            )
+    if chosen is None or value is None or citation is None:
+        return await _gated(
+            session,
+            _step_no_data(
+                f"No {label.lower()} is available for {name}: Talvrin holds no current "
+                "calculation for it."
+            ),
+            principal_id=principal_id,
+            account_id=account_id,
+        )
+
+    formatted = _format_measure(measure, Decimal(str(value)), instrument.currency_code)
+    shown_label = f"{label} (model estimate)" if estimate else label
+    bundle = EvidenceBundle(
+        purpose_type="FACTUAL_EXPLANATION", knowledge_time=now, status="ASSEMBLING"
+    )
+    session.add(bundle)
+    await session.flush()
+    session.add(
+        EvidenceMember(
+            evidence_bundle_id=bundle.id, kind="CALCULATION", calculation_result_id=chosen.id
+        )
+    )
+    as_of = chosen.as_of_date.isoformat()
+    answer = ResearchAnswer(
+        # "DV01" keeps its capitals; "Modified duration" reads mid-sentence.
+        text=(
+            f"{name}: {shown_label if measure == 'dv01' else shown_label[0].lower() + shown_label[1:]}"
+            f" {formatted}, as of {as_of}."
+        ),
+        facts=FactTable(
+            title=f"{name} — {label}",
+            rows=[("Instrument", name), (shown_label, formatted), ("As of", as_of)],
+        ),
+        citations=[citation],
+        note=(
+            "A model estimate from the Bank of England curve, not from a market price."
+            if estimate
+            else None
+        ),
+        allowed_output_type=AllowedOutputType.FACTUAL_EVIDENCE,
+        evidence_bundle_id=bundle.id,
+    )
+    return await _gated(session, answer, principal_id=principal_id, account_id=account_id)
+
+
+_SCENARIO_REFUSALS = {
+    gilt_yield_shock_scenario.METHOD_UNAPPROVED: (
+        "Scenarios are not available yet: the scenario method has not passed its approval "
+        "checks."
+    ),
+    gilt_yield_shock_scenario.NO_BASELINE: (
+        "Talvrin holds no current yield and price calculation for it to start from."
+    ),
+    gilt_yield_shock_scenario.BASELINE_INCONSISTENT: (
+        "its stored calculation could not be reproduced exactly, so no scenario is run "
+        "from it."
+    ),
+    gilt_yield_shock.UNIT_AMBIGUOUS: (
+        "the change needs a unit - for example +50 bp, -0.25 percentage points, or "
+        "\"a yield of 5%\"."
+    ),
+    gilt_yield_shock.INVALID_DOMAIN: (
+        "that yield is outside what the gilt price formula can price."
+    ),
+    gilt_yield_shock.OUT_OF_RANGE: (
+        "scenarios cover a move of up to 500 bp, to a yield between -1% and 20%."
+    ),
+}
+
+
+def shock_phrase(shock: gilt_yield_shock.YieldShock) -> str:
+    """The shock in words: "rose by 50 bp", "were 6.5%", ..."""
+    value = shock.value
+    if shock.operation == gilt_yield_shock.OPERATION_ADD:
+        verb = "rose" if value >= 0 else "fell"
+        size = abs(value).normalize()
+        if shock.unit == gilt_yield_shock.UNIT_BP:
+            return f"{verb} by {size:f} bp"
+        return f"{verb} by {size:f} percentage point{'' if size == 1 else 's'}"
+    if shock.operation == gilt_yield_shock.OPERATION_SET:
+        return f"were {value.normalize():f}%"
+    return f"were {value.normalize():f} times its level"
+
+
+async def _chat_scenario_reply(
+    session: AsyncSession, query_text: str, shock: gilt_yield_shock.YieldShock
+) -> ResearchAnswer:
+    """A typed scenario question: the gilt it names (by ISIN, or by maturity
+    year narrowed by its exact name - the gilt answer's own deterministic
+    rule), then _scenario_reply. Never a guessed gilt."""
+    def ask(text: str) -> ResearchAnswer:
+        return _step_no_data(text)
+
+    if not await _display_allowed(session, "uk-dmo.gilts"):
+        return _default_reply("gilt reference facts")
+    if (isin := _mentioned_isin(query_text)) is not None:
+        resolved = await resolve_instrument_by_isin(session, isin)
+        if isinstance(resolved, UnresolvedIdentity):
+            return ask(f"I don't have {isin} in Talvrin's reference data, so I can't run a "
+                       "scenario for it.")
+        return await _scenario_reply(session, instrument_id=resolved.instrument_id, shock=shock)
+
+    year = _mentioned_year(query_text)
+    if year is None:
+        return ask("Which gilt should the scenario use? Name it by ISIN or maturity year - "
+                   "for example \"what if the 4 1/4% 2036 gilt's yield rose 50 bp?\"")
+    matches = await _gilts_maturing_in(session, year=year, now=dt.datetime.now(dt.UTC))
+    if not matches:
+        return ask(f"I don't have reconciled data for a gilt maturing in {year}.")
+    if len(matches) > 1:
+        query_normalised = _normalise_coupon_text(query_text)
+        narrowed = [
+            (inst, fact) for inst, fact in matches
+            if _normalise_coupon_text(str(fact.value["instrument_name"])) in query_normalised
+        ]
+        if len(narrowed) != 1:
+            options = []
+            for inst, fact in matches:
+                isin_for_inst = await _isin_for_instrument(session, inst.id)
+                options.append(f"{fact.value['instrument_name']} ({isin_for_inst})")
+            names = "; ".join(options)
+            return ask(f"More than one gilt matures in {year}: {names}. Which one should the "
+                       "scenario use?")
+        matches = narrowed
+    return await _scenario_reply(session, instrument_id=matches[0][0].id, shock=shock)
+
+
+async def scenario_answer(
+    session: AsyncSession,
+    *,
+    instrument_id: uuid.UUID,
+    shock: gilt_yield_shock.YieldShock,
+    principal_id: uuid.UUID | None,
+    account_id: uuid.UUID | None,
+) -> ResearchAnswer:
+    """_scenario_reply, gated through the PDP (for research-run steps; the
+    chat gates every answer once, after dispatch)."""
+    return await _gated(
+        session,
+        await _scenario_reply(session, instrument_id=instrument_id, shock=shock),
+        principal_id=principal_id,
+        account_id=account_id,
+    )
+
+
+async def _scenario_reply(
+    session: AsyncSession, *, instrument_id: uuid.UUID, shock: gilt_yield_shock.YieldShock
+) -> ResearchAnswer:
+    """A yield-shock scenario for one conventional gilt (plan item 2.2,
+    gilt_yield_shock_v1): the gilt repriced at the shocked yield, beside
+    the baseline it started from, with duration and convexity estimates
+    labelled as approximations. A conditional calculation - never a
+    forecast or a recommendation - and the baseline is never changed."""
+    instrument = await session.get(Instrument, instrument_id)
+    if instrument is None:
+        return _step_no_data("No scenario is available: the instrument was not found.")
+    name = instrument.name
+    if not (
+        instrument.instrument_type.startswith("FI_SOVEREIGN")
+        and instrument.currency_code == "GBP"
+    ):
+        return _step_no_data(
+            f"No scenario is available for {name}: yield scenarios cover UK gilts only so far."
+        )
+
+    # The baseline is the model estimate priced off the Bank of England curve
+    # (its lineage holds only the gilt's terms; the curve is one hop further),
+    # so the scenario is shown under the same check the model estimate itself
+    # is (_gilt_risk_results) - and nothing is computed or stored without it.
+    if not await _display_allowed(session, "boe.yield-curve"):
+        return _step_no_data(
+            f"No scenario is available for {name}: the curve data its starting price "
+            "comes from may not be shown."
+        )
+    outcome = await gilt_yield_shock_scenario.run_gilt_yield_shock(
+        session, instrument_id=instrument_id, shock=shock
+    )
+    if isinstance(outcome, gilt_yield_shock_scenario.ScenarioRefused):
+        reason = _SCENARIO_REFUSALS.get(outcome.reason_code, "it could not be run.")
+        text = (
+            reason
+            if outcome.reason_code == gilt_yield_shock_scenario.METHOD_UNAPPROVED
+            else f"No scenario is available for {name}: {reason}"
+        )
+        return _step_no_data(text)
+
+    scenario = await session.get(CalculationResult, outcome.calculation_result_id)
+    assert scenario is not None
+    v = scenario.value
+    out, base = v["outputs"], v["baseline"]
+    y0, y1 = Decimal(base["yield_pct"]), Decimal(out["scenario_yield_pct"])
+    p0, p1 = Decimal(out["baseline_dirty_price"]), Decimal(out["scenario_dirty_price"])
+    change, rel = Decimal(out["absolute_change"]), Decimal(out["relative_change_pct"])
+    first, second = Decimal(out["duration_estimate"]), Decimal(out["duration_convexity_estimate"])
+    as_of = base["as_of_date"]
+    estimate = bool(v.get("is_model_estimate"))
+    phrase = shock_phrase(shock)
+    direction = "rise" if change > 0 else "fall" if change < 0 else "stay"
+
+    bundle = EvidenceBundle(
+        purpose_type="FACTUAL_EXPLANATION", knowledge_time=dt.datetime.now(dt.UTC),
+        status="ASSEMBLING",
+    )
+    session.add(bundle)
+    await session.flush()
+    session.add(
+        EvidenceMember(
+            evidence_bundle_id=bundle.id, kind="CALCULATION", calculation_result_id=scenario.id
+        )
+    )
+    baseline_label = "Baseline (model estimate)" if estimate else "Baseline"
+    answer = ResearchAnswer(
+        text=(
+            f"If {name}'s yield {phrase}, from {y0:.3f}% to {y1:.3f}%, its dirty price would "
+            f"{direction} from £{p0:.2f} to £{p1:.2f} per £100 nominal "
+            f"({change:+.2f}, {rel:+.2f}%), repriced with the DMO price/yield formula. "
+            f"Duration alone would estimate {first:+.2f}; with convexity, {second:+.2f}."
+        ),
+        facts=FactTable(
+            title=f"{name} — yield scenario",
+            rows=[
+                ("Instrument", name),
+                (baseline_label, f"{y0:.3f}% yield, £{p0:.4f} dirty, as of {as_of}"),
+                ("Scenario", f"yield {phrase}"),
+                ("Scenario yield", f"{y1:.3f}%"),
+                ("Scenario dirty price", f"£{p1:.4f}"),
+                ("Change", f"{change:+.4f} ({rel:+.2f}%)"),
+                ("Duration estimate (approximation)", f"{first:+.4f}"),
+                ("Duration + convexity estimate (approximation)", f"{second:+.4f}"),
+            ],
+        ),
+        citations=[
+            Citation(
+                label="Calculated by Talvrin — gilt_yield_shock_v1 (scenario)",
+                meta=(
+                    f"Conditional calculation from the {as_of} "
+                    f"{'model estimate' if estimate else 'calculation'}; "
+                    "DMO price/yield formula"
+                ),
+                pill="SOURCE",
+                kind="book",
+            )
+        ],
+        note=" ".join(v.get("limitations", [])),
+        allowed_output_type=AllowedOutputType.CALCULATION_RESULT,
+        evidence_bundle_id=bundle.id,
+    )
+    return answer
+
+
+def _series_value_text(value: Decimal, unit: str) -> str:
+    if unit == series_service.UNIT_PRICE:
+        return f"{value:.2f}"
+    return format_benchmark_value(value, unit)
+
+
+def _series_change_text(change: Decimal, unit: str) -> str:
+    if unit == benchmark_service.UNIT_PERCENT:
+        return f"{change:+.3f} percentage points"
+    if unit == series_service.UNIT_PRICE:
+        return f"{change:+.2f}"
+    return f"{change:+.4f}"
+
+
+async def series_comparison_answer(
+    session: AsyncSession,
+    *,
+    left: str,
+    right: str,
+    days: int,
+    principal_id: uuid.UUID | None,
+    account_id: uuid.UUID | None,
+) -> ResearchAnswer:
+    """Two series side by side over the last `days`: each one's latest
+    value, its change over the window, and the gap between the two when
+    they share a unit. Keys are what series_service accepts (a benchmark
+    such as "UK 10Y Gilt", or an equity ticker). A series that is unknown,
+    not displayable or empty in the window is named as unavailable."""
+    series = await series_service.get_series(session, keys=[left, right], days=days)
+    missing = [k for k in (left, right) if series.get(k) is None]
+    if missing:
+        return await _gated(
+            session,
+            _step_no_data(
+                "No comparison is available: no data for "
+                + " or ".join(f'"{k}"' for k in missing)
+                + f" in the last {days} days."
+            ),
+            principal_id=principal_id,
+            account_id=account_id,
+        )
+    now = dt.datetime.now(dt.UTC)
+    bundle = EvidenceBundle(
+        purpose_type="FACTUAL_EXPLANATION", knowledge_time=now, status="ASSEMBLING"
+    )
+    session.add(bundle)
+    await session.flush()
+
+    rows: list[tuple[str, str]] = []
+    citations: list[Citation] = []
+    sentences: list[str] = []
+    latest: dict[str, tuple[Decimal, str]] = {}
+    for key in (left, right):
+        s = series[key]
+        assert s is not None
+        first, last = s.points[0], s.points[-1]
+        unit = s.unit
+        latest[key] = (last.value, unit)
+        value_text = _series_value_text(last.value, unit)
+        if s.currency_code and unit == series_service.UNIT_PRICE:
+            value_text = f"{value_text} {s.currency_code}"
+        rows.append((f"{key} ({last.date.isoformat()})", value_text))
+        change_text = _series_change_text(last.value - first.value, unit)
+        rows.append((f"{key} change since {first.date.isoformat()}", change_text))
+        sentences.append(
+            f"{key} was {value_text} on {last.date.isoformat()} ({change_text} since "
+            f"{first.date.isoformat()})."
+        )
+        for point in {first.fact_id, last.fact_id}:
+            if point is not None:
+                session.add(
+                    EvidenceMember(evidence_bundle_id=bundle.id, kind="FACT", accepted_fact_id=point)
+                )
+        fact = await session.get(AcceptedFact, last.fact_id) if last.fact_id else None
+        pill = (
+            compute_freshness(
+                metric_id=fact.metric_id, knowledge_time=fact.knowledge_range.lower, now=now
+            )
+            if fact is not None and fact.knowledge_range.lower is not None
+            else "SOURCE"
+        )
+        citations.append(
+            Citation(label=s.source, meta=f"Latest {last.date.isoformat()}", pill=pill, kind="link")
+        )
+
+    (lv, lu), (rv, ru) = latest[left], latest[right]
+    if lu == ru and lu != series_service.UNIT_PRICE:
+        gap = _series_change_text(lv - rv, lu).lstrip("+")
+        rows.append((f"{left} minus {right}", gap))
+        sentences.append(f"The latest {left} minus {right} is {gap}.")
+
+    answer = ResearchAnswer(
+        text=" ".join(sentences),
+        facts=FactTable(title=f"{left} and {right}, last {days} days", rows=rows),
+        citations=citations,
+        note=None,
+        allowed_output_type=AllowedOutputType.FACTUAL_EVIDENCE,
+        evidence_bundle_id=bundle.id,
+    )
+    return await _gated(session, answer, principal_id=principal_id, account_id=account_id)
 
 
 # ------------------------------------------------------------------ GET evidence
@@ -5139,6 +5744,26 @@ async def get_evidence_bundle_items(
     if bundle is None:
         return None
     return await _resolve_bundle_items(session, bundle_id)
+
+
+async def source_conflict_notices(session: AsyncSession, *, bundle_id: uuid.UUID) -> list[str]:
+    """Each open disagreement between sources behind a fact in the bundle,
+    once (market.conflicts, TAL-GAP-001 G07). Empty when nothing is
+    disputed."""
+    items = await get_evidence_bundle_items(session, bundle_id=bundle_id)
+    return list(dict.fromkeys(i.source_conflict for i in items or [] if i.source_conflict))
+
+
+async def link_bundle_to_message(
+    session: AsyncSession, *, bundle_id: uuid.UUID, message_id: uuid.UUID
+) -> None:
+    """Ties an answer's evidence bundle to the stored assistant message that
+    shows it, so GET /research/{message_id}/evidence and the export check
+    find it, and marks the bundle READY."""
+    bundle = await session.get(EvidenceBundle, bundle_id)
+    if bundle is not None:
+        bundle.research_message_id = message_id
+        bundle.status = "READY"
 
 
 async def get_evidence_for_message(

@@ -98,6 +98,14 @@ class Settings(BaseSettings):
     #: pipelines that use it need it.
     groq_api_key: SecretStr | None = None
 
+    #: Research runs (plan item 2.1): let a model propose a run's plan
+    #: (ai_gateway/plan_proposal.py, research/runs/planning.py). Off by
+    #: default: until it is switched on, every run uses the deterministic
+    #: planner, exactly as before. When on, a run is planned by the research
+    #: worker, and still falls back to the deterministic plan whenever the
+    #: model is unavailable or its plan is rejected.
+    research_run_model_planning: bool = False
+
     #: Tradeweb Market InSite (market/connectors/tradeweb_gilts/client.py) -
     #: real gilt closing prices (clean/dirty price, yield), not a
     #: model-implied estimate. A real registered account, live-verified
