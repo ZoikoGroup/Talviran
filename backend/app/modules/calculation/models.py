@@ -43,6 +43,9 @@ BASIS_OBSERVED_YIELD_DERIVED = "OBSERVED_YIELD_DERIVED"
 #: price would be P". Never an observation and never the current value of
 #: anything; always stored under its own scenario metric_id.
 BASIS_SCENARIO = "SCENARIO"
+#: A tested proposition (hypothesis_test_v1): supported, contradicted or
+#: inconclusive for its stated conditions. Never a fact, never a rating.
+BASIS_HYPOTHESIS_OUTCOME = "HYPOTHESIS_OUTCOME"
 
 
 class CalculationSpecification(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):

@@ -106,6 +106,7 @@ _CALCULATION_LABELS = {
     "GILT_TREASURY_SPREAD": "gilt-Treasury spread",
     "GILT_YIELD_SHOCK_SCENARIO": "yield scenario",
     "TREASURY_YIELD_SHOCK_SCENARIO": "yield scenario",
+    "HYPOTHESIS_TEST": "hypothesis test",
 }
 
 

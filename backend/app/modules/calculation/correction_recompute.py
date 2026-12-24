@@ -54,6 +54,7 @@ from app.modules.calculation.models import (
 )
 from app.modules.calculation.pipeline import (
     gilt_yield_shock_scenario,
+    hypothesis_test,
     treasury_yield_shock_scenario,
 )
 from app.modules.calculation.pipeline.curve_pricing import (
@@ -149,21 +150,38 @@ def _scenario(
         )
         if isinstance(outcome, ScenarioRefused):
             return _Ran(result_id=None, refused=outcome.reason_code)
-        # Scenarios are stored side by side, so the pipeline never
-        # supersedes one: the repriced scenario replaces this one here.
         if outcome.calculation_result_id != old.id:
-            old.status = "SUPERSEDED"
-            old.superseded_by_id = outcome.calculation_result_id
-            session.add(
-                CalculationSupersession(
-                    old_calculation_result_id=old.id,
-                    new_calculation_result_id=outcome.calculation_result_id,
-                    reason="recomputed after a correction to an input",
-                )
-            )
+            _supersede(session, old, outcome.calculation_result_id)
         return _Ran(result_id=outcome.calculation_result_id)
 
     return run
+
+
+def _supersede(session: AsyncSession, old: CalculationResult, new_id: uuid.UUID) -> None:
+    """For results stored side by side (scenarios, hypothesis tests), whose
+    pipelines never supersede: the recomputed one replaces the old one."""
+    old.status = "SUPERSEDED"
+    old.superseded_by_id = new_id
+    session.add(
+        CalculationSupersession(
+            old_calculation_result_id=old.id,
+            new_calculation_result_id=new_id,
+            reason="recomputed after a correction to an input",
+        )
+    )
+
+
+async def _hypothesis(session: AsyncSession, old: CalculationResult) -> _Ran:
+    """Re-tests the same proposition over the same dates against the facts
+    held now, so the corrected value is the one tested (item 2.4)."""
+    outcome = await hypothesis_test.run_hypothesis_test(
+        session, hypothesis_test.request_from_value(old.value)
+    )
+    if isinstance(outcome, hypothesis_test.HypothesisRefused):
+        return _Ran(result_id=None, refused=outcome.reason_code)
+    if outcome.calculation_result_id != old.id:
+        _supersede(session, old, outcome.calculation_result_id)
+    return _Ran(result_id=outcome.calculation_result_id)
 
 
 RECOMPUTERS: dict[str, _Recompute] = {
@@ -183,6 +201,7 @@ RECOMPUTERS: dict[str, _Recompute] = {
         treasury_yield_shock_scenario.run_treasury_yield_shock,
         treasury_yield_shock_scenario.latest_baseline,
     ),
+    hypothesis_test.METRIC_HYPOTHESIS_TEST: _hypothesis,
 }
 
 
