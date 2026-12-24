@@ -13,11 +13,13 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from typing import Any, cast
 
 import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.api.v1 import chats
 from app.modules.calculation.lineage import descendant_results, record_dependency
 from app.modules.calculation.models import (
     BASIS_MODEL_IMPLIED,
@@ -197,6 +199,16 @@ async def test_a_correction_reaches_exactly_what_depends_on_it(
         ):
             flagged[m.id] = m.reassessment_correction_id
     assert flagged == {msg_a: event.id, msg_b: event.id, msg_d: None, msg_e: event.id}
+
+    # Step 3: these test calculations have no source observation, so a
+    # reopened answer citing them is withheld (V26), and a withheld answer
+    # gets no correction notice either: denied content stays protected.
+    # The notice itself is tested in test_correction_notice.py.
+    detail = await chats.get_chat(conv_a, db_session, cast(Any, None), dek)
+    [shown] = detail.messages
+    assert shown.reassessment_correction_id == event.id
+    assert shown.content != "answer"
+    assert shown.correction is None
 
 
 async def test_an_immaterial_correction_records_no_impact(db_session: AsyncSession) -> None:

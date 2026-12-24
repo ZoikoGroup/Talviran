@@ -163,7 +163,19 @@ const newChat = (projectId: string | null = null): ChatRecord => ({
 const toDisplayMessage = (m: ChatMessageWire): ChatMessage =>
   m.role.toLowerCase() === 'user'
     ? { role: 'user', text: m.content }
-    : { role: 'assistant', text: m.content, messageId: m.id }
+    : { role: 'assistant', text: m.content, messageId: m.id, correction: m.correction ?? null }
+
+/** A reopened transcript, with each corrected answer carrying the question
+ * before it so the correction notice can ask it again (plan item 2.3). */
+const toDisplayMessages = (messages: ChatMessageWire[]): ChatMessage[] => {
+  let lastQuestion: string | undefined
+  return messages.map((m) => {
+    const shown = toDisplayMessage(m)
+    if (shown.role === 'user') lastQuestion = shown.text
+    else if (shown.correction) shown.question = lastQuestion
+    return shown
+  })
+}
 
 export default function App() {
   const navigate = useNavigate()
@@ -462,7 +474,7 @@ export default function App() {
                   messagesLoaded: true,
                   title: detail.title ?? c.title,
                   model: detail.model as ModelId,
-                  messages: detail.messages.map(toDisplayMessage),
+                  messages: toDisplayMessages(detail.messages),
                 }
               : c
           )

@@ -1,3 +1,5 @@
+import type { CorrectionNotice } from '../lib/api'
+
 /**
  * Placeholder reply logic for the UI prototype.
  *
@@ -62,6 +64,10 @@ export interface ChatMessage extends Partial<Reply> {
    * resolved evidence (GET /research/{id}/evidence) on demand. */
   messageId?: string
   taggedAsset?: TaggedAsset | null
+  /** Plan item 2.3: set on a reopened answer a correction has reached. */
+  correction?: CorrectionNotice | null
+  /** The question this answer replied to, for asking it again. */
+  question?: string
 }
 
 const ADVICE_PATTERNS = [

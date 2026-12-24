@@ -15,6 +15,7 @@ import { getExportPermission, getResearchEvidence, type EvidenceItem } from '@/l
 import { buildDossierHtml, sha256Hex } from '@/lib/dossier'
 import { scenarioTarget } from '@/lib/scenario'
 import ScenarioEditor from './ScenarioEditor'
+import CorrectionNotice from './CorrectionNotice'
 import {
   Copy,
   Check,
@@ -295,6 +296,8 @@ export default function Message({
   note,
   messageId,
   taggedAsset,
+  correction,
+  question,
   isLatestAssistant = false,
   onAsk,
   askDisabled = false,
@@ -501,6 +504,14 @@ export default function Message({
             </span>
           )}
         </div>
+        {correction && (
+          <CorrectionNotice
+            notice={correction}
+            question={question}
+            onAsk={onAsk}
+            disabled={askDisabled}
+          />
+        )}
         <div className="whitespace-pre-wrap break-words text-[14.75px] leading-relaxed">
           <RichText>{visibleText}</RichText>
           {isTyping && <span className="typing-cursor" aria-hidden="true" />}

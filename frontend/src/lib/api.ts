@@ -281,12 +281,34 @@ export const createChat = (
 export const listChats = (): Promise<ChatSummary[]> =>
   apiFetch<ChatWire[]>('/api/v1/chats').then((rows) => rows.map(toChatSummary))
 
+/** Plan item 2.3: shown beside a saved answer a material correction
+ * reached. The answer itself is never rewritten. Values are null when a
+ * source behind the corrected figure does not allow display. */
+export interface CorrectionNotice {
+  correctedAt: string
+  label: string
+  oldValue: string | null
+  newValue: string | null
+  explanation: string | null
+  recalculations: { label: string; status: 'RECALCULATED' | 'UNCHANGED' | 'PENDING' | 'NEEDS_REVIEW' }[]
+}
+
+interface CorrectionNoticeWire {
+  corrected_at: string
+  label: string
+  old_value: string | null
+  new_value: string | null
+  explanation: string | null
+  recalculations: CorrectionNotice['recalculations']
+}
+
 export interface ChatMessageWire {
   id: string
   seq: number
   role: string
   content: string
   createdAt: string
+  correction?: CorrectionNotice | null
 }
 
 export interface ChatDetail extends ChatSummary {
@@ -300,6 +322,7 @@ interface ChatDetailWire extends ChatWire {
     role: string
     content: string
     created_at: string
+    correction?: CorrectionNoticeWire | null
   }[]
 }
 
@@ -314,6 +337,16 @@ export const getChat = (chatId: string): Promise<ChatDetail> =>
       role: m.role,
       content: m.content,
       createdAt: m.created_at,
+      correction: m.correction
+        ? {
+            correctedAt: m.correction.corrected_at,
+            label: m.correction.label,
+            oldValue: m.correction.old_value,
+            newValue: m.correction.new_value,
+            explanation: m.correction.explanation,
+            recalculations: m.correction.recalculations,
+          }
+        : null,
     })),
   }))
 
