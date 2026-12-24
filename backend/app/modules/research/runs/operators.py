@@ -209,9 +209,10 @@ async def _calculate_metric(
 async def _run_scenario(
     ctx: OperatorContext, inputs: Mapping[str, str], upstream: Mapping[str, dict[str, Any]]
 ) -> dict[str, Any]:
-    """A yield-shock scenario for a resolved gilt (evidence_service.
-    scenario_answer, plan item 2.2): run by the calculation pipeline under
-    the approved gilt_yield_shock_v1, never by this operator."""
+    """A yield-shock scenario for a resolved gilt or US Treasury Note or Bond
+    (evidence_service.scenario_answer, plan item 2.2): run by the
+    calculation pipeline under the approved gilt_yield_shock_v1 or
+    treasury_yield_shock_v1, never by this operator."""
     instrument = upstream.get(inputs["instrument"])
     if instrument is None or "instrument_id" not in instrument:
         raise OperatorFailed(INSTRUMENT_NOT_FOUND)

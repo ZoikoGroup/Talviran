@@ -475,6 +475,20 @@ async def seed() -> None:
                 "until its golden gate passes (scripts.approve_calculation_spec)."
             ),
         )
+        await _seed_calculation_specification(
+            session,
+            code="treasury_yield_shock_v1",
+            version="1",
+            description=(
+                "SCENARIO (conditional, never an observation): a fixed-coupon US "
+                "Treasury Note or Bond repriced with the US Treasury price/yield "
+                "formula (31 CFR 356 App. B) after a typed yield shock (add bp/pct, "
+                "set pct, multiply x), from its FedInvest-price risk result, with "
+                "duration and convexity estimates labelled as approximations. "
+                "TAL-GAP-002 section 8. DRAFT until its golden gate passes "
+                "(scripts.approve_calculation_spec)."
+            ),
+        )
         await session.commit()
     print("Seed complete.")
 

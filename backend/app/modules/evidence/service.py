@@ -56,7 +56,10 @@ from app.modules.calculation.models import (
     CalculationResult,
     CalculationSpecification,
 )
-from app.modules.calculation.pipeline import gilt_yield_shock_scenario
+from app.modules.calculation.pipeline import (
+    gilt_yield_shock_scenario,
+    treasury_yield_shock_scenario,
+)
 from app.modules.calculation.pipeline.curve_pricing import METRIC_MODEL_IMPLIED_CLEAN_PRICE
 from app.modules.calculation.pipeline.gilt_holding_period_return_pricing import (
     HoldingPeriodReturnComputed,
@@ -4483,8 +4486,8 @@ def _unanswered_parts(query_text: str, answer: ResearchAnswer) -> tuple[str, ...
         move = f"a {size.group(0).strip()} move" if size else "the scenario you describe"
         parts.append(
             f"The effect of {move} is not calculated here: Talvrin runs yield scenarios "
-            "for a named UK gilt - for example \"what if the 4 1/4% 2036 gilt's yield "
-            "rose 50 bp?\" - so this answer shows current data only."
+            "for a named UK gilt or US Treasury note or bond - for example \"what if the "
+            "4 1/4% 2036 gilt's yield rose 50 bp?\" - so this answer shows current data only."
         )
 
     fundamentals = [
@@ -4824,6 +4827,13 @@ async def _dispatch_answer(
         # A stated yield shock on a named gilt (plan item 2.2). Checked
         # before the gilt and ISIN branches, which only show current data.
         answer = await _chat_scenario_reply(session, query_text, shock)
+    elif (shock := parse_yield_shock(query_text)) is not None and (
+        _mentions_treasury(query_text)
+        or _TREASURY_CUSIP_PATTERN.search(query_text.upper()) is not None
+    ):
+        # The same for a named US Treasury Note or Bond, before the Treasury
+        # security branch, which only shows current data.
+        answer = await _chat_treasury_scenario_reply(session, query_text, shock)
     elif _SPREAD_TRIGGER_PATTERN.search(query_text) and (
         _mentions_treasury(query_text) or _mentions_gilt(query_text)
     ):
@@ -5205,7 +5215,7 @@ _SCENARIO_REFUSALS = {
         "\"a yield of 5%\"."
     ),
     gilt_yield_shock.INVALID_DOMAIN: (
-        "that yield is outside what the gilt price formula can price."
+        "that yield is outside what the bond price formula can price."
     ),
     gilt_yield_shock.OUT_OF_RANGE: (
         "scenarios cover a move of up to 500 bp, to a yield between -1% and 20%."
@@ -5270,6 +5280,35 @@ async def _chat_scenario_reply(
     return await _scenario_reply(session, instrument_id=matches[0][0].id, shock=shock)
 
 
+async def _chat_treasury_scenario_reply(
+    session: AsyncSession, query_text: str, shock: gilt_yield_shock.YieldShock
+) -> ResearchAnswer:
+    """A typed scenario question on a US Treasury: the one Treasury it names
+    (by CUSIP, or by coupon and maturity - the Treasury answer's own exact
+    rule), then _scenario_reply. Never a guessed Treasury."""
+    if not await _display_allowed(session, "treasurydirect.securities"):
+        return _default_reply("US Treasury security terms")
+    # A stated yield level ("a yield of 5%") is not the coupon.
+    named = _SHOCK_SET.sub(" ", query_text)
+    matches = await _treasury_security_matches(session, named)
+    if not matches:
+        return _step_no_data(
+            "Which Treasury should the scenario use? Name it by CUSIP, or by coupon and "
+            "maturity - for example \"what if the 4.625% November 2028 Treasury note's "
+            "yield rose 50 bp?\""
+        )
+    if len(matches) > 1:
+        listed = "; ".join(
+            f"{_treasury_security_name(fact.value)} (CUSIP {cusip})"
+            for _, cusip, fact in matches[:10]
+        )
+        return _step_no_data(
+            f"That matches {len(matches)} US Treasuries: {listed}. Which one should the "
+            "scenario use? Ask again with its CUSIP or maturity month."
+        )
+    return await _scenario_reply(session, instrument_id=matches[0][0], shock=shock)
+
+
 async def scenario_answer(
     session: AsyncSession,
     *,
@@ -5291,21 +5330,26 @@ async def scenario_answer(
 async def _scenario_reply(
     session: AsyncSession, *, instrument_id: uuid.UUID, shock: gilt_yield_shock.YieldShock
 ) -> ResearchAnswer:
-    """A yield-shock scenario for one conventional gilt (plan item 2.2,
-    gilt_yield_shock_v1): the gilt repriced at the shocked yield, beside
-    the baseline it started from, with duration and convexity estimates
-    labelled as approximations. A conditional calculation - never a
-    forecast or a recommendation - and the baseline is never changed."""
+    """A yield-shock scenario for one conventional gilt (gilt_yield_shock_v1)
+    or US Treasury Note or Bond (treasury_yield_shock_v1), plan item 2.2:
+    the bond repriced at the shocked yield, beside the baseline it started
+    from, with duration and convexity estimates labelled as approximations.
+    A conditional calculation - never a forecast or a recommendation - and
+    the baseline is never changed."""
     instrument = await session.get(Instrument, instrument_id)
     if instrument is None:
         return _step_no_data("No scenario is available: the instrument was not found.")
     name = instrument.name
-    if not (
-        instrument.instrument_type.startswith("FI_SOVEREIGN")
-        and instrument.currency_code == "GBP"
+    if not instrument.instrument_type.startswith("FI_SOVEREIGN") or (
+        instrument.currency_code not in ("GBP", "USD")
     ):
         return _step_no_data(
-            f"No scenario is available for {name}: yield scenarios cover UK gilts only so far."
+            f"No scenario is available for {name}: yield scenarios cover UK gilts and US "
+            "Treasury notes and bonds only."
+        )
+    if instrument.currency_code == "USD":
+        return await _treasury_scenario_reply(
+            session, instrument_id=instrument_id, name=name, shock=shock
         )
 
     # The baseline is the model estimate priced off the Bank of England curve
@@ -5321,13 +5365,7 @@ async def _scenario_reply(
         session, instrument_id=instrument_id, shock=shock
     )
     if isinstance(outcome, gilt_yield_shock_scenario.ScenarioRefused):
-        reason = _SCENARIO_REFUSALS.get(outcome.reason_code, "it could not be run.")
-        text = (
-            reason
-            if outcome.reason_code == gilt_yield_shock_scenario.METHOD_UNAPPROVED
-            else f"No scenario is available for {name}: {reason}"
-        )
-        return _step_no_data(text)
+        return _scenario_refusal(name, outcome)
 
     scenario = await session.get(CalculationResult, outcome.calculation_result_id)
     assert scenario is not None
@@ -5391,6 +5429,97 @@ async def _scenario_reply(
         evidence_bundle_id=bundle.id,
     )
     return answer
+
+
+def _scenario_refusal(
+    name: str, outcome: gilt_yield_shock_scenario.ScenarioRefused
+) -> ResearchAnswer:
+    reason = _SCENARIO_REFUSALS.get(outcome.reason_code, "it could not be run.")
+    if outcome.reason_code == gilt_yield_shock_scenario.METHOD_UNAPPROVED:
+        return _step_no_data(reason)
+    return _step_no_data(f"No scenario is available for {name}: {reason}")
+
+
+async def _treasury_scenario_reply(
+    session: AsyncSession,
+    *,
+    instrument_id: uuid.UUID,
+    name: str,
+    shock: gilt_yield_shock.YieldShock,
+) -> ResearchAnswer:
+    """_scenario_reply for a US Treasury Note or Bond: the baseline is the
+    yield from the Treasury's own end-of-day price (FedInvest), so the
+    scenario is shown under that price's display right - and nothing is
+    computed or stored without it."""
+    if not await _display_allowed(session, "treasurydirect.fedinvest-prices"):
+        return _step_no_data(
+            f"No scenario is available for {name}: the price its starting yield comes from "
+            "may not be shown."
+        )
+    outcome = await treasury_yield_shock_scenario.run_treasury_yield_shock(
+        session, instrument_id=instrument_id, shock=shock
+    )
+    if isinstance(outcome, treasury_yield_shock_scenario.ScenarioRefused):
+        return _scenario_refusal(name, outcome)
+
+    scenario = await session.get(CalculationResult, outcome.calculation_result_id)
+    assert scenario is not None
+    v = scenario.value
+    out, base = v["outputs"], v["baseline"]
+    y0, y1 = Decimal(base["yield_pct"]), Decimal(out["scenario_yield_pct"])
+    p0, p1 = Decimal(out["baseline_dirty_price"]), Decimal(out["scenario_dirty_price"])
+    change, rel = Decimal(out["absolute_change"]), Decimal(out["relative_change_pct"])
+    first, second = Decimal(out["duration_estimate"]), Decimal(out["duration_convexity_estimate"])
+    as_of = base["as_of_date"]
+    phrase = shock_phrase(shock)
+    direction = "rise" if change > 0 else "fall" if change < 0 else "stay"
+
+    bundle = EvidenceBundle(
+        purpose_type="FACTUAL_EXPLANATION", knowledge_time=dt.datetime.now(dt.UTC),
+        status="ASSEMBLING",
+    )
+    session.add(bundle)
+    await session.flush()
+    session.add(
+        EvidenceMember(
+            evidence_bundle_id=bundle.id, kind="CALCULATION", calculation_result_id=scenario.id
+        )
+    )
+    return ResearchAnswer(
+        text=(
+            f"If {name}'s yield {phrase}, from {y0:.3f}% to {y1:.3f}%, its dirty price would "
+            f"{direction} from ${p0:.2f} to ${p1:.2f} per $100 face "
+            f"({change:+.2f}, {rel:+.2f}%), repriced with the US Treasury price/yield formula. "
+            f"Duration alone would estimate {first:+.2f}; with convexity, {second:+.2f}."
+        ),
+        facts=FactTable(
+            title=f"{name} — yield scenario",
+            rows=[
+                ("Instrument", name),
+                ("Baseline", f"{y0:.3f}% yield, ${p0:.4f} dirty, as of {as_of}"),
+                ("Scenario", f"yield {phrase}"),
+                ("Scenario yield", f"{y1:.3f}%"),
+                ("Scenario dirty price", f"${p1:.4f}"),
+                ("Change", f"{change:+.4f} ({rel:+.2f}%)"),
+                ("Duration estimate (approximation)", f"{first:+.4f}"),
+                ("Duration + convexity estimate (approximation)", f"{second:+.4f}"),
+            ],
+        ),
+        citations=[
+            Citation(
+                label="Calculated by Talvrin — treasury_yield_shock_v1 (scenario)",
+                meta=(
+                    f"Conditional calculation from the {as_of} US Treasury end-of-day price "
+                    "(FedInvest); US Treasury price/yield formula (31 CFR 356 App. B)"
+                ),
+                pill="SOURCE",
+                kind="book",
+            )
+        ],
+        note=" ".join(v.get("limitations", [])),
+        allowed_output_type=AllowedOutputType.CALCULATION_RESULT,
+        evidence_bundle_id=bundle.id,
+    )
 
 
 def _series_value_text(value: Decimal, unit: str) -> str:
