@@ -20,7 +20,7 @@ import datetime as dt
 import uuid
 from typing import Any
 
-from sqlalchemy import CheckConstraint, ForeignKey, String, UniqueConstraint
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -146,6 +146,9 @@ RECOMPUTE_UNCHANGED = "UNCHANGED"
 RECOMPUTE_ALREADY_SUPERSEDED = "ALREADY_SUPERSEDED"
 RECOMPUTE_STOPPED = "STOPPED"
 RECOMPUTE_BLOCKED = "BLOCKED"
+RECOMPUTE_REVIEWED = "REVIEWED"
+#: Retried by each ingestion run until recomputed or REVIEWED.
+RECOMPUTE_RETRYABLE = (RECOMPUTE_STOPPED, RECOMPUTE_BLOCKED)
 
 
 class CorrectionRecompute(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
@@ -172,6 +175,11 @@ class CorrectionRecompute(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         PGUUID(as_uuid=True), ForeignKey("calculation.calculation_result.id"), default=None
     )
     reason: Mapped[str | None] = mapped_column(String(500), default=None)
+    attempts: Mapped[int] = mapped_column(default=1)
+    review_note: Mapped[str | None] = mapped_column(String(500), default=None)
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
 
 
 STATUS_JOB_PENDING = "PENDING"

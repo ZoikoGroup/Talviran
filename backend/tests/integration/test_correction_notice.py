@@ -23,6 +23,7 @@ from app.modules.evidence.correction_notice import (
     STATUS_NEEDS_REVIEW,
     STATUS_PENDING,
     STATUS_RECALCULATED,
+    STATUS_REVIEWED,
     Recalculation,
     correction_notices,
 )
@@ -123,6 +124,14 @@ async def test_a_stopped_recompute_is_shown_as_needing_review(
     notices = await correction_notices(db_session, corrections={message_id: event_id})
     assert notices[message_id].recalculations == (
         Recalculation("yield scenario", STATUS_NEEDS_REVIEW),
+    )
+    await correction_recompute.mark_reviewed(
+        db_session, correction_event_id=event_id, calculation_result_id=scenario.id,
+        note="Kept pending sign-off.", reviewer="Methodology",
+    )
+    notices = await correction_notices(db_session, corrections={message_id: event_id})
+    assert notices[message_id].recalculations == (
+        Recalculation("yield scenario", STATUS_REVIEWED),
     )
     # An unknown correction gives no notice.
     assert await correction_notices(db_session, corrections={message_id: uuid.uuid4()}) == {}

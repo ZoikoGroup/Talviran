@@ -7,7 +7,8 @@ metrics R (treasury_risk_metrics_v1) -> a +50 bp scenario S on R
 (treasury_yield_shock_v1). Correcting the price recomputes R, then S from
 the new R; the old R and S stay, SUPERSEDED. An unapproved scenario method
 stops S; an unapproved risk method stops R and blocks S. A second run
-recomputes nothing.
+recomputes nothing final, retries what stopped (so approving the method
+clears it), and a reviewer can keep the original instead.
 """
 
 from __future__ import annotations
@@ -18,15 +19,19 @@ from contextlib import asynccontextmanager
 from decimal import Decimal
 from typing import Any, cast
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.audit.models import EventLog
 from app.modules.calculation import correction_recompute
 from app.modules.calculation.models import (
     RECOMPUTE_BLOCKED,
     RECOMPUTE_RECOMPUTED,
+    RECOMPUTE_REVIEWED,
     RECOMPUTE_STOPPED,
+    STATUS_APPROVED,
     STATUS_DRAFT,
     CalculationResult,
     CalculationSpecification,
@@ -186,5 +191,88 @@ async def test_the_ingestion_worker_recomputes_pending_corrections(
 
     warnings = await recompute_corrections(cast(Any, same_session))
     assert len(warnings) == 1 and "stopped (METHOD_UNAPPROVED)" in warnings[0]
+    # Still waiting: retried, and warned about, on the next run too.
+    assert len(await correction_recompute.pending_corrections(db_session)) == 1
+    assert len(await recompute_corrections(cast(Any, same_session))) == 1
+
+    # Approving the method clears it on the next run.
+    await _set_status(db_session, scenarios.SPEC_CODE, STATUS_APPROVED)
+    await db_session.commit()
+    assert await recompute_corrections(cast(Any, same_session)) == []
     assert await correction_recompute.pending_corrections(db_session) == []
     assert await recompute_corrections(cast(Any, same_session)) == []
+
+
+async def test_a_stopped_calculation_is_retried_once_its_method_is_approved(
+    db_session: AsyncSession,
+) -> None:
+    risk, scenario, _ = await _scenario_and_correction(db_session)
+    await _set_status(db_session, "treasury_risk_metrics_v1", STATUS_DRAFT)
+    [event_id] = await correction_recompute.pending_corrections(db_session)
+    first = {
+        r.calculation_result_id: r.outcome
+        for r in await correction_recompute.recompute_for_correction(
+            db_session, correction_event_id=event_id
+        )
+    }
+    assert first == {risk.id: RECOMPUTE_STOPPED, scenario.id: RECOMPUTE_BLOCKED}
+
+    await _set_status(db_session, "treasury_risk_metrics_v1", STATUS_APPROVED)
+    rows = {
+        r.calculation_result_id: r
+        for r in await correction_recompute.recompute_for_correction(
+            db_session, correction_event_id=event_id
+        )
+    }
+    assert {k: r.outcome for k, r in rows.items()} == {
+        risk.id: RECOMPUTED, scenario.id: RECOMPUTED
+    }
+    assert {r.attempts for r in rows.values()} == {2}  # the same rows, retried
+    await db_session.refresh(scenario)
+    assert scenario.status == "SUPERSEDED"
+
+
+async def test_a_reviewer_can_keep_the_original_and_it_is_not_retried(
+    db_session: AsyncSession,
+) -> None:
+    risk, scenario, _ = await _scenario_and_correction(db_session)
+    await _set_status(db_session, scenarios.SPEC_CODE, STATUS_DRAFT)
+    [event_id] = await correction_recompute.pending_corrections(db_session)
+    await correction_recompute.recompute_for_correction(db_session, correction_event_id=event_id)
+    assert [r.calculation_result_id for r in await correction_recompute.needing_review(
+        db_session
+    )] == [scenario.id]
+
+    with pytest.raises(correction_recompute.NotReviewable):  # only a stopped one
+        await correction_recompute.mark_reviewed(
+            db_session, correction_event_id=event_id, calculation_result_id=risk.id,
+            note="n", reviewer="r",
+        )
+    with pytest.raises(correction_recompute.NotReviewable):  # a note is required
+        await correction_recompute.mark_reviewed(
+            db_session, correction_event_id=event_id, calculation_result_id=scenario.id,
+            note=" ", reviewer="r",
+        )
+    row = await correction_recompute.mark_reviewed(
+        db_session, correction_event_id=event_id, calculation_result_id=scenario.id,
+        note="Scenario method awaiting sign-off; original kept.", reviewer="Methodology",
+    )
+    assert row.outcome == RECOMPUTE_REVIEWED
+    assert await correction_recompute.needing_review(db_session) == []
+    assert await correction_recompute.pending_corrections(db_session) == []
+    audit = (
+        await db_session.execute(
+            select(EventLog).where(
+                EventLog.event_type == "calculation.correction_recompute.reviewed",
+                EventLog.subject_id == str(scenario.id),
+            )
+        )
+    ).scalar_one()
+    assert audit.payload is not None and audit.payload["reviewer"] == "Methodology"
+
+    # Approving the method later does not reopen a reviewed calculation.
+    await _set_status(db_session, scenarios.SPEC_CODE, STATUS_APPROVED)
+    again = await correction_recompute.recompute_for_correction(
+        db_session, correction_event_id=event_id
+    )
+    assert {r.calculation_result_id: r.outcome for r in again}[scenario.id] == RECOMPUTE_REVIEWED

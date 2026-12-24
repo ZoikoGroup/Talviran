@@ -12,10 +12,14 @@ correction, what happened to each calculation in its impact set
 - ALREADY_SUPERSEDED: a newer result had replaced it before the recompute;
 - STOPPED: not recomputed - its method is not approved, its inputs are
   gone, or it has no recompute path (the reason says which);
-- BLOCKED: not attempted, because a calculation it depends on stopped.
+- BLOCKED: not attempted, because a calculation it depends on stopped;
+- REVIEWED: was STOPPED or BLOCKED, and a person reviewed it and kept the
+  original (scripts/review_correction_recompute.py; review_note says why).
 
-One row per (correction, calculation): the recompute is idempotent and
-never runs twice for the same correction.
+One row per (correction, calculation). A RECOMPUTED, UNCHANGED or
+ALREADY_SUPERSEDED row is final. A STOPPED or BLOCKED row is retried by
+each ingestion run, in place (attempts, updated_at), so approving a
+method clears what it stopped; a REVIEWED row is never retried.
 
 Revision ID: d4a8b2c6e0f3
 Revises: c9f2a6e4b1d8
@@ -43,8 +47,14 @@ def upgrade() -> None:
         sa.Column("outcome", sa.String(length=20), nullable=False),
         sa.Column("new_calculation_result_id", sa.UUID(), nullable=True),
         sa.Column("reason", sa.String(length=500), nullable=True),
+        sa.Column("attempts", sa.Integer(), server_default="1", nullable=False),
+        sa.Column("review_note", sa.String(length=500), nullable=True),
         sa.Column(
             "created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"),
+            nullable=False,
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime(timezone=True), server_default=sa.text("now()"),
             nullable=False,
         ),
         sa.ForeignKeyConstraint(["correction_event_id"], ["market.correction_event.id"]),
@@ -60,8 +70,13 @@ def upgrade() -> None:
             name="uq_correction_recompute_result",
         ),
         sa.CheckConstraint(
-            "outcome IN ('RECOMPUTED', 'UNCHANGED', 'ALREADY_SUPERSEDED', 'STOPPED', 'BLOCKED')",
+            "outcome IN ('RECOMPUTED', 'UNCHANGED', 'ALREADY_SUPERSEDED', 'STOPPED', "
+            "'BLOCKED', 'REVIEWED')",
             name="ck_correction_recompute_outcome",
+        ),
+        sa.CheckConstraint(
+            "(outcome = 'REVIEWED') = (review_note IS NOT NULL)",
+            name="ck_correction_recompute_review_note",
         ),
         schema="calculation",
     )

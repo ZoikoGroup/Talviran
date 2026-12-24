@@ -114,7 +114,7 @@ class MessageIn(BaseModel):
 
 class RecalculationOut(BaseModel):
     label: str
-    #: RECALCULATED, UNCHANGED, PENDING or NEEDS_REVIEW.
+    #: RECALCULATED, UNCHANGED, PENDING, NEEDS_REVIEW or REVIEWED.
     status: str
 
 

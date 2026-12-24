@@ -504,9 +504,11 @@ async def reprice(factory: SessionFactory, warnings: list[str] | None = None) ->
 async def recompute_corrections(factory: SessionFactory) -> list[str]:
     """Plan item 2.3: re-runs, through their own approved pipelines, the
     calculations a material correction reached, one correction per
-    transaction. A calculation that could not be recomputed is a WARN, not
-    a PAGE: the answers that used it already say a fact behind them was
-    corrected, and its outcome row records why."""
+    transaction, and retries any that stopped before (so approving a
+    method clears its backlog). A calculation that still could not be
+    recomputed is a WARN, not a PAGE, repeated each run until it is
+    recomputed or reviewed: the answers that used it already say a fact
+    behind them was corrected, and its outcome row records why."""
     warnings: list[str] = []
     async with factory() as session:
         pending = await correction_recompute.pending_corrections(session)
@@ -520,12 +522,17 @@ async def recompute_corrections(factory: SessionFactory) -> list[str]:
         for row in rows:
             counts[row.outcome] = counts.get(row.outcome, 0) + 1
         print(f"Correction {event_id}: " + ", ".join(f"{n} {k}" for k, n in sorted(counts.items())))
-        for row in rows:
-            if row.outcome in ("STOPPED", "BLOCKED"):
-                warnings.append(
-                    f"Correction {event_id}: calculation {row.calculation_result_id} "
-                    f"{row.outcome.lower()} ({row.reason})"
+        waiting = [row for row in rows if row.outcome in ("STOPPED", "BLOCKED")]
+        if waiting:
+            warnings.append(
+                f"Correction {event_id}: {len(waiting)} calculation(s) not recomputed - "
+                + "; ".join(
+                    f"{row.calculation_result_id} {row.outcome.lower()} ({row.reason})"
+                    for row in waiting
                 )
+                + ". Approve the method, or review with "
+                "`python -m scripts.review_correction_recompute`."
+            )
     return warnings
 
 

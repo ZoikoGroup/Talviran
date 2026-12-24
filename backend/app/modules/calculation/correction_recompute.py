@@ -17,8 +17,13 @@ Stops, never guesses:
   pipeline only computes for the latest curves) -> STOPPED;
 - anything depending on a STOPPED or BLOCKED calculation -> BLOCKED.
 
-Writes one calculation.correction_recompute row per calculation; a second
-call for the same correction returns those rows and recomputes nothing.
+Writes one calculation.correction_recompute row per calculation. A
+recomputed, unchanged or already-superseded row is final: a second call
+does not touch it. A STOPPED or BLOCKED row is retried in place on every
+call (attempts, updated_at), so once its method is approved or its input
+recomputed, it goes through; one that can never be recomputed is closed
+by a person with mark_reviewed (scripts/review_correction_recompute.py),
+which keeps the original calculation and records why.
 """
 
 from __future__ import annotations
@@ -33,10 +38,13 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.audit.service import record_event
 from app.modules.calculation.models import (
     RECOMPUTE_ALREADY_SUPERSEDED,
     RECOMPUTE_BLOCKED,
     RECOMPUTE_RECOMPUTED,
+    RECOMPUTE_RETRYABLE,
+    RECOMPUTE_REVIEWED,
     RECOMPUTE_STOPPED,
     RECOMPUTE_UNCHANGED,
     CalculationDependency,
@@ -202,13 +210,18 @@ def _dependency_order(
 
 async def pending_corrections(session: AsyncSession) -> list[uuid.UUID]:
     """Corrections whose impact set holds calculations not yet recomputed,
-    oldest first (the ingestion worker runs them, one transaction each)."""
+    or STOPPED or BLOCKED ones to retry, oldest first (the ingestion worker
+    runs them, one transaction each)."""
     recomputed = select(CorrectionRecompute.correction_event_id).distinct()
+    retry = select(CorrectionRecompute.correction_event_id).where(
+        CorrectionRecompute.outcome.in_(RECOMPUTE_RETRYABLE)
+    )
     rows = await session.execute(
         select(CorrectionImpact.correction_event_id)
         .where(
             CorrectionImpact.target_kind == IMPACT_CALCULATION,
-            CorrectionImpact.correction_event_id.not_in(recomputed),
+            CorrectionImpact.correction_event_id.not_in(recomputed)
+            | CorrectionImpact.correction_event_id.in_(retry),
         )
         .group_by(CorrectionImpact.correction_event_id)
         .order_by(func.min(CorrectionImpact.created_at))
@@ -221,17 +234,18 @@ async def recompute_for_correction(
 ) -> list[CorrectionRecompute]:
     """Recomputes the correction's affected calculations (module docstring).
     Does not commit."""
-    done = list(
-        (
+    done = {
+        row.calculation_result_id: row
+        for row in (
             await session.execute(
                 select(CorrectionRecompute).where(
                     CorrectionRecompute.correction_event_id == correction_event_id
                 )
             )
         ).scalars()
-    )
-    if done:
-        return done
+    }
+    if done and not any(r.outcome in RECOMPUTE_RETRYABLE for r in done.values()):
+        return list(done.values())
 
     depth = {
         row.target_id: row.depth
@@ -258,20 +272,98 @@ async def recompute_for_correction(
 
     outcomes: dict[uuid.UUID, CorrectionRecompute] = {}
     for result_id in _dependency_order(list(depth), depth, inputs):
+        previous = done.get(result_id)
+        if previous is not None and previous.outcome not in RECOMPUTE_RETRYABLE:
+            outcomes[result_id] = previous  # final, or kept by a reviewer
+            continue
         old = await session.get(CalculationResult, result_id)
         assert old is not None
         row = await _recompute_one(
             session, old,
             blocked=any(
-                outcomes[i].outcome in (RECOMPUTE_STOPPED, RECOMPUTE_BLOCKED)
+                outcomes[i].outcome in (RECOMPUTE_STOPPED, RECOMPUTE_BLOCKED, RECOMPUTE_REVIEWED)
                 for i in inputs.get(result_id, set()) if i in outcomes
             ),
         )
-        row.correction_event_id = correction_event_id
-        session.add(row)
+        if previous is None:
+            row.correction_event_id = correction_event_id
+            session.add(row)
+            outcomes[result_id] = row
+        else:
+            previous.outcome = row.outcome
+            previous.new_calculation_result_id = row.new_calculation_result_id
+            previous.reason = row.reason
+            previous.attempts += 1
+            previous.updated_at = dt.datetime.now(dt.UTC)
+            outcomes[result_id] = previous
         await session.flush()
-        outcomes[result_id] = row
     return list(outcomes.values())
+
+
+class NotReviewable(Exception):
+    """mark_reviewed on a calculation that is not STOPPED or BLOCKED."""
+
+
+async def mark_reviewed(
+    session: AsyncSession,
+    *,
+    correction_event_id: uuid.UUID,
+    calculation_result_id: uuid.UUID,
+    note: str,
+    reviewer: str,
+) -> CorrectionRecompute:
+    """A person has reviewed a STOPPED or BLOCKED calculation and keeps the
+    original (for example a past spread, which has no recompute path). It
+    is never retried again, and an answer citing it says it was reviewed.
+    Recorded in the audit log with the reviewer's name. Does not commit."""
+    note, reviewer = note.strip(), reviewer.strip()
+    if not note or not reviewer:
+        raise NotReviewable("a review needs a reviewer and a note saying why the original is kept")
+    row = (
+        await session.execute(
+            select(CorrectionRecompute).where(
+                CorrectionRecompute.correction_event_id == correction_event_id,
+                CorrectionRecompute.calculation_result_id == calculation_result_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None or row.outcome not in RECOMPUTE_RETRYABLE:
+        raise NotReviewable(
+            f"calculation {calculation_result_id} is "
+            f"{'not in this correction' if row is None else row.outcome}"
+        )
+    previous = row.outcome
+    row.outcome = RECOMPUTE_REVIEWED
+    row.review_note = note[:500]
+    row.updated_at = dt.datetime.now(dt.UTC)
+    await record_event(
+        session,
+        event_type="calculation.correction_recompute.reviewed",
+        subject_type="calculation_result",
+        subject_id=str(calculation_result_id),
+        payload={
+            "correction_event_id": str(correction_event_id),
+            "previous_outcome": previous,
+            "reason": row.reason,
+            "reviewer": reviewer,
+            "note": row.review_note,
+        },
+    )
+    await session.flush()
+    return row
+
+
+async def needing_review(session: AsyncSession) -> list[CorrectionRecompute]:
+    """Every STOPPED or BLOCKED calculation, oldest correction first."""
+    return list(
+        (
+            await session.execute(
+                select(CorrectionRecompute)
+                .where(CorrectionRecompute.outcome.in_(RECOMPUTE_RETRYABLE))
+                .order_by(CorrectionRecompute.created_at)
+            )
+        ).scalars()
+    )
 
 
 async def _recompute_one(

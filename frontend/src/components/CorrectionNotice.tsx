@@ -6,6 +6,7 @@ const STATUS_TEXT: Record<Notice['recalculations'][number]['status'], string> = 
   UNCHANGED: 'recalculated, no change',
   PENDING: 'waiting to be recalculated',
   NEEDS_REVIEW: 'not recalculated automatically; needs review',
+  REVIEWED: 'reviewed; the original calculation was kept',
 }
 
 /** The sentence a reader sees for one notice, kept apart for testing. */

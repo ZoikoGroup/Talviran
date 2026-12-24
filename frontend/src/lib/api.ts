@@ -293,7 +293,7 @@ export interface CorrectionNotice {
   oldValue: string | null
   newValue: string | null
   explanation: string | null
-  recalculations: { label: string; status: 'RECALCULATED' | 'UNCHANGED' | 'PENDING' | 'NEEDS_REVIEW' }[]
+  recalculations: { label: string; status: 'RECALCULATED' | 'UNCHANGED' | 'PENDING' | 'NEEDS_REVIEW' | 'REVIEWED' }[]
 }
 
 interface CorrectionNoticeWire {
