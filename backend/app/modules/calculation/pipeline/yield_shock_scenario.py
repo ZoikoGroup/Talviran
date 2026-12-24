@@ -23,8 +23,10 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.calculation.lineage import record_dependency
 from app.modules.calculation.models import (
     BASIS_SCENARIO,
+    DEPENDENCY_BASELINE,
     STATUS_APPROVED,
     CalculationInput,
     CalculationResult,
@@ -152,5 +154,11 @@ async def store_scenario(
                 role=link.role,
             )
         )
+    # And the baseline itself, so whatever reaches the baseline (a corrected
+    # curve point through the model price) reaches the scenario (item 2.3).
+    record_dependency(
+        session, calculation_result_id=scenario.id, input_calculation_result_id=baseline.id,
+        role=DEPENDENCY_BASELINE,
+    )
     await session.flush()
     return ScenarioComputed(calculation_result_id=scenario.id, decision="ACCEPTED")

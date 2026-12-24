@@ -64,6 +64,7 @@ _TRUNCATE_TABLES = text(
         calculation.calculation_specification,
         calculation.calculation_result,
         calculation.calculation_input,
+        calculation.calculation_dependency,
         calculation.calculation_supersession,
         calculation.calculation_job,
         evidence.document_chunk,

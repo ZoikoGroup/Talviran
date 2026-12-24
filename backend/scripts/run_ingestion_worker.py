@@ -66,6 +66,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.db import get_session_factory
+from app.modules.calculation import correction_recompute
 from app.modules.calculation.models import (
     STATUS_APPROVED,
     CalculationJob,
@@ -500,6 +501,34 @@ async def reprice(factory: SessionFactory, warnings: list[str] | None = None) ->
     return problems
 
 
+async def recompute_corrections(factory: SessionFactory) -> list[str]:
+    """Plan item 2.3: re-runs, through their own approved pipelines, the
+    calculations a material correction reached, one correction per
+    transaction. A calculation that could not be recomputed is a WARN, not
+    a PAGE: the answers that used it already say a fact behind them was
+    corrected, and its outcome row records why."""
+    warnings: list[str] = []
+    async with factory() as session:
+        pending = await correction_recompute.pending_corrections(session)
+    for event_id in pending:
+        async with factory() as session:
+            rows = await correction_recompute.recompute_for_correction(
+                session, correction_event_id=event_id
+            )
+            await session.commit()
+        counts: dict[str, int] = {}
+        for row in rows:
+            counts[row.outcome] = counts.get(row.outcome, 0) + 1
+        print(f"Correction {event_id}: " + ", ".join(f"{n} {k}" for k, n in sorted(counts.items())))
+        for row in rows:
+            if row.outcome in ("STOPPED", "BLOCKED"):
+                warnings.append(
+                    f"Correction {event_id}: calculation {row.calculation_result_id} "
+                    f"{row.outcome.lower()} ({row.reason})"
+                )
+    return warnings
+
+
 # --- 3. Freshness -----------------------------------------------------------
 
 
@@ -658,6 +687,11 @@ async def run_once() -> int:
     sources = await run_sources(factory)
     problems = sources.pages
     problems += await reprice(factory, sources.warnings)
+    try:
+        sources.warnings.extend(await recompute_corrections(factory))
+    except Exception as exc:  # noqa: BLE001 - report it like any other problem
+        traceback.print_exc()
+        problems.append(f"Correction recompute: {_describe(exc)}")
     try:
         problems += await check_freshness(factory, now=dt.datetime.now(dt.UTC))
     except Exception as exc:  # noqa: BLE001 - report it like any other problem

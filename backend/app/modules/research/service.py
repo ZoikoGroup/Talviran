@@ -681,6 +681,31 @@ async def mark_messages_for_reassessment(
     return cast(int, result.scalar_one())
 
 
+@dataclass(frozen=True)
+class MessageScope:
+    message_id: uuid.UUID
+    conversation_id: uuid.UUID
+    project_id: uuid.UUID | None
+    account_id: uuid.UUID
+
+
+async def message_scopes(
+    session: AsyncSession, *, message_ids: list[uuid.UUID]
+) -> list[MessageScope]:
+    """Plan item 2.3: the conversation, project and account of each given
+    message, for a correction's impact set (market/pipeline/
+    correction_propagation.py). Ids only, never content. Goes through
+    research.message_scopes, a SECURITY DEFINER function (migration 0049),
+    for the reason mark_messages_for_reassessment does: a correction spans
+    accounts, and these tables are FORCE RLS."""
+    if not message_ids:
+        return []
+    rows = await session.execute(
+        text("SELECT * FROM research.message_scopes(:ids)"), {"ids": message_ids}
+    )
+    return [MessageScope(r[0], r[1], r[2], r[3]) for r in rows]
+
+
 # ------------------------------------------------------------------ shares
 
 

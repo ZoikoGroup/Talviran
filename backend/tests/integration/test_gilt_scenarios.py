@@ -31,8 +31,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.calculation.models import (
     BASIS_MODEL_IMPLIED,
     BASIS_SCENARIO,
+    DEPENDENCY_BASELINE,
+    DEPENDENCY_MODEL_PRICE,
     STATUS_APPROVED,
     STATUS_DRAFT,
+    CalculationDependency,
     CalculationInput,
     CalculationResult,
     CalculationSpecification,
@@ -197,6 +200,16 @@ async def test_a_scenario_is_the_approved_specs_output_stored_once_beside_its_ba
         )
     ).scalars().all()
     assert list(roles) == ["REFERENCE_TERMS"]
+    # the dependency graph (item 2.3): scenario <- baseline <- model price
+    edges = {
+        (d.calculation_result_id, d.input_calculation_result_id, d.role)
+        for d in (await db_session.execute(select(CalculationDependency))).scalars()
+    }
+    model_price_id = uuid.UUID(baseline.value["inputs"]["model_price_calculation_result_id"])
+    assert edges == {
+        (row.id, baseline.id, DEPENDENCY_BASELINE),
+        (baseline.id, model_price_id, DEPENDENCY_MODEL_PRICE),
+    }
 
     # the baseline is untouched, and is still what the gilt's DV01 reads
     await db_session.refresh(baseline)
