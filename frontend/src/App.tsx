@@ -1137,6 +1137,8 @@ export default function App() {
                     key={i}
                     {...m}
                     isLatestAssistant={i === active.messages.length - 1 && m.role === 'assistant'}
+                    onAsk={(question) => send(question)}
+                    askDisabled={thinking}
                   />
                 ))}
 

@@ -274,6 +274,7 @@ async def test_the_treasury_answer_is_in_dollars_and_labelled_conditional(
     assert answer.facts is not None
     labels = [label for label, _ in answer.facts.rows]
     assert "Baseline" in labels and "Baseline (model estimate)" not in labels
+    assert dict(answer.facts.rows)["CUSIP"] == _CUSIP  # the scenario editor asks by it
     assert "Duration + convexity estimate (approximation)" in labels
     assert answer.note is not None and "not a forecast" in answer.note
     assert "treasury_yield_shock_v1" in answer.citations[0].label
@@ -329,11 +330,14 @@ async def test_a_treasury_scenario_question_is_answered_in_the_chat(
         assert answer.unanswered == ()
     assert len(await _scenario_rows(db_session)) == 1  # same baseline, same shock
 
+    # the scenario editor's own question (frontend/src/lib/scenario.ts)
+    fell = await _ask(ctx, f"What if {_CUSIP}'s yield fell by 25 bp?")
+    assert fell.text.startswith(f"If {_NAME}'s yield fell by 25 bp, from "), fell.text
     level = await _ask(ctx, "What if the 4.625% 2028 Treasury note had a yield of 5%?")
     assert level.text.startswith(f"If {_NAME}'s yield were 5%, from "), level.text
     nameless = await _ask(ctx, "What if Treasury yields rose 50bp?")
     assert nameless.text.startswith("Which Treasury should the scenario use?"), nameless.text
-    assert len(await _scenario_rows(db_session)) == 2
+    assert len(await _scenario_rows(db_session)) == 3
 
 
 async def test_a_research_run_finds_the_treasury_and_runs_the_scenario(

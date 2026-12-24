@@ -5392,6 +5392,7 @@ async def _scenario_reply(
         )
     )
     baseline_label = "Baseline (model estimate)" if estimate else "Baseline"
+    isin = await _isin_for_instrument(session, instrument_id)
     answer = ResearchAnswer(
         text=(
             f"If {name}'s yield {phrase}, from {y0:.3f}% to {y1:.3f}%, its dirty price would "
@@ -5403,6 +5404,7 @@ async def _scenario_reply(
             title=f"{name} — yield scenario",
             rows=[
                 ("Instrument", name),
+                *([("ISIN", isin)] if isin else []),
                 (baseline_label, f"{y0:.3f}% yield, £{p0:.4f} dirty, as of {as_of}"),
                 ("Scenario", f"yield {phrase}"),
                 ("Scenario yield", f"{y1:.3f}%"),
@@ -5496,6 +5498,7 @@ async def _treasury_scenario_reply(
             title=f"{name} — yield scenario",
             rows=[
                 ("Instrument", name),
+                *([("CUSIP", str(v["inputs"]["cusip"]))] if v["inputs"].get("cusip") else []),
                 ("Baseline", f"{y0:.3f}% yield, ${p0:.4f} dirty, as of {as_of}"),
                 ("Scenario", f"yield {phrase}"),
                 ("Scenario yield", f"{y1:.3f}%"),

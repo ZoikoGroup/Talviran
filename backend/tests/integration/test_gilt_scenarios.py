@@ -273,6 +273,7 @@ async def test_the_answer_is_labelled_conditional_and_cites_the_scenario(
     assert answer.facts is not None
     labels = [label for label, _ in answer.facts.rows]
     assert "Baseline (model estimate)" in labels
+    assert dict(answer.facts.rows)["ISIN"] == _ISIN  # the scenario editor asks by it
     assert "Duration estimate (approximation)" in labels
     assert "Duration + convexity estimate (approximation)" in labels
     assert answer.note is not None and "not a forecast" in answer.note
@@ -413,8 +414,15 @@ async def test_a_typed_scenario_question_is_answered_in_the_chat(
         assert answer.unanswered == ()  # the scenario is the answer, not a gap
     assert len(await _scenario_rows(db_session)) == 1  # same baseline, same shock
 
+    # the scenario editor's own questions (frontend/src/lib/scenario.ts)
+    fell = await _ask(ctx, f"What if {_ISIN}'s yield fell by 25 bp?")
+    assert fell.text.startswith(f"If {_NAME}'s yield fell by 25 bp, from "), fell.text
+    level = await _ask(ctx, f"What if {_ISIN} had a yield of 5%?")
+    assert level.text.startswith(f"If {_NAME}'s yield were 5%, from "), level.text
+    assert len(await _scenario_rows(db_session)) == 3
+
     unitless = await _ask(ctx, "What if the 2036 gilt's yield rose by 1?")
     assert "the change needs a unit" in unitless.text
     nameless = await _ask(ctx, "What if gilt yields rose 50bp?")
     assert nameless.text.startswith("Which gilt should the scenario use?")
-    assert len(await _scenario_rows(db_session)) == 1
+    assert len(await _scenario_rows(db_session)) == 3
