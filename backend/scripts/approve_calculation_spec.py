@@ -42,6 +42,7 @@ _GOLDEN_TEST_PATHS: dict[str, str] = {
     "gilt_model_risk_metrics_v1": "tests/golden/test_gilt_model_risk_metrics_v1_golden.py",
     "gilt_yield_shock_v1": "tests/golden/test_gilt_yield_shock_v1_golden.py",
     "treasury_yield_shock_v1": "tests/golden/test_treasury_yield_shock_v1_golden.py",
+    "hypothesis_test_v1": "tests/golden/test_hypothesis_test_v1_golden.py",
 }
 
 

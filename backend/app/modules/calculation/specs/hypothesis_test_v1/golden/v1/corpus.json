@@ -1,0 +1,1806 @@
+{
+  "source": "Fixtures: TAL-GAP-002 §6 (V10, V11) and hand-worked edge cases. Real cases: accepted facts in the Talvrin dev database on 2026-12-24 - US Treasury daily par yield curve (10 Year), Bank of England UK gilt nominal spot curve (10 years), GBP/USD spot rate - values copied exactly as stored.",
+  "fixture_cases": [
+    {
+      "name": "v10_every_year",
+      "note": "TAL-GAP-002 §6 / V10: 10%, 12%, 11%; 'improved every year' is contradicted (Y3 below Y2); net +1 pp.",
+      "proposition": {
+        "condition": "RISES_EVERY_PERIOD",
+        "periods": [
+          "Y1",
+          "Y2",
+          "Y3"
+        ],
+        "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": null
+      },
+      "observations": [
+        {
+          "period": "Y1",
+          "value": "10",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y1"
+        },
+        {
+          "period": "Y2",
+          "value": "12",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y2"
+        },
+        {
+          "period": "Y3",
+          "value": "11",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y3"
+        }
+      ],
+      "expected": {
+        "outcome": "CONTRADICTED",
+        "net_change": "1",
+        "supporting": [
+          {
+            "kind": "STEP",
+            "periods": [
+              "Y1",
+              "Y2"
+            ],
+            "values": [
+              "10",
+              "12"
+            ]
+          }
+        ],
+        "opposing": [
+          {
+            "kind": "STEP",
+            "periods": [
+              "Y2",
+              "Y3"
+            ],
+            "values": [
+              "12",
+              "11"
+            ]
+          }
+        ],
+        "missing_periods": [],
+        "comparability_breaks": [],
+        "limitations": [],
+        "falsification_rule": "Contradicted if any period is not strictly higher than the one before."
+      }
+    },
+    {
+      "name": "v10_net",
+      "note": "The same series: Y1 to Y3 overall rose +1 pp - which is not 'every year'.",
+      "proposition": {
+        "condition": "NET_RISE",
+        "periods": [
+          "Y1",
+          "Y2",
+          "Y3"
+        ],
+        "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": null
+      },
+      "observations": [
+        {
+          "period": "Y1",
+          "value": "10",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y1"
+        },
+        {
+          "period": "Y2",
+          "value": "12",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y2"
+        },
+        {
+          "period": "Y3",
+          "value": "11",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y3"
+        }
+      ],
+      "expected": {
+        "outcome": "SUPPORTED",
+        "net_change": "1",
+        "supporting": [
+          {
+            "kind": "NET",
+            "periods": [
+              "Y1",
+              "Y3"
+            ],
+            "values": [
+              "10",
+              "11"
+            ]
+          }
+        ],
+        "opposing": [],
+        "missing_periods": [],
+        "comparability_breaks": [],
+        "limitations": [],
+        "falsification_rule": "Contradicted if the last period is not strictly higher than the first."
+      }
+    },
+    {
+      "name": "v11_scope_break",
+      "note": "V11: Y3 in a different accounting scope, no approved bridge; inconclusive, nothing normalised.",
+      "proposition": {
+        "condition": "RISES_EVERY_PERIOD",
+        "periods": [
+          "Y1",
+          "Y2",
+          "Y3"
+        ],
+        "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": null
+      },
+      "observations": [
+        {
+          "period": "Y1",
+          "value": "10",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y1"
+        },
+        {
+          "period": "Y2",
+          "value": "12",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y2"
+        },
+        {
+          "period": "Y3",
+          "value": "11",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_EX_ACQUISITIONS",
+          "ref": "fixture margin Y3"
+        }
+      ],
+      "expected": {
+        "outcome": "INCONCLUSIVE",
+        "net_change": null,
+        "supporting": [
+          {
+            "kind": "STEP",
+            "periods": [
+              "Y1",
+              "Y2"
+            ],
+            "values": [
+              "10",
+              "12"
+            ]
+          }
+        ],
+        "opposing": [],
+        "missing_periods": [],
+        "comparability_breaks": [
+          "Y3"
+        ],
+        "limitations": [
+          "COMPARABILITY_BREAK"
+        ],
+        "falsification_rule": "Contradicted if any period is not strictly higher than the one before."
+      }
+    },
+    {
+      "name": "v11_causal",
+      "note": "V11: a correlated external event asked as cause; no causal method, so inconclusive whatever the data.",
+      "proposition": {
+        "condition": "RISES_EVERY_PERIOD",
+        "periods": [
+          "Y1",
+          "Y2",
+          "Y3"
+        ],
+        "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+        "analysis_type": "CAUSAL",
+        "threshold": null
+      },
+      "observations": [
+        {
+          "period": "Y1",
+          "value": "10",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y1"
+        },
+        {
+          "period": "Y2",
+          "value": "11",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y2"
+        },
+        {
+          "period": "Y3",
+          "value": "12",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y3"
+        }
+      ],
+      "expected": {
+        "outcome": "INCONCLUSIVE",
+        "net_change": "2",
+        "supporting": [
+          {
+            "kind": "STEP",
+            "periods": [
+              "Y1",
+              "Y2"
+            ],
+            "values": [
+              "10",
+              "11"
+            ]
+          },
+          {
+            "kind": "STEP",
+            "periods": [
+              "Y2",
+              "Y3"
+            ],
+            "values": [
+              "11",
+              "12"
+            ]
+          }
+        ],
+        "opposing": [],
+        "missing_periods": [],
+        "comparability_breaks": [],
+        "limitations": [
+          "NO_APPROVED_CAUSAL_METHOD"
+        ],
+        "falsification_rule": "Contradicted if any period is not strictly higher than the one before."
+      }
+    },
+    {
+      "name": "association",
+      "note": "An association question: descriptive findings shown, outcome inconclusive.",
+      "proposition": {
+        "condition": "RISES_EVERY_PERIOD",
+        "periods": [
+          "Y1",
+          "Y2",
+          "Y3"
+        ],
+        "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+        "analysis_type": "ASSOCIATION",
+        "threshold": null
+      },
+      "observations": [
+        {
+          "period": "Y1",
+          "value": "10",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y1"
+        },
+        {
+          "period": "Y2",
+          "value": "11",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y2"
+        },
+        {
+          "period": "Y3",
+          "value": "12",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y3"
+        }
+      ],
+      "expected": {
+        "outcome": "INCONCLUSIVE",
+        "net_change": "2",
+        "supporting": [
+          {
+            "kind": "STEP",
+            "periods": [
+              "Y1",
+              "Y2"
+            ],
+            "values": [
+              "10",
+              "11"
+            ]
+          },
+          {
+            "kind": "STEP",
+            "periods": [
+              "Y2",
+              "Y3"
+            ],
+            "values": [
+              "11",
+              "12"
+            ]
+          }
+        ],
+        "opposing": [],
+        "missing_periods": [],
+        "comparability_breaks": [],
+        "limitations": [
+          "NO_APPROVED_ASSOCIATION_METHOD"
+        ],
+        "falsification_rule": "Contradicted if any period is not strictly higher than the one before."
+      }
+    },
+    {
+      "name": "gap_contradicts",
+      "note": "Y2 missing, Y3 below Y1: some year fell, so contradicted across the gap.",
+      "proposition": {
+        "condition": "RISES_EVERY_PERIOD",
+        "periods": [
+          "Y1",
+          "Y2",
+          "Y3"
+        ],
+        "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": null
+      },
+      "observations": [
+        {
+          "period": "Y1",
+          "value": "10",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y1"
+        },
+        {
+          "period": "Y3",
+          "value": "9",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y3"
+        }
+      ],
+      "expected": {
+        "outcome": "CONTRADICTED",
+        "net_change": "-1",
+        "supporting": [],
+        "opposing": [
+          {
+            "kind": "GAP_STEP",
+            "periods": [
+              "Y1",
+              "Y3"
+            ],
+            "values": [
+              "10",
+              "9"
+            ]
+          }
+        ],
+        "missing_periods": [
+          "Y2"
+        ],
+        "comparability_breaks": [],
+        "limitations": [
+          "MISSING_PERIODS"
+        ],
+        "falsification_rule": "Contradicted if any period is not strictly higher than the one before."
+      }
+    },
+    {
+      "name": "gap_undecided",
+      "note": "Y2 missing, Y3 above Y1: cannot tell whether each year rose; inconclusive, Y2 never filled in.",
+      "proposition": {
+        "condition": "RISES_EVERY_PERIOD",
+        "periods": [
+          "Y1",
+          "Y2",
+          "Y3"
+        ],
+        "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": null
+      },
+      "observations": [
+        {
+          "period": "Y1",
+          "value": "10",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y1"
+        },
+        {
+          "period": "Y3",
+          "value": "12",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y3"
+        }
+      ],
+      "expected": {
+        "outcome": "INCONCLUSIVE",
+        "net_change": "2",
+        "supporting": [],
+        "opposing": [],
+        "missing_periods": [
+          "Y2"
+        ],
+        "comparability_breaks": [],
+        "limitations": [
+          "MISSING_PERIODS"
+        ],
+        "falsification_rule": "Contradicted if any period is not strictly higher than the one before."
+      }
+    },
+    {
+      "name": "null_is_missing",
+      "note": "Y2 present with no value: missing, never zero.",
+      "proposition": {
+        "condition": "RISES_EVERY_PERIOD",
+        "periods": [
+          "Y1",
+          "Y2",
+          "Y3"
+        ],
+        "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": null
+      },
+      "observations": [
+        {
+          "period": "Y1",
+          "value": "10",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y1"
+        },
+        {
+          "period": "Y2",
+          "value": null,
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y2"
+        },
+        {
+          "period": "Y3",
+          "value": "12",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y3"
+        }
+      ],
+      "expected": {
+        "outcome": "INCONCLUSIVE",
+        "net_change": "2",
+        "supporting": [],
+        "opposing": [],
+        "missing_periods": [
+          "Y2"
+        ],
+        "comparability_breaks": [],
+        "limitations": [
+          "MISSING_PERIODS"
+        ],
+        "falsification_rule": "Contradicted if any period is not strictly higher than the one before."
+      }
+    },
+    {
+      "name": "equal_is_not_a_rise",
+      "note": "10 then 10: not a rise.",
+      "proposition": {
+        "condition": "RISES_EVERY_PERIOD",
+        "periods": [
+          "Y1",
+          "Y2"
+        ],
+        "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": null
+      },
+      "observations": [
+        {
+          "period": "Y1",
+          "value": "10",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y1"
+        },
+        {
+          "period": "Y2",
+          "value": "10.000",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y2"
+        }
+      ],
+      "expected": {
+        "outcome": "CONTRADICTED",
+        "net_change": "0.000",
+        "supporting": [],
+        "opposing": [
+          {
+            "kind": "STEP",
+            "periods": [
+              "Y1",
+              "Y2"
+            ],
+            "values": [
+              "10",
+              "10.000"
+            ]
+          }
+        ],
+        "missing_periods": [],
+        "comparability_breaks": [],
+        "limitations": [],
+        "falsification_rule": "Contradicted if any period is not strictly higher than the one before."
+      }
+    },
+    {
+      "name": "threshold_strict",
+      "note": "Above 3: 3.1 is, 3.0 is not.",
+      "proposition": {
+        "condition": "ALWAYS_ABOVE",
+        "periods": [
+          "Y1",
+          "Y2"
+        ],
+        "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": "3"
+      },
+      "observations": [
+        {
+          "period": "Y1",
+          "value": "3.1",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y1"
+        },
+        {
+          "period": "Y2",
+          "value": "3.0",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "fixture margin Y2"
+        }
+      ],
+      "expected": {
+        "outcome": "CONTRADICTED",
+        "net_change": "-0.1",
+        "supporting": [
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "Y1"
+            ],
+            "values": [
+              "3.1"
+            ]
+          }
+        ],
+        "opposing": [
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "Y2"
+            ],
+            "values": [
+              "3.0"
+            ]
+          }
+        ],
+        "missing_periods": [],
+        "comparability_breaks": [],
+        "limitations": [],
+        "falsification_rule": "Contradicted if any period is not strictly above the threshold."
+      }
+    }
+  ],
+  "real_cases": [
+    {
+      "name": "ust10_rose_dec1_3",
+      "note": "Real: 5.06, 5.07, 5.08.",
+      "proposition": {
+        "condition": "RISES_EVERY_PERIOD",
+        "periods": [
+          "2026-12-01",
+          "2026-12-02",
+          "2026-12-03"
+        ],
+        "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": null
+      },
+      "observations": [
+        {
+          "period": "2026-12-01",
+          "value": "5.06",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-01"
+        },
+        {
+          "period": "2026-12-02",
+          "value": "5.07",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-02"
+        },
+        {
+          "period": "2026-12-03",
+          "value": "5.08",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-03"
+        }
+      ],
+      "expected": {
+        "outcome": "SUPPORTED",
+        "net_change": "0.02",
+        "supporting": [
+          {
+            "kind": "STEP",
+            "periods": [
+              "2026-12-01",
+              "2026-12-02"
+            ],
+            "values": [
+              "5.06",
+              "5.07"
+            ]
+          },
+          {
+            "kind": "STEP",
+            "periods": [
+              "2026-12-02",
+              "2026-12-03"
+            ],
+            "values": [
+              "5.07",
+              "5.08"
+            ]
+          }
+        ],
+        "opposing": [],
+        "missing_periods": [],
+        "comparability_breaks": [],
+        "limitations": [],
+        "falsification_rule": "Contradicted if any period is not strictly higher than the one before."
+      }
+    },
+    {
+      "name": "ust10_rose_dec1_8",
+      "note": "Real: rose to 5.08 on 3 Dec, then 5.01.",
+      "proposition": {
+        "condition": "RISES_EVERY_PERIOD",
+        "periods": [
+          "2026-12-01",
+          "2026-12-02",
+          "2026-12-03",
+          "2026-12-04",
+          "2026-12-07",
+          "2026-12-08"
+        ],
+        "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": null
+      },
+      "observations": [
+        {
+          "period": "2026-12-01",
+          "value": "5.06",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-01"
+        },
+        {
+          "period": "2026-12-02",
+          "value": "5.07",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-02"
+        },
+        {
+          "period": "2026-12-03",
+          "value": "5.08",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-03"
+        },
+        {
+          "period": "2026-12-04",
+          "value": "5.01",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-04"
+        },
+        {
+          "period": "2026-12-07",
+          "value": "5.01",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-07"
+        },
+        {
+          "period": "2026-12-08",
+          "value": "5.01",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-08"
+        }
+      ],
+      "expected": {
+        "outcome": "CONTRADICTED",
+        "net_change": "-0.05",
+        "supporting": [
+          {
+            "kind": "STEP",
+            "periods": [
+              "2026-12-01",
+              "2026-12-02"
+            ],
+            "values": [
+              "5.06",
+              "5.07"
+            ]
+          },
+          {
+            "kind": "STEP",
+            "periods": [
+              "2026-12-02",
+              "2026-12-03"
+            ],
+            "values": [
+              "5.07",
+              "5.08"
+            ]
+          }
+        ],
+        "opposing": [
+          {
+            "kind": "STEP",
+            "periods": [
+              "2026-12-03",
+              "2026-12-04"
+            ],
+            "values": [
+              "5.08",
+              "5.01"
+            ]
+          },
+          {
+            "kind": "STEP",
+            "periods": [
+              "2026-12-04",
+              "2026-12-07"
+            ],
+            "values": [
+              "5.01",
+              "5.01"
+            ]
+          },
+          {
+            "kind": "STEP",
+            "periods": [
+              "2026-12-07",
+              "2026-12-08"
+            ],
+            "values": [
+              "5.01",
+              "5.01"
+            ]
+          }
+        ],
+        "missing_periods": [],
+        "comparability_breaks": [],
+        "limitations": [],
+        "falsification_rule": "Contradicted if any period is not strictly higher than the one before."
+      }
+    },
+    {
+      "name": "ust10_fell_dec4_8",
+      "note": "Real: 5.01 three days running - no fall.",
+      "proposition": {
+        "condition": "FALLS_EVERY_PERIOD",
+        "periods": [
+          "2026-12-04",
+          "2026-12-07",
+          "2026-12-08"
+        ],
+        "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": null
+      },
+      "observations": [
+        {
+          "period": "2026-12-04",
+          "value": "5.01",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-04"
+        },
+        {
+          "period": "2026-12-07",
+          "value": "5.01",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-07"
+        },
+        {
+          "period": "2026-12-08",
+          "value": "5.01",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-08"
+        }
+      ],
+      "expected": {
+        "outcome": "CONTRADICTED",
+        "net_change": "0.00",
+        "supporting": [],
+        "opposing": [
+          {
+            "kind": "STEP",
+            "periods": [
+              "2026-12-04",
+              "2026-12-07"
+            ],
+            "values": [
+              "5.01",
+              "5.01"
+            ]
+          },
+          {
+            "kind": "STEP",
+            "periods": [
+              "2026-12-07",
+              "2026-12-08"
+            ],
+            "values": [
+              "5.01",
+              "5.01"
+            ]
+          }
+        ],
+        "missing_periods": [],
+        "comparability_breaks": [],
+        "limitations": [],
+        "falsification_rule": "Contradicted if any period is not strictly lower than the one before."
+      }
+    },
+    {
+      "name": "ust10_net_fall_oct21_dec8",
+      "note": "Real: 5.13 to 5.01.",
+      "proposition": {
+        "condition": "NET_FALL",
+        "periods": [
+          "2026-10-21",
+          "2026-12-08"
+        ],
+        "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": null
+      },
+      "observations": [
+        {
+          "period": "2026-10-21",
+          "value": "5.13",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-10-21"
+        },
+        {
+          "period": "2026-12-08",
+          "value": "5.01",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-08"
+        }
+      ],
+      "expected": {
+        "outcome": "SUPPORTED",
+        "net_change": "-0.12",
+        "supporting": [
+          {
+            "kind": "NET",
+            "periods": [
+              "2026-10-21",
+              "2026-12-08"
+            ],
+            "values": [
+              "5.13",
+              "5.01"
+            ]
+          }
+        ],
+        "opposing": [],
+        "missing_periods": [],
+        "comparability_breaks": [],
+        "limitations": [],
+        "falsification_rule": "Contradicted if the last period is not strictly lower than the first."
+      }
+    },
+    {
+      "name": "ust10_above_4_9",
+      "note": "Real: lowest 4.93.",
+      "proposition": {
+        "condition": "ALWAYS_ABOVE",
+        "periods": [
+          "2026-11-27",
+          "2026-11-30",
+          "2026-12-01",
+          "2026-12-02",
+          "2026-12-03",
+          "2026-12-04",
+          "2026-12-07",
+          "2026-12-08"
+        ],
+        "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": "4.9"
+      },
+      "observations": [
+        {
+          "period": "2026-11-27",
+          "value": "4.94",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-11-27"
+        },
+        {
+          "period": "2026-11-30",
+          "value": "4.93",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-11-30"
+        },
+        {
+          "period": "2026-12-01",
+          "value": "5.06",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-01"
+        },
+        {
+          "period": "2026-12-02",
+          "value": "5.07",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-02"
+        },
+        {
+          "period": "2026-12-03",
+          "value": "5.08",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-03"
+        },
+        {
+          "period": "2026-12-04",
+          "value": "5.01",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-04"
+        },
+        {
+          "period": "2026-12-07",
+          "value": "5.01",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-07"
+        },
+        {
+          "period": "2026-12-08",
+          "value": "5.01",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-08"
+        }
+      ],
+      "expected": {
+        "outcome": "SUPPORTED",
+        "net_change": "0.07",
+        "supporting": [
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-11-27"
+            ],
+            "values": [
+              "4.94"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-11-30"
+            ],
+            "values": [
+              "4.93"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-12-01"
+            ],
+            "values": [
+              "5.06"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-12-02"
+            ],
+            "values": [
+              "5.07"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-12-03"
+            ],
+            "values": [
+              "5.08"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-12-04"
+            ],
+            "values": [
+              "5.01"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-12-07"
+            ],
+            "values": [
+              "5.01"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-12-08"
+            ],
+            "values": [
+              "5.01"
+            ]
+          }
+        ],
+        "opposing": [],
+        "missing_periods": [],
+        "comparability_breaks": [],
+        "limitations": [],
+        "falsification_rule": "Contradicted if any period is not strictly above the threshold."
+      }
+    },
+    {
+      "name": "ust10_above_5",
+      "note": "Real: 4.94 and 4.93 are not above 5.",
+      "proposition": {
+        "condition": "ALWAYS_ABOVE",
+        "periods": [
+          "2026-11-27",
+          "2026-11-30",
+          "2026-12-01",
+          "2026-12-02",
+          "2026-12-03",
+          "2026-12-04",
+          "2026-12-07",
+          "2026-12-08"
+        ],
+        "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": "5"
+      },
+      "observations": [
+        {
+          "period": "2026-11-27",
+          "value": "4.94",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-11-27"
+        },
+        {
+          "period": "2026-11-30",
+          "value": "4.93",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-11-30"
+        },
+        {
+          "period": "2026-12-01",
+          "value": "5.06",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-01"
+        },
+        {
+          "period": "2026-12-02",
+          "value": "5.07",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-02"
+        },
+        {
+          "period": "2026-12-03",
+          "value": "5.08",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-03"
+        },
+        {
+          "period": "2026-12-04",
+          "value": "5.01",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-04"
+        },
+        {
+          "period": "2026-12-07",
+          "value": "5.01",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-07"
+        },
+        {
+          "period": "2026-12-08",
+          "value": "5.01",
+          "definition": "US_TREASURY_PAR_YIELD_CURVE|BC_10YEAR|par_yield_pct",
+          "ref": "US Treasury 10-year par yield (US Treasury, accepted fact) 2026-12-08"
+        }
+      ],
+      "expected": {
+        "outcome": "CONTRADICTED",
+        "net_change": "0.07",
+        "supporting": [
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-12-01"
+            ],
+            "values": [
+              "5.06"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-12-02"
+            ],
+            "values": [
+              "5.07"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-12-03"
+            ],
+            "values": [
+              "5.08"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-12-04"
+            ],
+            "values": [
+              "5.01"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-12-07"
+            ],
+            "values": [
+              "5.01"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-12-08"
+            ],
+            "values": [
+              "5.01"
+            ]
+          }
+        ],
+        "opposing": [
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-11-27"
+            ],
+            "values": [
+              "4.94"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-11-30"
+            ],
+            "values": [
+              "4.93"
+            ]
+          }
+        ],
+        "missing_periods": [],
+        "comparability_breaks": [],
+        "limitations": [],
+        "falsification_rule": "Contradicted if any period is not strictly above the threshold."
+      }
+    },
+    {
+      "name": "gilt10_fell_dec1_7",
+      "note": "Real: fell, rose on 3 Dec, fell.",
+      "proposition": {
+        "condition": "FALLS_EVERY_PERIOD",
+        "periods": [
+          "2026-12-01",
+          "2026-12-02",
+          "2026-12-03",
+          "2026-12-04",
+          "2026-12-07"
+        ],
+        "definition": "UK_GILT_NOMINAL_SPOT_CURVE|10|spot_rate_pct",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": null
+      },
+      "observations": [
+        {
+          "period": "2026-12-01",
+          "value": "5.244587",
+          "definition": "UK_GILT_NOMINAL_SPOT_CURVE|10|spot_rate_pct",
+          "ref": "UK gilt 10-year nominal spot rate (Bank of England, accepted fact) 2026-12-01"
+        },
+        {
+          "period": "2026-12-02",
+          "value": "5.229945",
+          "definition": "UK_GILT_NOMINAL_SPOT_CURVE|10|spot_rate_pct",
+          "ref": "UK gilt 10-year nominal spot rate (Bank of England, accepted fact) 2026-12-02"
+        },
+        {
+          "period": "2026-12-03",
+          "value": "5.235042",
+          "definition": "UK_GILT_NOMINAL_SPOT_CURVE|10|spot_rate_pct",
+          "ref": "UK gilt 10-year nominal spot rate (Bank of England, accepted fact) 2026-12-03"
+        },
+        {
+          "period": "2026-12-04",
+          "value": "5.162932",
+          "definition": "UK_GILT_NOMINAL_SPOT_CURVE|10|spot_rate_pct",
+          "ref": "UK gilt 10-year nominal spot rate (Bank of England, accepted fact) 2026-12-04"
+        },
+        {
+          "period": "2026-12-07",
+          "value": "5.132859",
+          "definition": "UK_GILT_NOMINAL_SPOT_CURVE|10|spot_rate_pct",
+          "ref": "UK gilt 10-year nominal spot rate (Bank of England, accepted fact) 2026-12-07"
+        }
+      ],
+      "expected": {
+        "outcome": "CONTRADICTED",
+        "net_change": "-0.111728",
+        "supporting": [
+          {
+            "kind": "STEP",
+            "periods": [
+              "2026-12-01",
+              "2026-12-02"
+            ],
+            "values": [
+              "5.244587",
+              "5.229945"
+            ]
+          },
+          {
+            "kind": "STEP",
+            "periods": [
+              "2026-12-03",
+              "2026-12-04"
+            ],
+            "values": [
+              "5.235042",
+              "5.162932"
+            ]
+          },
+          {
+            "kind": "STEP",
+            "periods": [
+              "2026-12-04",
+              "2026-12-07"
+            ],
+            "values": [
+              "5.162932",
+              "5.132859"
+            ]
+          }
+        ],
+        "opposing": [
+          {
+            "kind": "STEP",
+            "periods": [
+              "2026-12-02",
+              "2026-12-03"
+            ],
+            "values": [
+              "5.229945",
+              "5.235042"
+            ]
+          }
+        ],
+        "missing_periods": [],
+        "comparability_breaks": [],
+        "limitations": [],
+        "falsification_rule": "Contradicted if any period is not strictly lower than the one before."
+      }
+    },
+    {
+      "name": "gilt10_fell_dec3_7",
+      "note": "Real: 5.235042, 5.162932, 5.132859.",
+      "proposition": {
+        "condition": "FALLS_EVERY_PERIOD",
+        "periods": [
+          "2026-12-03",
+          "2026-12-04",
+          "2026-12-07"
+        ],
+        "definition": "UK_GILT_NOMINAL_SPOT_CURVE|10|spot_rate_pct",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": null
+      },
+      "observations": [
+        {
+          "period": "2026-12-03",
+          "value": "5.235042",
+          "definition": "UK_GILT_NOMINAL_SPOT_CURVE|10|spot_rate_pct",
+          "ref": "UK gilt 10-year nominal spot rate (Bank of England, accepted fact) 2026-12-03"
+        },
+        {
+          "period": "2026-12-04",
+          "value": "5.162932",
+          "definition": "UK_GILT_NOMINAL_SPOT_CURVE|10|spot_rate_pct",
+          "ref": "UK gilt 10-year nominal spot rate (Bank of England, accepted fact) 2026-12-04"
+        },
+        {
+          "period": "2026-12-07",
+          "value": "5.132859",
+          "definition": "UK_GILT_NOMINAL_SPOT_CURVE|10|spot_rate_pct",
+          "ref": "UK gilt 10-year nominal spot rate (Bank of England, accepted fact) 2026-12-07"
+        }
+      ],
+      "expected": {
+        "outcome": "SUPPORTED",
+        "net_change": "-0.102183",
+        "supporting": [
+          {
+            "kind": "STEP",
+            "periods": [
+              "2026-12-03",
+              "2026-12-04"
+            ],
+            "values": [
+              "5.235042",
+              "5.162932"
+            ]
+          },
+          {
+            "kind": "STEP",
+            "periods": [
+              "2026-12-04",
+              "2026-12-07"
+            ],
+            "values": [
+              "5.162932",
+              "5.132859"
+            ]
+          }
+        ],
+        "opposing": [],
+        "missing_periods": [],
+        "comparability_breaks": [],
+        "limitations": [],
+        "falsification_rule": "Contradicted if any period is not strictly lower than the one before."
+      }
+    },
+    {
+      "name": "gbpusd_below_1_32_with_gap",
+      "note": "Real: every rate held is below 1.32, but 8 Dec was never received - inconclusive.",
+      "proposition": {
+        "condition": "ALWAYS_BELOW",
+        "periods": [
+          "2026-11-25",
+          "2026-11-26",
+          "2026-11-27",
+          "2026-11-30",
+          "2026-12-01",
+          "2026-12-02",
+          "2026-12-03",
+          "2026-12-04",
+          "2026-12-07",
+          "2026-12-08",
+          "2026-12-09"
+        ],
+        "definition": "FX_SPOT_RATE|GBP/USD|rate",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": "1.32"
+      },
+      "observations": [
+        {
+          "period": "2026-11-25",
+          "value": "1.3062",
+          "definition": "FX_SPOT_RATE|GBP/USD|rate",
+          "ref": "GBP/USD spot rate (accepted fact) 2026-11-25"
+        },
+        {
+          "period": "2026-11-26",
+          "value": "1.311",
+          "definition": "FX_SPOT_RATE|GBP/USD|rate",
+          "ref": "GBP/USD spot rate (accepted fact) 2026-11-26"
+        },
+        {
+          "period": "2026-11-27",
+          "value": "1.3106",
+          "definition": "FX_SPOT_RATE|GBP/USD|rate",
+          "ref": "GBP/USD spot rate (accepted fact) 2026-11-27"
+        },
+        {
+          "period": "2026-11-30",
+          "value": "1.3032",
+          "definition": "FX_SPOT_RATE|GBP/USD|rate",
+          "ref": "GBP/USD spot rate (accepted fact) 2026-11-30"
+        },
+        {
+          "period": "2026-12-01",
+          "value": "1.3028",
+          "definition": "FX_SPOT_RATE|GBP/USD|rate",
+          "ref": "GBP/USD spot rate (accepted fact) 2026-12-01"
+        },
+        {
+          "period": "2026-12-02",
+          "value": "1.3026",
+          "definition": "FX_SPOT_RATE|GBP/USD|rate",
+          "ref": "GBP/USD spot rate (accepted fact) 2026-12-02"
+        },
+        {
+          "period": "2026-12-03",
+          "value": "1.2978",
+          "definition": "FX_SPOT_RATE|GBP/USD|rate",
+          "ref": "GBP/USD spot rate (accepted fact) 2026-12-03"
+        },
+        {
+          "period": "2026-12-04",
+          "value": "1.3",
+          "definition": "FX_SPOT_RATE|GBP/USD|rate",
+          "ref": "GBP/USD spot rate (accepted fact) 2026-12-04"
+        },
+        {
+          "period": "2026-12-07",
+          "value": "1.2994",
+          "definition": "FX_SPOT_RATE|GBP/USD|rate",
+          "ref": "GBP/USD spot rate (accepted fact) 2026-12-07"
+        },
+        {
+          "period": "2026-12-09",
+          "value": "1.3002",
+          "definition": "FX_SPOT_RATE|GBP/USD|rate",
+          "ref": "GBP/USD spot rate (accepted fact) 2026-12-09"
+        }
+      ],
+      "expected": {
+        "outcome": "INCONCLUSIVE",
+        "net_change": "-0.0060",
+        "supporting": [
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-11-25"
+            ],
+            "values": [
+              "1.3062"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-11-26"
+            ],
+            "values": [
+              "1.311"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-11-27"
+            ],
+            "values": [
+              "1.3106"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-11-30"
+            ],
+            "values": [
+              "1.3032"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-12-01"
+            ],
+            "values": [
+              "1.3028"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-12-02"
+            ],
+            "values": [
+              "1.3026"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-12-03"
+            ],
+            "values": [
+              "1.2978"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-12-04"
+            ],
+            "values": [
+              "1.3"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-12-07"
+            ],
+            "values": [
+              "1.2994"
+            ]
+          },
+          {
+            "kind": "LEVEL",
+            "periods": [
+              "2026-12-09"
+            ],
+            "values": [
+              "1.3002"
+            ]
+          }
+        ],
+        "opposing": [],
+        "missing_periods": [
+          "2026-12-08"
+        ],
+        "comparability_breaks": [],
+        "limitations": [
+          "MISSING_PERIODS"
+        ],
+        "falsification_rule": "Contradicted if any period is not strictly below the threshold."
+      }
+    },
+    {
+      "name": "gbpusd_net_fall",
+      "note": "Real: 1.3062 to 1.3002.",
+      "proposition": {
+        "condition": "NET_FALL",
+        "periods": [
+          "2026-11-25",
+          "2026-12-09"
+        ],
+        "definition": "FX_SPOT_RATE|GBP/USD|rate",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": null
+      },
+      "observations": [
+        {
+          "period": "2026-11-25",
+          "value": "1.3062",
+          "definition": "FX_SPOT_RATE|GBP/USD|rate",
+          "ref": "GBP/USD spot rate (accepted fact) 2026-11-25"
+        },
+        {
+          "period": "2026-12-09",
+          "value": "1.3002",
+          "definition": "FX_SPOT_RATE|GBP/USD|rate",
+          "ref": "GBP/USD spot rate (accepted fact) 2026-12-09"
+        }
+      ],
+      "expected": {
+        "outcome": "SUPPORTED",
+        "net_change": "-0.0060",
+        "supporting": [
+          {
+            "kind": "NET",
+            "periods": [
+              "2026-11-25",
+              "2026-12-09"
+            ],
+            "values": [
+              "1.3062",
+              "1.3002"
+            ]
+          }
+        ],
+        "opposing": [],
+        "missing_periods": [],
+        "comparability_breaks": [],
+        "limitations": [],
+        "falsification_rule": "Contradicted if the last period is not strictly lower than the first."
+      }
+    },
+    {
+      "name": "gbpusd_rose_dec3_4",
+      "note": "Real: 1.2978 to 1.3.",
+      "proposition": {
+        "condition": "RISES_EVERY_PERIOD",
+        "periods": [
+          "2026-12-03",
+          "2026-12-04"
+        ],
+        "definition": "FX_SPOT_RATE|GBP/USD|rate",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": null
+      },
+      "observations": [
+        {
+          "period": "2026-12-03",
+          "value": "1.2978",
+          "definition": "FX_SPOT_RATE|GBP/USD|rate",
+          "ref": "GBP/USD spot rate (accepted fact) 2026-12-03"
+        },
+        {
+          "period": "2026-12-04",
+          "value": "1.3",
+          "definition": "FX_SPOT_RATE|GBP/USD|rate",
+          "ref": "GBP/USD spot rate (accepted fact) 2026-12-04"
+        }
+      ],
+      "expected": {
+        "outcome": "SUPPORTED",
+        "net_change": "0.0022",
+        "supporting": [
+          {
+            "kind": "STEP",
+            "periods": [
+              "2026-12-03",
+              "2026-12-04"
+            ],
+            "values": [
+              "1.2978",
+              "1.3"
+            ]
+          }
+        ],
+        "opposing": [],
+        "missing_periods": [],
+        "comparability_breaks": [],
+        "limitations": [],
+        "falsification_rule": "Contradicted if any period is not strictly higher than the one before."
+      }
+    }
+  ],
+  "rejection_cases": [
+    {
+      "name": "unknown_condition",
+      "note": "",
+      "proposition": {
+        "condition": "IMPROVED",
+        "periods": [
+          "Y1",
+          "Y2",
+          "Y3"
+        ],
+        "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": null
+      },
+      "observations": [],
+      "expected_rejection": "UNKNOWN_CONDITION"
+    },
+    {
+      "name": "threshold_required",
+      "note": "",
+      "proposition": {
+        "condition": "ALWAYS_ABOVE",
+        "periods": [
+          "Y1",
+          "Y2",
+          "Y3"
+        ],
+        "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": null
+      },
+      "observations": [],
+      "expected_rejection": "THRESHOLD_REQUIRED"
+    },
+    {
+      "name": "threshold_not_allowed",
+      "note": "",
+      "proposition": {
+        "condition": "NET_RISE",
+        "periods": [
+          "Y1",
+          "Y2",
+          "Y3"
+        ],
+        "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": "3"
+      },
+      "observations": [],
+      "expected_rejection": "THRESHOLD_NOT_ALLOWED"
+    },
+    {
+      "name": "too_few_periods",
+      "note": "",
+      "proposition": {
+        "condition": "RISES_EVERY_PERIOD",
+        "periods": [
+          "Y1"
+        ],
+        "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": null
+      },
+      "observations": [],
+      "expected_rejection": "TOO_FEW_PERIODS"
+    },
+    {
+      "name": "periods_not_ordered",
+      "note": "",
+      "proposition": {
+        "condition": "RISES_EVERY_PERIOD",
+        "periods": [
+          "Y2",
+          "Y1"
+        ],
+        "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": null
+      },
+      "observations": [],
+      "expected_rejection": "PERIODS_NOT_ORDERED"
+    },
+    {
+      "name": "duplicate_observation",
+      "note": "",
+      "proposition": {
+        "condition": "RISES_EVERY_PERIOD",
+        "periods": [
+          "Y1",
+          "Y2",
+          "Y3"
+        ],
+        "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": null
+      },
+      "observations": [
+        {
+          "period": "Y1",
+          "value": "1",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "f Y1"
+        },
+        {
+          "period": "Y1",
+          "value": "2",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "f Y1"
+        }
+      ],
+      "expected_rejection": "DUPLICATE_OBSERVATION"
+    },
+    {
+      "name": "observation_outside_periods",
+      "note": "",
+      "proposition": {
+        "condition": "RISES_EVERY_PERIOD",
+        "periods": [
+          "Y1",
+          "Y2",
+          "Y3"
+        ],
+        "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+        "analysis_type": "DESCRIPTIVE",
+        "threshold": null
+      },
+      "observations": [
+        {
+          "period": "Y4",
+          "value": "1",
+          "definition": "OPERATING_MARGIN_PCT|ISSUER_A|SCOPE_REPORTED",
+          "ref": "f Y4"
+        }
+      ],
+      "expected_rejection": "OBSERVATION_OUTSIDE_PERIODS"
+    }
+  ]
+}

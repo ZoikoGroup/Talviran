@@ -489,6 +489,20 @@ async def seed() -> None:
                 "(scripts.approve_calculation_spec)."
             ),
         )
+        await _seed_calculation_specification(
+            session,
+            code="hypothesis_test_v1",
+            version="1",
+            description=(
+                "HYPOTHESIS OUTCOME (never a rating): a user's proposition about one "
+                "series (rose/fell every period, net rise/fall, always above/below a "
+                "threshold) tested against accepted facts - supported, contradicted "
+                "or inconclusive, with the evidence on each side, missing periods "
+                "and comparability breaks. Descriptive only; association and causal "
+                "questions are always inconclusive. TAL-GAP-002 section 6. DRAFT "
+                "until its golden gate passes (scripts.approve_calculation_spec)."
+            ),
+        )
         await session.commit()
     print("Seed complete.")
 
