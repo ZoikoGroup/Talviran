@@ -10,8 +10,11 @@ path: 2 Jan 4.19, 5 Jan 4.17, ... 14 Jan 4.15, 15 Jan 4.17, 16 Jan 4.24,
 from __future__ import annotations
 
 import datetime as dt
+import uuid
 from decimal import Decimal
+from typing import Any
 
+import httpx
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,6 +31,7 @@ from app.modules.calculation.models import (
 )
 from app.modules.calculation.pipeline import hypothesis_test as ht
 from app.modules.calculation.specs.hypothesis_test_v1 import implementation as spec
+from app.modules.evidence import service as evidence_service
 from app.modules.market.models import AcceptedFact
 from app.modules.market.pipeline.correction_propagation import record_correction_and_propagate
 from app.modules.market.pipeline.treasury_curve_ingest import (
@@ -35,6 +39,10 @@ from app.modules.market.pipeline.treasury_curve_ingest import (
     ingest_treasury_curve_point_candidate,
     treasury_curve_point_subject_id,
 )
+from app.modules.research.runs import service as runs
+from app.modules.research.runs.planner import plan_question
+from app.modules.rights.models import RightsGrant
+from tests.integration.test_research_runs import _drive, _messages, _setup, _state
 from tests.integration.test_treasury_curve_ingest import (
     _parse_fixture,
     _seed_rights_profile,
@@ -44,9 +52,15 @@ from tests.integration.test_treasury_curve_ingest import (
 _TEN_YEAR = ht.Series(ht.SERIES_UST_PAR, "BC_10YEAR")
 
 
-async def _seed(session: AsyncSession, *, spec_status: str = STATUS_APPROVED) -> None:
+async def _seed(
+    session: AsyncSession, *, spec_status: str = STATUS_APPROVED, display: bool = True
+) -> None:
     """January 2026's 10-year par yields, as the real pipeline stores them."""
     profile_id = await _seed_rights_profile(session)
+    if display:
+        session.add(
+            RightsGrant(rights_profile_id=profile_id, action="display", permission_state="ALLOW")
+        )
     artifact = await _seed_source_artifact(session)
     for point in _parse_fixture():
         if point.tenor_field == "BC_10YEAR" and point.curve_date.month == 1:
@@ -205,3 +219,126 @@ async def test_a_correction_re_tests_the_hypothesis(db_session: AsyncSession) ->
     await db_session.refresh(original)
     assert (original.status, original.superseded_by_id) == ("SUPERSEDED", retested.id)
     assert original.value["outcome"] == spec.SUPPORTED  # what was said is kept
+
+
+async def _chat(ctx: Any, question: str) -> evidence_service.ResearchAnswer:
+    answer = await evidence_service.assemble_research_answer(
+        ctx.session, query_text=question, principal_id=ctx.principal_id,
+        account_id=ctx.account_id,
+    )
+    await ctx.session.commit()
+    await ctx.rls()
+    return answer
+
+
+async def test_the_chat_tests_a_stated_hypothesis(
+    db_session: AsyncSession, supabase_http: httpx.AsyncClient
+) -> None:
+    ctx = await _setup(db_session, supabase_http)
+    await _seed(db_session)
+    await ctx.rls()
+    answer = await _chat(
+        ctx,
+        "Did the US 10-year Treasury yield rise every day from 14 January to 16 January 2026?",
+    )
+    assert answer.text.startswith(
+        "Supported, for the stated conditions. All 2 checks agree with it; over the whole "
+        "range it moved 0.09 percentage points."
+    ), answer.text
+    assert "not an investment view" in answer.text
+    assert answer.facts is not None
+    rows = dict(answer.facts.rows)
+    assert rows["Your hypothesis"] == (
+        "The US Treasury 10-year par yield rose every day from 14 Jan 2026 to 16 Jan 2026."
+    )
+    assert rows["Evidence for"] == (
+        "2: 2026-01-14 4.15% → 2026-01-15 4.17%; 2026-01-15 4.17% → 2026-01-16 4.24%"
+    )
+    assert rows["Evidence against"] == "0"
+    assert answer.evidence_bundle_id is not None
+
+    holiday = await _chat(
+        ctx,
+        "Did the US 10-year Treasury yield rise every day from 15 January to 20 January 2026?",
+    )
+    assert holiday.text.startswith("Inconclusive. Talvrin holds no value for 2026-01-19")
+    assert holiday.facts is not None and dict(holiday.facts.rows)["No value held"] == "2026-01-19"
+
+    against = await _chat(
+        ctx,
+        "Did the US 10-year Treasury yield rise every day from 2 January to 30 January 2026?",
+    )
+    assert against.text.startswith("Contradicted, for the stated conditions. "), against.text
+    assert "an overall move is not a move on every day" in against.text
+
+    causal = await _chat(
+        ctx,
+        "Did the US 10-year Treasury yield rise because of the jobs report, from 14 January "
+        "to 16 January 2026?",
+    )
+    assert causal.text.startswith("Inconclusive. Talvrin has no approved method for testing "
+                                  "a cause."), causal.text
+
+
+async def test_the_chat_shows_nothing_a_source_may_not_display(
+    db_session: AsyncSession, supabase_http: httpx.AsyncClient
+) -> None:
+    ctx = await _setup(db_session, supabase_http)
+    await _seed(db_session, display=False)
+    await ctx.rls()
+    answer = await _chat(
+        ctx,
+        "Did the US 10-year Treasury yield rise every day from 14 January to 16 January 2026?",
+    )
+    assert answer.facts is None and answer.evidence_bundle_id is None
+    assert answer.text == (
+        "Your hypothesis about the US Treasury 10-year par yield cannot be shown: a source "
+        "behind its values does not allow them to be displayed."
+    )
+
+
+async def test_the_chat_says_when_the_method_is_not_approved(
+    db_session: AsyncSession, supabase_http: httpx.AsyncClient
+) -> None:
+    ctx = await _setup(db_session, supabase_http)
+    await _seed(db_session, spec_status=STATUS_DRAFT)
+    await ctx.rls()
+    answer = await _chat(
+        ctx,
+        "Did the US 10-year Treasury yield rise every day from 14 January to 16 January 2026?",
+    )
+    assert answer.text.startswith("Hypothesis tests are not available yet")
+
+
+async def test_a_research_run_tests_the_hypothesis_part_as_a_typed_step(
+    db_session: AsyncSession, supabase_http: httpx.AsyncClient
+) -> None:
+    """Two parts: a hypothesis (planned as evaluate_hypothesis) and a
+    question Talvrin does not answer from data. The run publishes both, and
+    the hypothesis part reads exactly as the chat's answer does."""
+    ctx = await _setup(db_session, supabase_http)
+    await _seed(db_session)
+    await ctx.rls()
+    question = (
+        "Did the US 10-year Treasury yield rise every day from 14 January to 16 January "
+        "2026? Did the US 10-year Treasury yield fall from 2 January to 30 January 2026?"
+    )
+    plan = plan_question(question)
+    assert [s.operator_id for s in plan] == [
+        "evaluate_hypothesis", "evaluate_hypothesis", "validate_publication"
+    ]
+    run = await runs.create_run(
+        ctx.session, account_id=ctx.account_id, principal_id=ctx.principal_id,
+        conversation_id=ctx.conversation_id, question=question, dek=ctx.dek,
+        idempotency_key=f"k-{uuid.uuid4()}", plan=plan,
+    )
+    await ctx.session.commit()
+    await ctx.rls()
+    await _drive(ctx, run.id)
+    run, tasks = await _state(ctx, run.id)
+    assert run.state == runs.PUBLISHED, {k: t.reason_code for k, t in tasks.items()}
+    texts = [m.content for m in await _messages(ctx)]
+    # Each part is stored under its "Part n of 2" heading.
+    assert "\n\nSupported, for the stated conditions." in texts[1], texts[1]
+    # 4.19 on 2 Jan, 4.26 on 30 Jan: it rose, so "fell" is contradicted.
+    assert "\n\nContradicted, for the stated conditions." in texts[2], texts[2]

@@ -2,8 +2,10 @@
 
 Splits the question into its parts at sentence boundaries only: a question
 mark, a semicolon, a new line, or a numbered/bulleted list item. Each part
-gets one retrieve_evidence step; one validate_publication step depends on
-all of them. Nothing is split at "and": "how many gilts and US Treasuries"
+gets one retrieve_evidence step - or, when the part states a complete
+hypothesis (evidence/hypothesis_question.py, plan item 2.4), one typed
+evaluate_hypothesis step; one validate_publication step depends on all of
+them. Nothing is split at "and": "how many gilts and US Treasuries"
 and "compare the UK and US 10-year yields" are single questions that the
 evidence routes already answer whole.
 
@@ -16,7 +18,12 @@ from __future__ import annotations
 
 import re
 
-from app.modules.research.runs.operators import RETRIEVE_EVIDENCE, VALIDATE_PUBLICATION
+from app.modules.evidence.hypothesis_question import parse_hypothesis
+from app.modules.research.runs.operators import (
+    EVALUATE_HYPOTHESIS,
+    RETRIEVE_EVIDENCE,
+    VALIDATE_PUBLICATION,
+)
 from app.modules.research.runs.plan import PlanStep
 
 VALIDATE_KEY = "validate"
@@ -53,17 +60,33 @@ def _add_part(chunk: str, parts: list[str], seen: set[str]) -> None:
     parts.append(text)
 
 
-def plan_question(question: str) -> list[PlanStep]:
-    parts = split_question(question)
-    steps = [
-        PlanStep(
-            key=f"part_{i}",
-            operator_id=RETRIEVE_EVIDENCE,
-            operator_version=1,
+def _part_step(key: str, part: str) -> PlanStep:
+    hypothesis = parse_hypothesis(part)
+    if hypothesis is None:
+        return PlanStep(
+            key=key, operator_id=RETRIEVE_EVIDENCE, operator_version=1,
             inputs={"question": part},
         )
-        for i, part in enumerate(parts, start=1)
-    ]
+    request = hypothesis.request
+    inputs = {
+        "question": part,
+        "series_kind": request.series.kind,
+        "series_key": request.series.key,
+        "condition": request.condition,
+        "start": request.start.isoformat(),
+        "end": request.end.isoformat(),
+        "analysis_type": request.analysis_type,
+    }
+    if request.threshold is not None:
+        inputs["threshold"] = str(request.threshold)
+    return PlanStep(
+        key=key, operator_id=EVALUATE_HYPOTHESIS, operator_version=1, inputs=inputs
+    )
+
+
+def plan_question(question: str) -> list[PlanStep]:
+    parts = split_question(question)
+    steps = [_part_step(f"part_{i}", part) for i, part in enumerate(parts, start=1)]
     if steps:
         steps.append(
             PlanStep(

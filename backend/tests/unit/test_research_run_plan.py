@@ -211,3 +211,35 @@ def test_a_value_outside_an_operators_fixed_choices_is_rejected() -> None:
     assert _reason([compare]) == plan_module.OPERATOR_INPUT_INVALID
     ok = dataclasses.replace(compare, inputs={**compare.inputs, "days": "365"})
     assert len(compile_plan([ok], registry=REGISTRY).steps) == 1
+
+
+def test_a_hypothesis_part_becomes_a_typed_evaluate_hypothesis_step() -> None:
+    """Plan item 2.4: a stated hypothesis is planned as evaluate_hypothesis
+    with its series, condition, dates and threshold typed; the other part
+    stays a retrieval."""
+    steps = plan_question(
+        "What is GBP/USD? Did the US 10-year Treasury yield stay above 4% between "
+        "2 January 2026 and 30 January 2026?"
+    )
+    assert [s.operator_id for s in steps] == [
+        "retrieve_evidence", "evaluate_hypothesis", "validate_publication"
+    ]
+    assert steps[1].inputs == {
+        "question": "Did the US 10-year Treasury yield stay above 4% between 2 January 2026 "
+        "and 30 January 2026?",
+        "series_kind": "UST_PAR", "series_key": "BC_10YEAR", "condition": "ALWAYS_ABOVE",
+        "start": "2026-01-02", "end": "2026-01-30", "analysis_type": "DESCRIPTIVE",
+        "threshold": "4",
+    }
+    assert len(compile_plan(steps, registry=REGISTRY).steps) == 3
+
+
+def test_a_hypothesis_step_outside_its_fixed_choices_is_rejected() -> None:
+    step = PlanStep(
+        key="h", operator_id="evaluate_hypothesis", operator_version=1,
+        inputs={"question": "q", "series_kind": "UST_PAR", "series_key": "BC_10YEAR",
+                "condition": "IMPROVED", "start": "2026-01-02", "end": "2026-01-30"},
+    )
+    assert _reason([step]) == plan_module.OPERATOR_INPUT_INVALID
+    ok = dataclasses.replace(step, inputs={**step.inputs, "condition": "NET_RISE"})
+    assert len(compile_plan([ok], registry=REGISTRY).steps) == 1

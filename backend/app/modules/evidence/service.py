@@ -58,6 +58,7 @@ from app.modules.calculation.models import (
 )
 from app.modules.calculation.pipeline import (
     gilt_yield_shock_scenario,
+    hypothesis_test,
     treasury_yield_shock_scenario,
 )
 from app.modules.calculation.pipeline.curve_pricing import METRIC_MODEL_IMPLIED_CLEAN_PRICE
@@ -79,6 +80,11 @@ from app.modules.calculation.pipeline.treasury_risk_metrics_pricing import (
 from app.modules.calculation.queries import latest_calculation_result
 from app.modules.calculation.specs.gilt_yield_shock_v1 import implementation as gilt_yield_shock
 from app.modules.evidence.embeddings.gemini_client import GeminiEmbeddingError
+from app.modules.evidence.hypothesis_question import (
+    HypothesisQuestion,
+    describe_outcome,
+    parse_hypothesis,
+)
 from app.modules.evidence.models import (
     CitationLocator,
     Document,
@@ -4800,6 +4806,13 @@ async def _dispatch_answer(
         answer = _help_reply()
     elif _is_about_request(query_text):
         answer = _about_reply()
+    elif (hypothesis := parse_hypothesis(query_text)) is not None:
+        # A stated hypothesis with an explicit date range (plan item 2.4).
+        # Checked before the historical and change branches: "did the
+        # 10-year gilt yield rise every day from ... to ...?" names a date
+        # and a series, and those branches would show one day's value or
+        # the latest change instead of testing the proposition.
+        answer = await _hypothesis_reply(session, hypothesis)
     elif (historical_cutoff := _mentioned_historical_cutoff(query_text)) is not None:
         # Checked before every other keyword branch: a historical question
         # ("what did Talvrin know on 15 September 2026?") can still mention
@@ -5309,6 +5322,23 @@ async def _chat_treasury_scenario_reply(
     return await _scenario_reply(session, instrument_id=matches[0][0], shock=shock)
 
 
+async def hypothesis_answer(
+    session: AsyncSession,
+    *,
+    question: HypothesisQuestion,
+    principal_id: uuid.UUID | None,
+    account_id: uuid.UUID | None,
+) -> ResearchAnswer:
+    """_hypothesis_reply, gated through the PDP (for research-run steps; the
+    chat gates every answer once, after dispatch)."""
+    return await _gated(
+        session,
+        await _hypothesis_reply(session, question),
+        principal_id=principal_id,
+        account_id=account_id,
+    )
+
+
 async def scenario_answer(
     session: AsyncSession,
     *,
@@ -5431,6 +5461,80 @@ async def _scenario_reply(
         evidence_bundle_id=bundle.id,
     )
     return answer
+
+
+_HYPOTHESIS_REFUSALS = {
+    "METHOD_UNAPPROVED": (
+        "Hypothesis tests are not available yet: the test method has not passed its "
+        "approval checks."
+    ),
+    hypothesis_test.NO_OBSERVATIONS: "Talvrin holds no values for it on those dates.",
+    hypothesis_test.INVALID_RANGE: "the date range is not valid (the end is before the start, "
+    "or it covers more than 400 dates).",
+    hypothesis_test.UNKNOWN_SERIES: "Talvrin does not hold that series.",
+}
+
+
+async def _hypothesis_reply(
+    session: AsyncSession, question: HypothesisQuestion
+) -> ResearchAnswer:
+    """Tests a stated hypothesis (plan item 2.4) and shows the outcome with
+    the evidence on each side. Shown only while every source behind every
+    value tested allows display; otherwise nothing about it is shown."""
+    request = question.request
+    outcome = await hypothesis_test.run_hypothesis_test(session, request)
+    resolved = hypothesis_test.resolve_series(request.series)
+    label = resolved.label if resolved is not None else "that series"
+    if isinstance(outcome, hypothesis_test.HypothesisRefused):
+        reason = _HYPOTHESIS_REFUSALS.get(outcome.reason_code, "it could not be tested as stated.")
+        if outcome.reason_code == "METHOD_UNAPPROVED":
+            return _step_no_data(reason)
+        return _step_no_data(f"Your hypothesis about the {label} cannot be tested: {reason}")
+
+    result = await session.get(CalculationResult, outcome.calculation_result_id)
+    assert result is not None
+    bundle = EvidenceBundle(
+        purpose_type="FACTUAL_EXPLANATION", knowledge_time=dt.datetime.now(dt.UTC),
+        status="ASSEMBLING",
+    )
+    session.add(bundle)
+    await session.flush()
+    session.add(
+        EvidenceMember(
+            evidence_bundle_id=bundle.id, kind="CALCULATION", calculation_result_id=result.id
+        )
+    )
+    await session.flush()
+    if not (await bundles_permitting(session, bundle_ids=[bundle.id], action="display"))[
+        bundle.id
+    ]:
+        return _step_no_data(
+            f"Your hypothesis about the {label} cannot be shown: a source behind its values "
+            "does not allow them to be displayed."
+        )
+    text, rows = describe_outcome(question.proposition, result.value)
+    return ResearchAnswer(
+        text=text,
+        facts=FactTable(title=f"Hypothesis test - {label}", rows=rows),
+        citations=[
+            Citation(
+                label="Tested by Talvrin - hypothesis_test_v1",
+                meta=(
+                    f"{result.value['observations']} {label} values Talvrin holds, "
+                    f"{request.start.isoformat()} to {request.end.isoformat()}; exact "
+                    "comparison, no values filled in"
+                ),
+                pill="SOURCE",
+                kind="book",
+            )
+        ],
+        note=(
+            "A hypothesis outcome for the stated conditions: supported, contradicted or "
+            "inconclusive. It is not a forecast, a rating or a recommendation."
+        ),
+        allowed_output_type=AllowedOutputType.CALCULATION_RESULT,
+        evidence_bundle_id=bundle.id,
+    )
 
 
 def _scenario_refusal(

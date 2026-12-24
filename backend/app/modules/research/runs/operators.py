@@ -29,10 +29,14 @@ validate_publication v1 checks each answer before anything is published:
                         sources still allow display, and an answer that
                         claims data cites it. Deterministic, no model.
 
+evaluate_hypothesis v1  a stated hypothesis about one series (plan item 2.4):
+                        series, condition, dates and threshold, typed and
+                        checked by the compiler; tested by the approved
+                        hypothesis_test_v1, never by this operator.
+
 The answering operators (ANSWER_OPERATORS) each take a "question": the part
 of the user's question the step answers, shown as its heading. The spec's
-other operators (evaluate_hypothesis, run_scenario, ...) are added with the
-plan items that need them.
+other operators are added with the plan items that need them.
 """
 
 from __future__ import annotations
@@ -47,8 +51,11 @@ from typing import Any
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.calculation.pipeline import hypothesis_test
 from app.modules.calculation.specs.gilt_yield_shock_v1 import implementation as gilt_yield_shock
+from app.modules.calculation.specs.hypothesis_test_v1 import implementation as hypothesis_spec
 from app.modules.evidence import service as evidence_service
+from app.modules.evidence.hypothesis_question import HypothesisQuestion, proposition_text
 from app.modules.evidence.models import EvidenceBundle
 from app.modules.market import instrument_resolver
 from app.modules.research.runs.plan import OperatorSpec
@@ -59,17 +66,19 @@ RESOLVE_INSTRUMENT = "resolve_instrument"
 CALCULATE_METRIC = "calculate_metric"
 COMPARE_SERIES = "compare_series"
 RUN_SCENARIO = "run_scenario"
+EVALUATE_HYPOTHESIS = "evaluate_hypothesis"
 
 #: Operators whose output is an answer shown to the user: each one is a
 #: "part" of the run's result and of the chat transcript.
 ANSWER_OPERATORS = frozenset(
-    {RETRIEVE_EVIDENCE, CALCULATE_METRIC, COMPARE_SERIES, RUN_SCENARIO}
+    {RETRIEVE_EVIDENCE, CALCULATE_METRIC, COMPARE_SERIES, RUN_SCENARIO, EVALUATE_HYPOTHESIS}
 )
 
 # Step failure reasons.
 INSTRUMENT_NOT_FOUND = "INSTRUMENT_NOT_FOUND"
 INSTRUMENT_AMBIGUOUS = "INSTRUMENT_AMBIGUOUS"
 SHOCK_VALUE_INVALID = "SHOCK_VALUE_INVALID"
+HYPOTHESIS_INPUT_INVALID = "HYPOTHESIS_INPUT_INVALID"
 
 DEFAULT_COMPARE_DAYS = "90"
 COMPARE_WINDOWS = frozenset({"30", "90", "180", "365"})
@@ -234,6 +243,38 @@ async def _run_scenario(
     return await _answer_output(ctx, answer)
 
 
+async def _evaluate_hypothesis(
+    ctx: OperatorContext, inputs: Mapping[str, str], upstream: Mapping[str, dict[str, Any]]
+) -> dict[str, Any]:
+    """A stated hypothesis about one series (evidence_service.
+    hypothesis_answer, plan item 2.4), tested by the calculation pipeline
+    under the approved hypothesis_test_v1, never by this operator."""
+    try:
+        start = dt.date.fromisoformat(inputs["start"])
+        end = dt.date.fromisoformat(inputs["end"])
+        raw = inputs.get("threshold")
+        threshold = Decimal(raw) if raw else None
+    except (ValueError, InvalidOperation):
+        raise OperatorFailed(HYPOTHESIS_INPUT_INVALID) from None
+    if threshold is not None and not threshold.is_finite():
+        raise OperatorFailed(HYPOTHESIS_INPUT_INVALID)
+    request = hypothesis_test.HypothesisRequest(
+        series=hypothesis_test.Series(inputs["series_kind"], inputs["series_key"]),
+        condition=inputs["condition"],
+        start=start,
+        end=end,
+        threshold=threshold,
+        analysis_type=inputs.get("analysis_type") or hypothesis_spec.DESCRIPTIVE,
+    )
+    answer = await evidence_service.hypothesis_answer(
+        ctx.session,
+        question=HypothesisQuestion(request=request, proposition=proposition_text(request)),
+        principal_id=ctx.principal_id,
+        account_id=ctx.account_id,
+    )
+    return await _answer_output(ctx, answer)
+
+
 async def _compare_series(
     ctx: OperatorContext, inputs: Mapping[str, str], upstream: Mapping[str, dict[str, Any]]
 ) -> dict[str, Any]:
@@ -339,6 +380,28 @@ _OPERATORS = (
         ),
         _run_scenario,
     ),
+    Operator(
+        OperatorSpec(
+            EVALUATE_HYPOTHESIS,
+            1,
+            required_inputs=frozenset(
+                {"question", "series_kind", "series_key", "condition", "start", "end"}
+            ),
+            optional_inputs=frozenset({"threshold", "analysis_type"}),
+            input_choices={
+                "series_kind": frozenset(
+                    {
+                        hypothesis_test.SERIES_GILT_SPOT,
+                        hypothesis_test.SERIES_UST_PAR,
+                        hypothesis_test.SERIES_FX,
+                    }
+                ),
+                "condition": frozenset(hypothesis_spec.CONDITIONS),
+                "analysis_type": frozenset(hypothesis_spec.ANALYSIS_TYPES),
+            },
+        ),
+        _evaluate_hypothesis,
+    ),
 )
 
 OPERATORS: dict[tuple[str, int], Operator] = {
@@ -351,6 +414,8 @@ __all__ = [
     "ANSWER_OPERATORS",
     "CALCULATE_METRIC",
     "COMPARE_SERIES",
+    "EVALUATE_HYPOTHESIS",
+    "HYPOTHESIS_INPUT_INVALID",
     "INSTRUMENT_AMBIGUOUS",
     "INSTRUMENT_NOT_FOUND",
     "OPERATORS",
