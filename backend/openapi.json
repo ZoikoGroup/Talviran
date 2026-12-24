@@ -909,6 +909,76 @@
         "title": "ConversationPatch",
         "type": "object"
       },
+      "CorrectionNoticeOut": {
+        "description": "Plan item 2.3: shown beside a saved answer a material correction\nreached. The answer itself is never rewritten.",
+        "properties": {
+          "corrected_at": {
+            "format": "date-time",
+            "title": "Corrected At",
+            "type": "string"
+          },
+          "correction_id": {
+            "format": "uuid",
+            "title": "Correction Id",
+            "type": "string"
+          },
+          "explanation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Explanation"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "new_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New Value"
+          },
+          "old_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Old Value"
+          },
+          "recalculations": {
+            "items": {
+              "$ref": "#/components/schemas/RecalculationOut"
+            },
+            "title": "Recalculations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "correction_id",
+          "corrected_at",
+          "label",
+          "old_value",
+          "new_value",
+          "explanation",
+          "recalculations"
+        ],
+        "title": "CorrectionNoticeOut",
+        "type": "object"
+      },
       "CreateInvitationRequest": {
         "properties": {
           "email": {
@@ -1981,6 +2051,16 @@
             "title": "Content",
             "type": "string"
           },
+          "correction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CorrectionNoticeOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -2766,6 +2846,24 @@
           "seat_count"
         ],
         "title": "QuotaLimits",
+        "type": "object"
+      },
+      "RecalculationOut": {
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "status"
+        ],
+        "title": "RecalculationOut",
         "type": "object"
       },
       "ResearchIn": {
