@@ -251,10 +251,13 @@ async def test_the_chat_tests_a_stated_hypothesis(
     assert rows["Your hypothesis"] == (
         "The US Treasury 10-year par yield rose every day from 14 Jan 2026 to 16 Jan 2026."
     )
-    assert rows["Evidence for"] == (
-        "2: 2026-01-14 4.15% → 2026-01-15 4.17%; 2026-01-15 4.17% → 2026-01-16 4.24%"
-    )
+    assert rows["Evidence for"] == "2"
+    assert [v for k, v in answer.facts.rows if k == "For"] == [
+        "2026-01-14 4.15% → 2026-01-15 4.17%",
+        "2026-01-15 4.17% → 2026-01-16 4.24%",
+    ]
     assert rows["Evidence against"] == "0"
+    assert "Against" not in rows
     assert answer.evidence_bundle_id is not None
 
     holiday = await _chat(

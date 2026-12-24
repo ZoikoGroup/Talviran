@@ -224,9 +224,6 @@ _LIMITATION_TEXT = {
         "not judge one."
     ),
 }
-_SHOWN = 4
-
-
 def _v(value: str, unit: str) -> str:
     return f"{value}%" if unit == "%" else value
 
@@ -240,10 +237,17 @@ def _finding(f: dict[str, Any], unit: str) -> str:
     return text + " (across dates with no value)" if f["kind"] == spec.GAP_STEP else text
 
 
-def _listed(items: list[str]) -> str:
-    shown = items[:_SHOWN]
-    more = len(items) - len(shown)
-    return "; ".join(shown) + (f"; and {more} more" if more else "")
+_ROWS_SHOWN = 10
+
+
+def _evidence_rows(count_label: str, item_label: str, items: list[str]) -> list[tuple[str, str]]:
+    """A count row, then one row per piece of evidence (at most _ROWS_SHOWN,
+    then an "and N more" row), so each reads on its own line."""
+    rows = [(count_label, str(len(items)))]
+    rows += [(item_label, item) for item in items[:_ROWS_SHOWN]]
+    if len(items) > _ROWS_SHOWN:
+        rows.append((item_label, f"and {len(items) - _ROWS_SHOWN} more"))
+    return rows
 
 
 def _dates(items: list[str]) -> str:
@@ -311,15 +315,9 @@ def describe_outcome(
     ]
     if net_text is not None:
         rows.append(("Overall change", net_text))
-    rows.append(
-        ("Evidence for", f"{len(supporting)}" + (
-            f": {_listed([_finding(f, unit) for f in supporting])}" if supporting else ""
-        ))
-    )
-    rows.append(
-        ("Evidence against", f"{len(opposing)}" + (
-            f": {_listed([_finding(f, unit) for f in opposing])}" if opposing else ""
-        ))
+    rows += _evidence_rows("Evidence for", "For", [_finding(f, unit) for f in supporting])
+    rows += _evidence_rows(
+        "Evidence against", "Against", [_finding(f, unit) for f in opposing]
     )
     if missing:
         rows.append(("No value held", _dates(missing)))

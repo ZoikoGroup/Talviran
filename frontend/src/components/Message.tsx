@@ -15,6 +15,8 @@ import { getExportPermission, getResearchEvidence, type EvidenceItem } from '@/l
 import { buildDossierHtml, sha256Hex } from '@/lib/dossier'
 import { scenarioTarget } from '@/lib/scenario'
 import ScenarioEditor from './ScenarioEditor'
+import HypothesisView from './HypothesisView'
+import { hypothesisView } from '@/lib/hypothesis'
 import CorrectionNotice from './CorrectionNotice'
 import {
   Copy,
@@ -574,11 +576,17 @@ export default function Message({
         )}
 
         {parsedCitations.length > 0 && <Evidence citations={parsedCitations} messageId={messageId} />}
-        {parsedFacts && (
-          <Suspense fallback={<div className="mt-3.5 h-[280px] animate-pulse rounded-xl bg-secondary/30" />}>
-            <Facts {...parsedFacts} />
-          </Suspense>
-        )}
+        {parsedFacts &&
+          (() => {
+            const hypothesis = hypothesisView(parsedFacts)
+            return hypothesis ? (
+              <HypothesisView view={hypothesis} />
+            ) : (
+              <Suspense fallback={<div className="mt-3.5 h-[280px] animate-pulse rounded-xl bg-secondary/30" />}>
+                <Facts {...parsedFacts} />
+              </Suspense>
+            )
+          })()}
 
         {(() => {
           const target = onAsk && !isTyping ? scenarioTarget(parsedFacts) : null
