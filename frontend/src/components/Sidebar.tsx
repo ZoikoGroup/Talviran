@@ -1,6 +1,7 @@
 ﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
+  AlertTriangle,
   Bell,
   Bookmark,
   Check,
@@ -39,7 +40,13 @@ export interface Chat {
   hasMessages: boolean
   createdAt: number
   projectId: string | null
+  /** Plan item 2.3: answers here a correction has reached since they were
+   * given. Marked on the chat and totalled on its project. */
+  correctedAnswers?: number
 }
+
+const correctedTitle = (n: number) =>
+  `${n} ${n === 1 ? 'answer' : 'answers'} here used a figure that has since been corrected`
 
 export interface Project {
   id: string
@@ -365,6 +372,14 @@ export default function Sidebar({
         >
           <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-70" />
           <span className="truncate">{c.title}</span>
+          {(c.correctedAnswers ?? 0) > 0 && (
+            <span title={correctedTitle(c.correctedAnswers!)} className="shrink-0">
+              <AlertTriangle
+                className="h-3 w-3 text-amber-500"
+                aria-label={correctedTitle(c.correctedAnswers!)}
+              />
+            </span>
+          )}
         </button>
 
         <button
@@ -895,6 +910,7 @@ export default function Sidebar({
           {projects.map((p) => {
             const open = openProjects.includes(p.id)
             const inProject = chatsByProjectId.get(p.id) ?? []
+            const corrected = inProject.reduce((n, c) => n + (c.correctedAnswers ?? 0), 0)
 
             if (renaming?.id === p.id)
               return <div key={p.id}>{renameRow('project')}</div>
@@ -943,6 +959,15 @@ export default function Sidebar({
                   />
                   <Folder className="h-3.5 w-3.5 shrink-0 opacity-70" />
                   <span className="truncate">{p.name}</span>
+                  {corrected > 0 && (
+                    <span
+                      title={correctedTitle(corrected)}
+                      className="inline-flex shrink-0 items-center gap-0.5 text-[11px] tabular-nums text-amber-500"
+                    >
+                      <AlertTriangle className="h-3 w-3" aria-label={correctedTitle(corrected)} />
+                      {corrected}
+                    </span>
+                  )}
                   {inProject.length > 0 && (
                     <span className="ml-auto shrink-0 text-[11px] tabular-nums opacity-60">
                       {inProject.length}

@@ -715,6 +715,11 @@
       },
       "ConversationDetailOut": {
         "properties": {
+          "corrected_answers": {
+            "default": 0,
+            "title": "Corrected Answers",
+            "type": "integer"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -814,6 +819,11 @@
       },
       "ConversationOut": {
         "properties": {
+          "corrected_answers": {
+            "default": 0,
+            "title": "Corrected Answers",
+            "type": "integer"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",

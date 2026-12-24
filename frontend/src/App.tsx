@@ -393,6 +393,7 @@ export default function App() {
           messagesLoaded: false,
           createdAt: new Date(c.createdAt).getTime(),
           projectId: c.projectId,
+          correctedAnswers: c.correctedAnswers,
         }))
         setChats((prev) => [...prev, ...loaded])
         setProjects(projectRows.map((p) => ({ id: p.id, name: p.name })))

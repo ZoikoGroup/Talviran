@@ -246,6 +246,7 @@ interface ChatWire {
   project_id: string | null
   created_at: string
   last_message_at: string
+  corrected_answers?: number
 }
 
 export interface ChatSummary {
@@ -255,6 +256,7 @@ export interface ChatSummary {
   projectId: string | null
   createdAt: string
   lastMessageAt: string
+  correctedAnswers: number
 }
 
 const toChatSummary = (c: ChatWire): ChatSummary => ({
@@ -264,6 +266,7 @@ const toChatSummary = (c: ChatWire): ChatSummary => ({
   projectId: c.project_id,
   createdAt: c.created_at,
   lastMessageAt: c.last_message_at,
+  correctedAnswers: c.corrected_answers ?? 0,
 })
 
 export const createChat = (

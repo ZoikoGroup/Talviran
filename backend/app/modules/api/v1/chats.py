@@ -93,6 +93,9 @@ class ConversationOut(BaseModel):
     project_id: uuid.UUID | None
     created_at: dt.datetime
     last_message_at: dt.datetime
+    #: Plan item 2.3: answers here a material correction has reached since
+    #: they were given; the sidebar marks the chat and totals its project.
+    corrected_answers: int = 0
 
 
 class MessageIn(BaseModel):
@@ -196,6 +199,7 @@ def _conversation_out(c: service.Conversation) -> ConversationOut:
         project_id=c.project_id,
         created_at=c.created_at,
         last_message_at=c.last_message_at,
+        corrected_answers=c.corrected_answers,
     )
 
 

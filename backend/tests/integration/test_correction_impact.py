@@ -210,6 +210,18 @@ async def test_a_correction_reaches_exactly_what_depends_on_it(
     assert shown.content != "answer"
     assert shown.correction is None
 
+    # The sidebar's per-chat count: each corrected chat, and nothing else.
+    await identity_service.apply_rls_context(
+        db_session, account_id=account_id, principal_id=principal_id
+    )
+    listed = {
+        c.id: (c.project_id, c.corrected_answers)
+        for c in await chats.list_chats(db_session, cast(Any, None), dek)
+    }
+    assert listed == {
+        conv_a: (p1.id, 1), conv_b: (p2.id, 1), conv_d: (p2.id, 0), conv_e: (None, 1)
+    }
+
 
 async def test_an_immaterial_correction_records_no_impact(db_session: AsyncSession) -> None:
     f_old, f_new = await _seed_fact_pair(
