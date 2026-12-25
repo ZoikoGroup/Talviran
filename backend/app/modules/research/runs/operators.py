@@ -394,6 +394,7 @@ _OPERATORS = (
                         hypothesis_test.SERIES_GILT_SPOT,
                         hypothesis_test.SERIES_UST_PAR,
                         hypothesis_test.SERIES_FX,
+                        hypothesis_test.SERIES_MACRO_MONTHLY,
                     }
                 ),
                 "condition": frozenset(hypothesis_spec.CONDITIONS),

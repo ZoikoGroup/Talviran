@@ -18,6 +18,10 @@ calculation/correction_recompute.py re-tests it (item 2.3).
 Rights are checked where the result is shown (evidence/service.py), per
 fact and fail-closed, against the evidence bundle the answer cites.
 
+A monthly series (ONS's UK CPI 12-month rate) has one period per calendar
+month ("2026-10"), every month from the start date's to the end date's; a
+month with no value held (not yet published, or a gap) is named missing.
+
 An equity is named by its exact exchange ticker alias ("NASDAQ:AAPL"),
 the same TICKER alias ingestion resolves by - never a company-name match
 here; the chat resolves a name to one listing first, or asks which one.
@@ -57,6 +61,10 @@ from app.modules.market.pipeline.fx_ingest import (
     SUBJECT_TYPE_FX_PAIR,
     fx_pair_subject_id,
 )
+from app.modules.market.pipeline.macro_ingest import (
+    SUBJECT_TYPE_MACRO_SERIES,
+    macro_series_subject_id,
+)
 from app.modules.market.pipeline.treasury_curve_ingest import (
     METRIC_US_TREASURY_PAR_YIELD_CURVE,
     SUBJECT_TYPE_TREASURY_CURVE_POINT,
@@ -80,6 +88,16 @@ SERIES_GILT_SPOT = "GILT_SPOT"
 SERIES_UST_PAR = "UST_PAR"
 SERIES_FX = "FX"
 SERIES_EQUITY = "EQUITY"
+SERIES_MACRO_MONTHLY = "MACRO_MONTHLY"
+
+#: Monthly macro series Talvrin may test: key -> (provider, dataset,
+#: series, metric, label). Only ONS's UK CPI rate is monthly and current;
+#: DBnomics' copy of US CPI stopped in January 2025 (CLAUDE.md).
+MONTHLY_SERIES = {
+    "UK_CPI": (
+        "ONS", "MM23", "D7G7.M", "MACRO_CPI", "UK CPI inflation, 12-month rate (ONS)",
+    ),
+}
 
 #: The Treasury par curve's tenors, as the source names them.
 UST_TENORS = {
@@ -109,6 +127,7 @@ class _Resolved:
     value_key: str
     label: str
     unit: str
+    monthly: bool = False
 
 
 def resolve_series(series: Series) -> _Resolved | None:
@@ -134,6 +153,15 @@ def resolve_series(series: Series) -> _Resolved | None:
             SUBJECT_TYPE_TREASURY_CURVE_POINT, treasury_curve_point_subject_id(series.key),
             METRIC_US_TREASURY_PAR_YIELD_CURVE, "par_yield_pct",
             f"US Treasury {label} par yield", "%",
+        )
+    if series.kind == SERIES_MACRO_MONTHLY:
+        found = MONTHLY_SERIES.get(series.key)
+        if found is None:
+            return None
+        provider, dataset, code, metric, label = found
+        return _Resolved(
+            SUBJECT_TYPE_MACRO_SERIES, macro_series_subject_id(provider, dataset, code), metric,
+            "value", label, "%", monthly=True,
         )
     if series.kind == SERIES_FX:
         base, _, quote = series.key.partition("/")
@@ -200,6 +228,18 @@ def _weekdays(start: dt.date, end: dt.date) -> list[dt.date]:
     return days
 
 
+def _months(start: dt.date, end: dt.date) -> list[dt.date]:
+    months, month = [], start.replace(day=1)
+    while month <= end:
+        months.append(month)
+        month = (month + dt.timedelta(days=32)).replace(day=1)
+    return months
+
+
+def _period(day: dt.date, monthly: bool) -> str:
+    return day.strftime("%Y-%m") if monthly else day.isoformat()
+
+
 def _definition(resolved: _Resolved) -> str:
     return f"{resolved.metric_id}|{resolved.subject_id}|{resolved.value_key}"
 
@@ -240,6 +280,7 @@ async def run_hypothesis_test(
     if request.end < request.start:
         return HypothesisRefused(INVALID_RANGE, "the end date is before the start date")
 
+    first_day = request.start.replace(day=1) if resolved.monthly else request.start
     lower = func.lower(AcceptedFact.valid_range)
     facts = list(
         (
@@ -248,7 +289,7 @@ async def run_hypothesis_test(
                     AcceptedFact.subject_id == resolved.subject_id,
                     AcceptedFact.metric_id == resolved.metric_id,
                     AcceptedFact.status == "ACTIVE",
-                    lower >= dt.datetime.combine(request.start, dt.time(), dt.UTC),
+                    lower >= dt.datetime.combine(first_day, dt.time(), dt.UTC),
                     lower < dt.datetime.combine(
                         request.end + dt.timedelta(days=1), dt.time(), dt.UTC
                     ),
@@ -260,7 +301,11 @@ async def run_hypothesis_test(
     for fact in facts:
         assert fact.valid_range.lower is not None
         by_date.setdefault(fact.valid_range.lower.date(), fact)
-    periods = sorted(set(_weekdays(request.start, request.end)) | set(by_date))
+    expected = (
+        _months(request.start, request.end) if resolved.monthly
+        else _weekdays(request.start, request.end)
+    )
+    periods = sorted(set(expected) | set(by_date))
     if len(periods) > MAX_PERIODS:
         return HypothesisRefused(INVALID_RANGE, f"more than {MAX_PERIODS} periods")
     if not by_date:
@@ -272,7 +317,7 @@ async def run_hypothesis_test(
         raw = fact.value.get(resolved.value_key)
         observations.append(
             spec_impl.Observation(
-                period=day.isoformat(),
+                period=_period(day, resolved.monthly),
                 value=Decimal(str(raw)) if raw is not None else None,
                 definition=definition,
                 ref=str(fact.id),
@@ -280,7 +325,7 @@ async def run_hypothesis_test(
         )
     proposition = spec_impl.Proposition(
         condition=request.condition,
-        periods=tuple(p.isoformat() for p in periods),
+        periods=tuple(_period(p, resolved.monthly) for p in periods),
         definition=definition,
         analysis_type=request.analysis_type,
         threshold=request.threshold,

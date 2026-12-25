@@ -34,6 +34,10 @@ from app.modules.calculation.models import (
 from app.modules.calculation.pipeline import hypothesis_test as ht
 from app.modules.calculation.specs.hypothesis_test_v1 import implementation as spec
 from app.modules.evidence import service as evidence_service
+from app.modules.market.connectors.dbnomics_macro.mapping import (
+    MacroObservationCandidate,
+    parse_series_response,
+)
 from app.modules.market.connectors.twelve_data_equity.mapping import (
     EquityEodPriceCandidate,
     parse_time_series,
@@ -41,6 +45,8 @@ from app.modules.market.connectors.twelve_data_equity.mapping import (
 from app.modules.market.models import AcceptedFact
 from app.modules.market.pipeline.correction_propagation import record_correction_and_propagate
 from app.modules.market.pipeline.equity_ingest import ingest_equity_eod_price_candidate
+from app.modules.market.pipeline.macro_ingest import ingest_macro_observation_candidate
+from app.modules.market.pipeline.reconciliation_policy import MACRO_CPI_POLICY
 from app.modules.market.pipeline.treasury_curve_ingest import (
     METRIC_US_TREASURY_PAR_YIELD_CURVE,
     ingest_treasury_curve_point_candidate,
@@ -428,3 +434,63 @@ async def test_a_share_price_hypothesis_on_real_closes(
         ctx, "Did Zzyzx Corp shares rise every day from 16 September to 17 September 2026?"
     )
     assert other.facts is None or not other.facts.title.startswith("Hypothesis test")
+
+
+async def _seed_uk_cpi(session: AsyncSession) -> None:
+    """ONS's real monthly UK CPI 12-month rate from the captured DBnomics
+    fixture (Aug 2026 3.1, Sep 3.5, Oct 3.6), through the real macro ingest."""
+    profile_id = await _seed_rights_profile(session)
+    session.add(
+        RightsGrant(rights_profile_id=profile_id, action="display", permission_state="ALLOW")
+    )
+    artifact = await _seed_source_artifact(session)
+    payload = json.loads(
+        (Path(__file__).parent.parent / "fixtures" / "dbnomics_uk_cpi_monthly.json").read_text()
+    )
+    for candidate in parse_series_response(payload):
+        if isinstance(candidate, MacroObservationCandidate):
+            await ingest_macro_observation_candidate(
+                session, candidate=candidate, metric_id="MACRO_CPI", policy=MACRO_CPI_POLICY,
+                source_artifact_id=artifact.id, source_code="dbnomics", dataset_code="MM23",
+                rights_profile_id=profile_id, fetched_at=dt.datetime.now(dt.UTC),
+            )
+    session.add(
+        CalculationSpecification(
+            code=ht.SPEC_CODE, version="1", status=STATUS_APPROVED, description="t"
+        )
+    )
+    await session.flush()
+
+
+async def test_uk_inflation_is_tested_month_by_month_on_real_data(
+    db_session: AsyncSession, supabase_http: httpx.AsyncClient
+) -> None:
+    ctx = await _setup(db_session, supabase_http)
+    await _seed_uk_cpi(db_session)
+    await ctx.rls()
+
+    rose = await _chat(ctx, "Did UK inflation rise every month from August to October 2026?")
+    assert rose.text.startswith(
+        "Supported, for the stated conditions. All 2 checks agree with it; over the whole "
+        "range it moved 0.5 percentage points."
+    ), rose.text
+    assert rose.facts is not None
+    rows = dict(rose.facts.rows)
+    assert rows["Dates"] == "2026-08 to 2026-10: 3 months, 3 values held"
+    assert [v for k, v in rose.facts.rows if k == "For"] == [
+        "2026-08 3.1% → 2026-09 3.5%", "2026-09 3.5% → 2026-10 3.6%"
+    ]
+
+    below = await _chat(
+        ctx, "Did UK CPI inflation stay below 3.5% from August 2026 to October 2026?"
+    )
+    assert below.text.startswith("Contradicted, for the stated conditions. "), below.text
+    assert below.facts is not None
+    assert [v for k, v in below.facts.rows if k == "Against"] == [
+        "2026-09: 3.5%", "2026-10: 3.6%"
+    ]
+
+    # November is not published in the capture: named, never filled in.
+    later = await _chat(ctx, "Did UK inflation rise every month from September to November 2026?")
+    assert later.text.startswith("Inconclusive. Talvrin holds no value for 2026-11 "), later.text
+    assert "not yet published, or a gap" in later.text

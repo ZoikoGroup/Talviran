@@ -15,6 +15,11 @@ ordinary answers - never a guessed series, condition or date. Dates need
 a month name or ISO form (DD/MM against MM/DD is ambiguous); only the
 first date may leave out its year, which it then takes from the second.
 
+UK inflation (ONS's monthly CPI 12-month rate) is tested month by month:
+"Did UK inflation rise every month from August to October 2026?". A month
+named without a day means the whole month (its first day as a start, its
+last as an end), for any series.
+
 A share is the one series that needs a lookup: equity_hypothesis_mention
 says a question states a complete hypothesis about a share price, and the
 chat resolves the company or ticker to exactly one listing (or asks which)
@@ -62,6 +67,7 @@ _RANGE = re.compile(
 )
 _ISO = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 _DAY_MONTH = re.compile(r"^(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]+)(?:\s+(\d{4}))?$")
+_MONTH_YEAR = re.compile(r"^([A-Za-z]+)(?:\s+(\d{4}))?$")
 _MONTH_DAY = re.compile(r"^([A-Za-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?$")
 
 _CAUSAL = re.compile(
@@ -71,7 +77,10 @@ _ASSOCIATION = re.compile(
     r"\bcorrelat\w*|\bassociated with\b|\bmoved? (?:with|in line with)\b|\btrack(?:ed|s)?\b", re.I
 )
 
-_EVERY = r"(?:every|each)\s+(?:single\s+)?(?:day|trading day|business day|weekday|period|time)"
+_EVERY = (
+    r"(?:every|each)\s+(?:single\s+)?"
+    r"(?:day|trading day|business day|weekday|period|time|month)"
+)
 _UP = r"(?:rise|rose|risen|increase|increased|go up|went up|gone up|climb|climbed)"
 _DOWN = r"(?:fall|fell|fallen|decrease|decreased|decline|declined|go down|went down|drop|dropped)"
 _STAY = r"(?:stay|stayed|remain|remained|hold|held|trade|traded|be|been|was|were|keep|kept)"
@@ -96,6 +105,8 @@ _EQUITY_WORDING = re.compile(
 #: An upper-case word ("AAPL") may be a ticker; the caller's resolver
 #: decides, and a word that names no listing falls through.
 _TICKER_WORD = re.compile(r"\b[A-Z]{2,5}\b")
+_INFLATION = re.compile(r"\binflation\b|\bCPI\b", re.I)
+_UK = re.compile(r"\bUK\b|\bU\.K\.|\bBritish\b|\bBritain\b|\bUnited Kingdom\b", re.I)
 _FX = re.compile(r"\b(GBP|USD|EUR)\s*/?\s*(GBP|USD|EUR)\b", re.I)
 
 _PHRASES = {
@@ -108,9 +119,19 @@ _PHRASES = {
 }
 
 
-def _date(text: str, default_year: int | None) -> dt.date | None:
+def _date(text: str, default_year: int | None, *, end: bool = False) -> dt.date | None:
+    """A date in the question; a month alone ("October 2026") is its first
+    day, or its last when it ends the range."""
     text = text.strip().rstrip(",").strip()
     text = re.sub(r"^(?:the\s+)", "", text, flags=re.I)
+    if (m := _MONTH_YEAR.match(text)) is not None and m.group(1).lower() in _MONTHS:
+        whole_year = int(m.group(2)) if m.group(2) else default_year
+        if whole_year is None:
+            return None
+        first = dt.date(whole_year, _MONTHS[m.group(1).lower()], 1)
+        if not end:
+            return first
+        return (first + dt.timedelta(days=32)).replace(day=1) - dt.timedelta(days=1)
     try:
         if (m := _ISO.match(text)) is not None:
             return dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
@@ -132,6 +153,12 @@ def _series(text: str) -> ht.Series | None:
     fx = _FX.search(text)
     if fx is not None and fx.group(1).upper() != fx.group(2).upper():
         return ht.Series(ht.SERIES_FX, f"{fx.group(1).upper()}/{fx.group(2).upper()}")
+    if _INFLATION.search(text) is not None:
+        # Only UK inflation is held monthly; US inflation is not a series
+        # this can test, so it falls through rather than being guessed.
+        if _UK.search(text) is None:
+            return None
+        return ht.Series(ht.SERIES_MACRO_MONTHLY, "UK_CPI")
     gilt = re.search(r"\bgilts?\b", text, re.I) is not None
     treasury = re.search(r"\btreasur(?:y|ies)\b|\bT-?notes?\b|\bUST\b", text, re.I) is not None
     if gilt == treasury:
@@ -167,7 +194,7 @@ def _parts(text: str) -> _Parts | None:
     match = _RANGE.search(text)
     if match is None:
         return None
-    end = _date(match.group("b"), None)
+    end = _date(match.group("b"), None, end=True)
     if end is None:
         return None
     start = _date(match.group("a"), end.year)
@@ -281,7 +308,11 @@ def proposition_text(
         else f"{threshold} {unit}" if unit else str(threshold)
     )
     phrase = _PHRASES.get(request.condition, request.condition.lower()).format(t=t)
-    text = f"The {label} {phrase} from {request.start:%d %b %Y} to {request.end:%d %b %Y}"
+    if request.series.kind == ht.SERIES_MACRO_MONTHLY:
+        phrase = phrase.replace("every day", "every month")
+        text = f"The {label} {phrase} from {request.start:%b %Y} to {request.end:%b %Y}"
+    else:
+        text = f"The {label} {phrase} from {request.start:%d %b %Y} to {request.end:%d %b %Y}"
     if request.analysis_type == spec.CAUSAL:
         text += ", and a named cause explains it"
     elif request.analysis_type == spec.ASSOCIATION:
@@ -344,6 +375,14 @@ def _dates(items: list[str]) -> str:
     return ", ".join(items[:6]) + (f" and {len(items) - 6} more" if len(items) > 6 else "")
 
 
+def _limitation(code: str, missing: list[str], breaks: list[str], monthly: bool) -> str:
+    text = _LIMITATION_TEXT[code].format(missing=_dates(missing), breaks=_dates(breaks))
+    # A month with no value has not been published yet, not a holiday.
+    if not monthly:
+        return text
+    return text.replace("a market holiday or a gap", "not yet published, or a gap")
+
+
 def describe_outcome(
     proposition: str, value: dict[str, Any]
 ) -> tuple[str, list[tuple[str, str]]]:
@@ -364,6 +403,7 @@ def describe_outcome(
     )
     request = value["request"]
     assert isinstance(request, dict)
+    monthly = (request.get("series") or {}).get("kind") == ht.SERIES_MACRO_MONTHLY
 
     sentences = [f"{_RESULT_TITLES[outcome]}."]
     if outcome == spec.CONTRADICTED:
@@ -385,7 +425,7 @@ def describe_outcome(
             + (f"; over the whole range it moved {net_text}." if net_text else ".")
         )
     sentences += [
-        _LIMITATION_TEXT[code].format(missing=_dates(missing), breaks=_dates(breaks))
+        _limitation(code, missing, breaks, monthly)
         for code in limitations
     ]
     sentences.append(
@@ -398,7 +438,9 @@ def describe_outcome(
         ("Series", str(value["series_label"])),
         (
             "Dates",
-            f"{request['start']} to {request['end']}: {value['periods']} dates, "
+            f"{request['start'][:7] if monthly else request['start']} to "
+            f"{request['end'][:7] if monthly else request['end']}: {value['periods']} "
+            f"{'months' if monthly else 'dates'}, "
             f"{value['observations']} values held",
         ),
         ("Test", str(value["falsification_rule"])),

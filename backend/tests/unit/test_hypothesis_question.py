@@ -160,3 +160,55 @@ def test_a_share_price_is_trimmed_never_rounded() -> None:
     assert _money("4.59000") == "4.59"
     assert _money("69.255") == "69.255"
     assert _money("-1.5") == "-1.50"
+
+
+@pytest.mark.parametrize(
+    ("question", "condition", "start", "end", "threshold"),
+    [
+        ("Did UK inflation rise every month from August to October 2026?",
+         spec.RISES_EVERY_PERIOD, dt.date(2026, 8, 1), dt.date(2026, 10, 31), None),
+        ("Did UK CPI inflation stay below 3.5% from August 2026 to October 2026?",
+         spec.ALWAYS_BELOW, dt.date(2026, 8, 1), dt.date(2026, 10, 31), Decimal("3.5")),
+        ("Has British inflation fallen between 1 September 2026 and 30 November 2026?",
+         spec.NET_FALL, dt.date(2026, 9, 1), dt.date(2026, 11, 30), None),
+    ],
+)
+def test_uk_inflation_is_tested_month_by_month(
+    question: str, condition: str, start: dt.date, end: dt.date, threshold: Decimal | None
+) -> None:
+    parsed = parse_hypothesis(question)
+    assert parsed is not None
+    assert parsed.request.series == ht.Series(ht.SERIES_MACRO_MONTHLY, "UK_CPI")
+    assert (parsed.request.condition, parsed.request.start, parsed.request.end) == (
+        condition, start, end
+    )
+    assert parsed.request.threshold == threshold
+
+
+def test_a_monthly_proposition_reads_in_months() -> None:
+    parsed = parse_hypothesis("Did UK inflation rise every month from August to October 2026?")
+    assert parsed is not None
+    assert parsed.proposition == (
+        "The UK CPI inflation, 12-month rate (ONS) rose every month from Aug 2026 to Oct 2026."
+    )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        # US inflation is not held monthly: never swapped for the UK's.
+        "Did US inflation rise every month from August to October 2026?",
+        # Inflation with no country named.
+        "Did inflation rise every month from August to October 2026?",
+    ],
+)
+def test_inflation_that_is_not_uk_falls_through(question: str) -> None:
+    assert parse_hypothesis(question) is None
+
+
+def test_a_month_ends_on_its_last_day_for_a_daily_series_too() -> None:
+    parsed = parse_hypothesis("Did GBP/USD rise from November 2026 to December 2026?")
+    assert parsed is not None
+    assert (parsed.request.start, parsed.request.end) == (
+        dt.date(2026, 11, 1), dt.date(2026, 12, 31)
+    )
