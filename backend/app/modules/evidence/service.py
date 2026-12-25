@@ -6333,6 +6333,29 @@ class MessageHypothesis:
     evidence_bundle_id: uuid.UUID
 
 
+async def message_calculation_ids(
+    session: AsyncSession, *, message_id: uuid.UUID
+) -> set[uuid.UUID]:
+    """The calculation results a stored chat answer cited (its evidence
+    bundles' CALCULATION members). The caller has already established the
+    message is the user's own."""
+    return {
+        result_id
+        for result_id in (
+            await session.execute(
+                select(EvidenceMember.calculation_result_id)
+                .join(EvidenceBundle, EvidenceBundle.id == EvidenceMember.evidence_bundle_id)
+                .where(
+                    EvidenceBundle.research_message_id == message_id,
+                    EvidenceMember.kind == "CALCULATION",
+                    EvidenceMember.calculation_result_id.is_not(None),
+                )
+            )
+        ).scalars()
+        if result_id is not None
+    }
+
+
 async def hypothesis_for_message(
     session: AsyncSession, *, message_id: uuid.UUID
 ) -> MessageHypothesis | None:
