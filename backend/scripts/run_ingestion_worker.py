@@ -120,6 +120,7 @@ from app.modules.market.pipeline.treasury_securities_ingest import (
 )
 from app.modules.market.queries import latest_accepted_fact
 from app.modules.reference.models import InstrumentAlias
+from app.modules.research import saved_hypotheses
 from scripts._connector_registry import (
     MACRO_PILOT_SERIES,
     SourceRunReport,
@@ -536,6 +537,22 @@ async def recompute_corrections(factory: SessionFactory) -> list[str]:
     return warnings
 
 
+async def recheck_hypotheses(factory: SessionFactory) -> list[str]:
+    """Plan item 2.4: re-tests every saved hypothesis against the facts
+    held now and flags those whose evidence changed (research/
+    saved_hypotheses.py). One that could not be re-tested is a WARN: it
+    keeps its last result, which is still shown."""
+    async with factory() as session:
+        summary = await saved_hypotheses.recheck_saved_hypotheses(session)
+        await session.commit()
+    print(
+        f"Saved hypotheses: {summary.checked} re-tested, {summary.changed} with changed evidence"
+    )
+    return [
+        f"Saved hypothesis {saved_id} not re-tested ({code})" for saved_id, code in summary.refused
+    ]
+
+
 # --- 3. Freshness -----------------------------------------------------------
 
 
@@ -699,6 +716,11 @@ async def run_once() -> int:
     except Exception as exc:  # noqa: BLE001 - report it like any other problem
         traceback.print_exc()
         problems.append(f"Correction recompute: {_describe(exc)}")
+    try:
+        sources.warnings.extend(await recheck_hypotheses(factory))
+    except Exception as exc:  # noqa: BLE001 - report it like any other problem
+        traceback.print_exc()
+        problems.append(f"Saved hypothesis re-test: {_describe(exc)}")
     try:
         problems += await check_freshness(factory, now=dt.datetime.now(dt.UTC))
     except Exception as exc:  # noqa: BLE001 - report it like any other problem

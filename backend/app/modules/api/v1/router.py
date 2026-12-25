@@ -7,6 +7,7 @@ from app.modules.api.v1 import (
     chats,
     commercial,
     dashboard,
+    hypotheses,
     instruments,
     issuers,
     market,
@@ -35,6 +36,7 @@ router.include_router(calculations.router)
 router.include_router(alerts.router)
 router.include_router(rules.router)
 router.include_router(watchlists.router)
+router.include_router(hypotheses.router)
 router.include_router(sync.router)
 router.include_router(dashboard.router)
 router.include_router(commercial.router)

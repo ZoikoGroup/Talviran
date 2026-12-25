@@ -3669,6 +3669,116 @@
         "title": "RunStepOut",
         "type": "object"
       },
+      "SaveHypothesisIn": {
+        "properties": {
+          "message_id": {
+            "format": "uuid",
+            "title": "Message Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id"
+        ],
+        "title": "SaveHypothesisIn",
+        "type": "object"
+      },
+      "SavedHypothesisOut": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "current_outcome": {
+            "title": "Current Outcome",
+            "type": "string"
+          },
+          "end": {
+            "title": "End",
+            "type": "string"
+          },
+          "evidence_changed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Changed At"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "last_checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Checked At"
+          },
+          "message_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message Id"
+          },
+          "proposition": {
+            "title": "Proposition",
+            "type": "string"
+          },
+          "saved_outcome": {
+            "title": "Saved Outcome",
+            "type": "string"
+          },
+          "series_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Series Label"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "proposition",
+          "message_id",
+          "series_label",
+          "start",
+          "end",
+          "saved_outcome",
+          "current_outcome",
+          "evidence_changed_at",
+          "last_checked_at",
+          "created_at"
+        ],
+        "title": "SavedHypothesisOut",
+        "type": "object"
+      },
       "SeriesOut": {
         "description": "One key's daily history from GET /api/v1/market/series. `points`\nholds only days Talvrin has a fact for, oldest first; a missing day is\nabsent, never filled in. `available` is false (and points empty) for an\nunknown key, denied display rights, or no data in the window.",
         "properties": {
@@ -5868,6 +5978,106 @@
         "summary": "Get Dashboard Overview",
         "tags": [
           "dashboard"
+        ]
+      }
+    },
+    "/api/v1/hypotheses": {
+      "get": {
+        "operationId": "list_hypotheses_api_v1_hypotheses_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SavedHypothesisOut"
+                  },
+                  "title": "Response List Hypotheses Api V1 Hypotheses Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Hypotheses",
+        "tags": [
+          "hypotheses"
+        ]
+      },
+      "post": {
+        "operationId": "save_hypothesis_api_v1_hypotheses_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveHypothesisIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedHypothesisOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save Hypothesis",
+        "tags": [
+          "hypotheses"
+        ]
+      }
+    },
+    "/api/v1/hypotheses/{saved_hypothesis_id}": {
+      "delete": {
+        "operationId": "delete_hypothesis_api_v1_hypotheses__saved_hypothesis_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "saved_hypothesis_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Saved Hypothesis Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Hypothesis",
+        "tags": [
+          "hypotheses"
         ]
       }
     },

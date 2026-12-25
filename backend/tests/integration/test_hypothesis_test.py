@@ -436,30 +436,39 @@ async def test_a_share_price_hypothesis_on_real_closes(
     assert other.facts is None or not other.facts.title.startswith("Hypothesis test")
 
 
-async def _seed_uk_cpi(session: AsyncSession) -> None:
+async def _seed_uk_cpi(
+    session: AsyncSession, *, periods: set[str] | None = None, with_spec: bool = True,
+    profile_id: uuid.UUID | None = None,
+) -> uuid.UUID:
     """ONS's real monthly UK CPI 12-month rate from the captured DBnomics
-    fixture (Aug 2026 3.1, Sep 3.5, Oct 3.6), through the real macro ingest."""
-    profile_id = await _seed_rights_profile(session)
-    session.add(
-        RightsGrant(rights_profile_id=profile_id, action="display", permission_state="ALLOW")
-    )
+    fixture (Aug 2026 3.1, Sep 3.5, Oct 3.6), through the real macro ingest;
+    only the given periods when named. Returns the rights profile."""
+    if profile_id is None:
+        profile_id = await _seed_rights_profile(session)
+        session.add(
+            RightsGrant(rights_profile_id=profile_id, action="display", permission_state="ALLOW")
+        )
     artifact = await _seed_source_artifact(session)
     payload = json.loads(
         (Path(__file__).parent.parent / "fixtures" / "dbnomics_uk_cpi_monthly.json").read_text()
     )
     for candidate in parse_series_response(payload):
-        if isinstance(candidate, MacroObservationCandidate):
+        if isinstance(candidate, MacroObservationCandidate) and (
+            periods is None or candidate.period in periods
+        ):
             await ingest_macro_observation_candidate(
                 session, candidate=candidate, metric_id="MACRO_CPI", policy=MACRO_CPI_POLICY,
                 source_artifact_id=artifact.id, source_code="dbnomics", dataset_code="MM23",
                 rights_profile_id=profile_id, fetched_at=dt.datetime.now(dt.UTC),
             )
-    session.add(
-        CalculationSpecification(
-            code=ht.SPEC_CODE, version="1", status=STATUS_APPROVED, description="t"
+    if with_spec:
+        session.add(
+            CalculationSpecification(
+                code=ht.SPEC_CODE, version="1", status=STATUS_APPROVED, description="t"
+            )
         )
-    )
     await session.flush()
+    return profile_id
 
 
 async def test_uk_inflation_is_tested_month_by_month_on_real_data(

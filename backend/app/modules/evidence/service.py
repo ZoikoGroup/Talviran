@@ -6036,6 +6036,60 @@ async def link_bundle_to_message(
         bundle.status = "READY"
 
 
+@dataclass(frozen=True)
+class MessageHypothesis:
+    calculation_result_id: uuid.UUID
+    evidence_bundle_id: uuid.UUID
+
+
+async def hypothesis_for_message(
+    session: AsyncSession, *, message_id: uuid.UUID
+) -> MessageHypothesis | None:
+    """The hypothesis test a stored chat answer showed, with the evidence
+    bundle it cited, or None if the answer was not one (plan item 2.4).
+    The caller has already established the message is the user's own."""
+    row = (
+        await session.execute(
+            select(EvidenceMember.calculation_result_id, EvidenceBundle.id)
+            .join(EvidenceBundle, EvidenceBundle.id == EvidenceMember.evidence_bundle_id)
+            .join(
+                CalculationResult,
+                CalculationResult.id == EvidenceMember.calculation_result_id,
+            )
+            .where(
+                EvidenceBundle.research_message_id == message_id,
+                EvidenceMember.kind == "CALCULATION",
+                CalculationResult.metric_id == hypothesis_test.METRIC_HYPOTHESIS_TEST,
+            )
+            .limit(1)
+        )
+    ).first()
+    if row is None or row[0] is None:
+        return None
+    return MessageHypothesis(calculation_result_id=row[0], evidence_bundle_id=row[1])
+
+
+async def bundle_for_calculation(
+    session: AsyncSession, *, calculation_result_id: uuid.UUID
+) -> uuid.UUID:
+    """A READY evidence bundle citing one calculation result, so its rights
+    are checked like any answer's (a re-tested saved hypothesis)."""
+    bundle = EvidenceBundle(
+        purpose_type="FACTUAL_EXPLANATION", knowledge_time=dt.datetime.now(dt.UTC),
+        status="READY",
+    )
+    session.add(bundle)
+    await session.flush()
+    session.add(
+        EvidenceMember(
+            evidence_bundle_id=bundle.id, kind="CALCULATION",
+            calculation_result_id=calculation_result_id,
+        )
+    )
+    await session.flush()
+    return bundle.id
+
+
 async def get_evidence_for_message(
     session: AsyncSession, *, message_id: uuid.UUID
 ) -> EvidenceDetail | None:

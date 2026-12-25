@@ -42,6 +42,7 @@ from app.modules.calculation.models import (
     BASIS_HYPOTHESIS_OUTCOME,
     CalculationInput,
     CalculationResult,
+    CalculationSupersession,
 )
 from app.modules.calculation.pipeline.yield_shock_scenario import ScenarioRefused, approved_spec
 from app.modules.calculation.specs.hypothesis_test_v1 import implementation as spec_impl
@@ -397,3 +398,47 @@ async def run_hypothesis_test(
     )
     await session.flush()
     return HypothesisComputed(calculation_result_id=result.id, decision="ACCEPTED")
+
+
+async def current_result(session: AsyncSession, result_id: uuid.UUID) -> CalculationResult:
+    """The result a stored one stands at now: itself, or the newest result
+    that replaced it (a correction's re-test, or retest below)."""
+    result = await session.get(CalculationResult, result_id)
+    assert result is not None
+    seen = {result.id}
+    while result.superseded_by_id is not None and result.superseded_by_id not in seen:
+        newer = await session.get(CalculationResult, result.superseded_by_id)
+        if newer is None:
+            break
+        seen.add(newer.id)
+        result = newer
+    return result
+
+
+async def retest(
+    session: AsyncSession, result_id: uuid.UUID
+) -> CalculationResult | HypothesisRefused:
+    """Re-tests a stored hypothesis over the same dates against the facts
+    held now - a value published late for a missing date, or a corrected
+    one, changes the evidence. A different outcome or evidence replaces
+    the stored result (supersession recorded); the same returns it.
+    Does not commit."""
+    old = await current_result(session, result_id)
+    outcome = await run_hypothesis_test(session, request_from_value(old.value))
+    if isinstance(outcome, HypothesisRefused):
+        return outcome
+    if outcome.calculation_result_id == old.id:
+        return old
+    old.status = "SUPERSEDED"
+    old.superseded_by_id = outcome.calculation_result_id
+    session.add(
+        CalculationSupersession(
+            old_calculation_result_id=old.id,
+            new_calculation_result_id=outcome.calculation_result_id,
+            reason="re-tested against the facts held now",
+        )
+    )
+    await session.flush()
+    new = await session.get(CalculationResult, outcome.calculation_result_id)
+    assert new is not None
+    return new
