@@ -52,3 +52,35 @@ export function hypothesisView(
     breaks: one('Different definition'),
   }
 }
+
+const OUTCOME_LABELS: Record<string, string> = {
+  SUPPORTED: 'Supported',
+  CONTRADICTED: 'Contradicted',
+  INCONCLUSIVE: 'Inconclusive',
+}
+
+export interface SavedHypothesisStatus {
+  /** What the hypothesis stands at now, or why it cannot be shown. */
+  current: string
+  result: HypothesisResult | null
+  /** Set once a re-test found different evidence: what it was saved as. */
+  changedFrom: string | null
+}
+
+/** How a saved hypothesis stands now, from the server's own outcomes. */
+export function savedHypothesisStatus(h: {
+  savedOutcome: string
+  currentOutcome: string
+  evidenceChangedAt: string | null
+}): SavedHypothesisStatus {
+  const label = OUTCOME_LABELS[h.currentOutcome]
+  if (!label) {
+    return { current: 'Not shown: a source behind it does not allow display', result: null, changedFrom: null }
+  }
+  const saved = OUTCOME_LABELS[h.savedOutcome] ?? null
+  return {
+    current: label,
+    result: h.currentOutcome.toLowerCase() as HypothesisResult,
+    changedFrom: h.evidenceChangedAt ? saved : null,
+  }
+}

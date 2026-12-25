@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { hypothesisView } from './hypothesis'
+import { hypothesisView, savedHypothesisStatus } from './hypothesis'
 
 const rows: [string, string][] = [
   ['Your hypothesis', 'The US Treasury 10-year par yield rose every day from 2 Jan 2026 to 9 Jan 2026.'],
@@ -51,5 +51,25 @@ describe('hypothesisView', () => {
     expect(hypothesisView({ title: 'UK 10Y gilt — yield scenario', rows })).toBeNull()
     expect(hypothesisView(null)).toBeNull()
     expect(hypothesisView({ title: 'Hypothesis test - x', rows: [['Series', 'x']] })).toBeNull()
+  })
+})
+
+
+describe('savedHypothesisStatus', () => {
+  it('shows the current outcome and, once evidence changed, what it was saved as', () => {
+    expect(
+      savedHypothesisStatus({ savedOutcome: 'INCONCLUSIVE', currentOutcome: 'SUPPORTED', evidenceChangedAt: '2026-12-25T10:00:00Z' }),
+    ).toEqual({ current: 'Supported', result: 'supported', changedFrom: 'Inconclusive' })
+    expect(
+      savedHypothesisStatus({ savedOutcome: 'CONTRADICTED', currentOutcome: 'CONTRADICTED', evidenceChangedAt: null }),
+    ).toEqual({ current: 'Contradicted', result: 'contradicted', changedFrom: null })
+  })
+
+  it('shows no outcome a source may not display', () => {
+    const status = savedHypothesisStatus({
+      savedOutcome: 'NOT_DISPLAYABLE', currentOutcome: 'NOT_DISPLAYABLE', evidenceChangedAt: null,
+    })
+    expect(status.result).toBeNull()
+    expect(status.current).toMatch(/does not allow display/)
   })
 })

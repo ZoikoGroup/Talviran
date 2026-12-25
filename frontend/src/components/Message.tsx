@@ -580,7 +580,7 @@ export default function Message({
           (() => {
             const hypothesis = hypothesisView(parsedFacts)
             return hypothesis ? (
-              <HypothesisView view={hypothesis} />
+              <HypothesisView view={hypothesis} messageId={messageId} />
             ) : (
               <Suspense fallback={<div className="mt-3.5 h-[280px] animate-pulse rounded-xl bg-secondary/30" />}>
                 <Facts {...parsedFacts} />

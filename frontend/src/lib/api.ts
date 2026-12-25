@@ -1614,3 +1614,63 @@ export const acceptInvitation = (payload: {
   })
 
 
+
+// ------------------------------------------------------------ saved hypotheses
+
+/** A hypothesis the user saved from a chat answer (plan item 2.4). Each
+ * market-data refresh re-tests it; evidenceChangedAt is when a re-test
+ * first found different evidence. An outcome is NOT_DISPLAYABLE while a
+ * source behind it does not allow display. */
+export interface SavedHypothesis {
+  id: string
+  proposition: string
+  messageId: string | null
+  seriesLabel: string | null
+  start: string
+  end: string
+  savedOutcome: string
+  currentOutcome: string
+  evidenceChangedAt: string | null
+  lastCheckedAt: string | null
+  createdAt: string
+}
+
+interface SavedHypothesisWire {
+  id: string
+  proposition: string
+  message_id: string | null
+  series_label: string | null
+  start: string
+  end: string
+  saved_outcome: string
+  current_outcome: string
+  evidence_changed_at: string | null
+  last_checked_at: string | null
+  created_at: string
+}
+
+const toSavedHypothesis = (w: SavedHypothesisWire): SavedHypothesis => ({
+  id: w.id,
+  proposition: w.proposition,
+  messageId: w.message_id,
+  seriesLabel: w.series_label,
+  start: w.start,
+  end: w.end,
+  savedOutcome: w.saved_outcome,
+  currentOutcome: w.current_outcome,
+  evidenceChangedAt: w.evidence_changed_at,
+  lastCheckedAt: w.last_checked_at,
+  createdAt: w.created_at,
+})
+
+export const listSavedHypotheses = (): Promise<SavedHypothesis[]> =>
+  apiFetch<SavedHypothesisWire[]>('/api/v1/hypotheses').then((rows) => rows.map(toSavedHypothesis))
+
+export const saveHypothesis = (messageId: string): Promise<SavedHypothesis> =>
+  apiFetch<SavedHypothesisWire>('/api/v1/hypotheses', {
+    method: 'POST',
+    body: JSON.stringify({ message_id: messageId }),
+  }).then(toSavedHypothesis)
+
+export const deleteSavedHypothesis = (id: string): Promise<void> =>
+  apiFetch<void>(`/api/v1/hypotheses/${encodeURIComponent(id)}`, { method: 'DELETE' })
