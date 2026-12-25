@@ -10,8 +10,10 @@ path: 2 Jan 4.19, 5 Jan 4.17, ... 14 Jan 4.15, 15 Jan 4.17, 16 Jan 4.24,
 from __future__ import annotations
 
 import datetime as dt
+import json
 import uuid
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -32,13 +34,19 @@ from app.modules.calculation.models import (
 from app.modules.calculation.pipeline import hypothesis_test as ht
 from app.modules.calculation.specs.hypothesis_test_v1 import implementation as spec
 from app.modules.evidence import service as evidence_service
+from app.modules.market.connectors.twelve_data_equity.mapping import (
+    EquityEodPriceCandidate,
+    parse_time_series,
+)
 from app.modules.market.models import AcceptedFact
 from app.modules.market.pipeline.correction_propagation import record_correction_and_propagate
+from app.modules.market.pipeline.equity_ingest import ingest_equity_eod_price_candidate
 from app.modules.market.pipeline.treasury_curve_ingest import (
     METRIC_US_TREASURY_PAR_YIELD_CURVE,
     ingest_treasury_curve_point_candidate,
     treasury_curve_point_subject_id,
 )
+from app.modules.reference.models import Instrument, InstrumentAlias, Issuer
 from app.modules.research.runs import service as runs
 from app.modules.research.runs.planner import plan_question
 from app.modules.rights.models import RightsGrant
@@ -345,3 +353,78 @@ async def test_a_research_run_tests_the_hypothesis_part_as_a_typed_step(
     assert "\n\nSupported, for the stated conditions." in texts[1], texts[1]
     # 4.19 on 2 Jan, 4.26 on 30 Jan: it rose, so "fell" is contradicted.
     assert "\n\nContradicted, for the stated conditions." in texts[2], texts[2]
+
+
+async def _seed_apple(session: AsyncSession) -> None:
+    """Apple's real closes from the captured Twelve Data fixture (16 Sep
+    2026 332.41, 17 Sep 2026 337), through the real equity ingest path."""
+    issuer = Issuer(name="Apple Inc.", country_code="US", status="ACTIVE")
+    session.add(issuer)
+    await session.flush()
+    instrument = Instrument(
+        issuer_id=issuer.id, instrument_type="EQUITY_COMMON", name="Apple Inc.",
+        currency_code="USD", status="ACTIVE",
+    )
+    session.add(instrument)
+    await session.flush()
+    session.add(
+        InstrumentAlias(instrument_id=instrument.id, alias_type="TICKER", alias_value="NASDAQ:AAPL")
+    )
+    profile_id = await _seed_rights_profile(session)
+    session.add(
+        RightsGrant(rights_profile_id=profile_id, action="display", permission_state="ALLOW")
+    )
+    artifact = await _seed_source_artifact(session)
+    payload = json.loads(
+        (Path(__file__).parent.parent / "fixtures" / "twelvedata_aapl_demo.json").read_text()
+    )
+    for candidate in parse_time_series(payload, symbol="AAPL", exchange="NASDAQ"):
+        assert isinstance(candidate, EquityEodPriceCandidate)
+        await ingest_equity_eod_price_candidate(
+            session, candidate=candidate, source_artifact_id=artifact.id,
+            source_code="twelve-data", dataset_code="eod-price",
+            rights_profile_id=profile_id, fetched_at=dt.datetime.now(dt.UTC),
+        )
+    session.add(
+        CalculationSpecification(
+            code=ht.SPEC_CODE, version="1", status=STATUS_APPROVED, description="t"
+        )
+    )
+    await session.flush()
+
+
+async def test_a_share_price_hypothesis_on_real_closes(
+    db_session: AsyncSession, supabase_http: httpx.AsyncClient
+) -> None:
+    ctx = await _setup(db_session, supabase_http)
+    await _seed_apple(db_session)
+    await ctx.rls()
+
+    rose = await _chat(
+        ctx, "Did Apple shares rise every day from 16 September to 17 September 2026?"
+    )
+    assert rose.text.startswith(
+        "Supported, for the stated conditions. All 1 checks agree with it; over the whole "
+        "range it moved 4.59 USD."
+    ), rose.text
+    assert rose.facts is not None
+    assert rose.facts.title == "Hypothesis test - Apple Inc. (NASDAQ:AAPL) closing price"
+    rows = dict(rose.facts.rows)
+    assert rows["Your hypothesis"] == (
+        "The Apple Inc. (NASDAQ:AAPL) closing price rose every day from 16 Sep 2026 to "
+        "17 Sep 2026."
+    )
+    assert ("For", "2026-09-16 332.41 USD → 2026-09-17 337.00 USD") in rose.facts.rows
+
+    above = await _chat(
+        ctx, "Did AAPL stay above 335 from 16 September to 17 September 2026?"
+    )
+    assert above.text.startswith("Contradicted, for the stated conditions. "), above.text
+    assert above.facts is not None
+    assert ("Against", "2026-09-16: 332.41 USD") in above.facts.rows
+
+    # A name Talvrin holds no listing for is not tested - it falls through.
+    other = await _chat(
+        ctx, "Did Zzyzx Corp shares rise every day from 16 September to 17 September 2026?"
+    )
+    assert other.facts is None or not other.facts.title.startswith("Hypothesis test")

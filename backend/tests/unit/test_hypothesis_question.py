@@ -10,7 +10,12 @@ import pytest
 
 from app.modules.calculation.pipeline import hypothesis_test as ht
 from app.modules.calculation.specs.hypothesis_test_v1 import implementation as spec
-from app.modules.evidence.hypothesis_question import parse_hypothesis
+from app.modules.evidence.hypothesis_question import (
+    describe_outcome,
+    equity_hypothesis,
+    equity_hypothesis_mention,
+    parse_hypothesis,
+)
 
 
 @pytest.mark.parametrize(
@@ -83,3 +88,75 @@ def test_the_proposition_is_stated_back_in_plain_words() -> None:
 )
 def test_anything_less_than_a_complete_hypothesis_falls_through(question: str) -> None:
     assert parse_hypothesis(question) is None
+
+
+def test_a_share_price_hypothesis_names_the_share_for_the_caller_to_resolve() -> None:
+    question = "Did Apple shares close above 200 every day from 5 Jan 2026 to 9 Jan 2026?"
+    # Not a curve or FX series, so parse_hypothesis leaves it alone ...
+    assert parse_hypothesis(question) is None
+    # ... and the chat resolves the share from the words before the dates.
+    assert equity_hypothesis_mention(question) == "Did Apple shares close above 200 every day"
+    built = equity_hypothesis(
+        question, ticker="NASDAQ:AAPL", label="Apple Inc. (NASDAQ:AAPL) closing price",
+        unit="USD",
+    )
+    assert built is not None
+    assert built.request.series == ht.Series(ht.SERIES_EQUITY, "NASDAQ:AAPL")
+    assert built.request.condition == spec.ALWAYS_ABOVE
+    assert built.request.threshold == Decimal("200")
+    assert built.proposition == (
+        "The Apple Inc. (NASDAQ:AAPL) closing price stayed above 200 USD from 05 Jan 2026 "
+        "to 09 Jan 2026."
+    )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        # No price wording: not about a share.
+        "Did inflation rise from 1 Jan 2026 to 9 Jan 2026?",
+        # A curve series is parse_hypothesis's, never a share's.
+        "Did the 10-year gilt yield close higher from 1 Dec 2026 to 5 Dec 2026?",
+        # No date range.
+        "Did Apple shares close higher every day?",
+    ],
+)
+def test_only_a_complete_share_hypothesis_is_a_share_mention(question: str) -> None:
+    assert equity_hypothesis_mention(question) is None
+
+
+def test_a_share_closing_higher_is_a_net_rise() -> None:
+    mention = equity_hypothesis_mention("Did Tesla stock close higher from 2 Jan to 9 Jan 2026?")
+    assert mention is not None
+    built = equity_hypothesis(
+        "Did Tesla stock close higher from 2 Jan to 9 Jan 2026?",
+        ticker="NASDAQ:TSLA", label="Tesla (NASDAQ:TSLA) closing price", unit="USD",
+    )
+    assert built is not None and built.request.condition == spec.NET_RISE
+
+
+def test_share_values_are_shown_in_their_currency() -> None:
+    value = {
+        "unit": "USD", "outcome": spec.SUPPORTED, "net_change": "3.10",
+        "supporting": [
+            {"kind": spec.STEP, "periods": ["2026-01-05", "2026-01-06"],
+             "values": ["201.00", "204.10"], "fact_ids": ["a", "b"]},
+        ],
+        "opposing": [], "missing_periods": [], "comparability_breaks": [], "limitations": [],
+        "request": {"condition": spec.NET_RISE, "start": "2026-01-05", "end": "2026-01-06"},
+        "series_label": "Apple Inc. (NASDAQ:AAPL) closing price", "periods": 2,
+        "observations": 2, "falsification_rule": "rule",
+    }
+    text, rows = describe_outcome("p", value)
+    assert "over the whole range it moved 3.10 USD" in text
+    assert ("For", "2026-01-05 201.00 USD → 2026-01-06 204.10 USD") in rows
+    assert dict(rows)["Overall change"] == "3.10 USD"
+
+
+def test_a_share_price_is_trimmed_never_rounded() -> None:
+    from app.modules.evidence.hypothesis_question import _money
+
+    assert _money("337.00000") == "337.00"
+    assert _money("4.59000") == "4.59"
+    assert _money("69.255") == "69.255"
+    assert _money("-1.5") == "-1.50"

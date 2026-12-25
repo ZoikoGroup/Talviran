@@ -15,6 +15,11 @@ ordinary answers - never a guessed series, condition or date. Dates need
 a month name or ISO form (DD/MM against MM/DD is ambiguous); only the
 first date may leave out its year, which it then takes from the second.
 
+A share is the one series that needs a lookup: equity_hypothesis_mention
+says a question states a complete hypothesis about a share price, and the
+chat resolves the company or ticker to exactly one listing (or asks which)
+before equity_hypothesis builds the request.
+
 "because", "caused by", "due to", "driven by" make it a causal question,
 and "correlated", "associated", "moved with" an association question: the
 spec answers both inconclusive, and says why.
@@ -79,12 +84,18 @@ _CONDITIONS: list[tuple[re.Pattern[str], str]] = [
      spec.ALWAYS_ABOVE),
     (re.compile(rf"\b(?:{_STAY}\s+)?(?:always\s+)?(?:below|under|lower than)\s+{_NUMBER}", re.I),
      spec.ALWAYS_BELOW),
-    (re.compile(rf"\b{_UP}\b|\bend(?:ed)? higher\b", re.I), spec.NET_RISE),
-    (re.compile(rf"\b{_DOWN}\b|\bend(?:ed)? lower\b", re.I), spec.NET_FALL),
+    (re.compile(rf"\b{_UP}\b|\b(?:end(?:ed)?|close[ds]?) higher\b", re.I), spec.NET_RISE),
+    (re.compile(rf"\b{_DOWN}\b|\b(?:end(?:ed)?|close[ds]?) lower\b", re.I), spec.NET_FALL),
 ]
 
 _TENOR = re.compile(r"\b(\d{1,2}(?:\.5)?)[\s-]?(?:years?|yr|y)\b", re.I)
 _MONTH_TENOR = re.compile(r"\b(1|2|3|4|6)[\s-]?months?\b", re.I)
+_EQUITY_WORDING = re.compile(
+    r"\b(?:shares?|stocks?|share price|stock price|closing price|closed?|closes)\b", re.I
+)
+#: An upper-case word ("AAPL") may be a ticker; the caller's resolver
+#: decides, and a word that names no listing falls through.
+_TICKER_WORD = re.compile(r"\b[A-Z]{2,5}\b")
 _FX = re.compile(r"\b(GBP|USD|EUR)\s*/?\s*(GBP|USD|EUR)\b", re.I)
 
 _PHRASES = {
@@ -138,9 +149,19 @@ def _series(text: str) -> ht.Series | None:
     return None
 
 
-def parse_hypothesis(text: str) -> HypothesisQuestion | None:
-    """The hypothesis the question states, or None if it does not state
-    one completely (module docstring)."""
+@dataclass(frozen=True)
+class _Parts:
+    condition: str
+    threshold: Decimal | None
+    start: dt.date
+    end: dt.date
+    analysis_type: str
+    #: The question before its date range: where the series is named.
+    subject_text: str
+
+
+def _parts(text: str) -> _Parts | None:
+    """Everything a hypothesis states except which series it is about."""
     if _OPENING.search(text) is None:
         return None
     match = _RANGE.search(text)
@@ -166,29 +187,98 @@ def parse_hypothesis(text: str) -> HypothesisQuestion | None:
             break
     if condition is None:
         return None
-    series = _series(before_range)
-    if series is None or ht.resolve_series(series) is None:
-        return None
     analysis = (
         spec.CAUSAL if _CAUSAL.search(text)
         else spec.ASSOCIATION if _ASSOCIATION.search(text)
         else spec.DESCRIPTIVE
     )
+    return _Parts(condition, threshold, start, end, analysis, before_range)
+
+
+def _question(parts: _Parts, series: ht.Series, label: str, unit: str) -> HypothesisQuestion:
     request = ht.HypothesisRequest(
-        series=series, condition=condition, start=start, end=end,
-        threshold=threshold, analysis_type=analysis,
+        series=series, condition=parts.condition, start=parts.start, end=parts.end,
+        threshold=parts.threshold, analysis_type=parts.analysis_type,
     )
-    return HypothesisQuestion(request=request, proposition=proposition_text(request))
+    return HypothesisQuestion(
+        request=request, proposition=proposition_text(request, label=label, unit=unit)
+    )
 
 
-def proposition_text(request: ht.HypothesisRequest) -> str:
-    """The proposition in plain words, as the user is shown it."""
-    resolved = ht.resolve_series(request.series)
-    label = resolved.label if resolved is not None else "series"
+def parse_hypothesis(text: str) -> HypothesisQuestion | None:
+    """The hypothesis the question states about a curve or FX series, or
+    None if it does not state one completely (module docstring)."""
+    parts = _parts(text)
+    if parts is None:
+        return None
+    series = _series(parts.subject_text)
+    resolved = ht.resolve_series(series) if series is not None else None
+    if series is None or resolved is None:
+        return None
+    return _question(parts, series, resolved.label, resolved.unit)
+
+
+def equity_hypothesis_mention(text: str) -> str | None:
+    """The part of the question naming the share, when it states a
+    complete hypothesis about a share price and no curve or FX series;
+    otherwise None. The caller resolves it to one listing."""
+    parts = _parts(text)
+    if parts is None or _series(parts.subject_text) is not None:
+        return None
+    if (
+        _EQUITY_WORDING.search(parts.subject_text) is None
+        and _TICKER_WORD.search(parts.subject_text) is None
+    ):
+        return None
+    return parts.subject_text.strip()
+
+
+def equity_hypothesis(
+    text: str, *, ticker: str, label: str, unit: str
+) -> HypothesisQuestion | None:
+    """The hypothesis about the listing the caller resolved (ticker alias)."""
+    parts = _parts(text)
+    if parts is None:
+        return None
+    return _question(parts, ht.Series(ht.SERIES_EQUITY, ticker), label, unit)
+
+
+def _money(value: object) -> str:
+    """A price exactly as held, trailing zeros trimmed to two decimals
+    ("337.00000" -> "337.00", "69.255" stays) - never rounded."""
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation:
+        return str(value)
+    exponent = number.normalize().as_tuple().exponent
+    places = max(2, -exponent) if isinstance(exponent, int) else 2
+    return f"{number:.{places}f}"
+
+
+def _amount(value: object, unit: str) -> str:
+    """A value in its unit: "4.15%", "212.50 USD", or bare for FX."""
+    if unit == "%":
+        return f"{value}%"
+    if len(unit) == 3 and unit.isalpha() and unit.isupper():
+        return f"{_money(value)} {unit}"
+    return str(value)
+
+
+def proposition_text(
+    request: ht.HypothesisRequest, *, label: str | None = None, unit: str | None = None
+) -> str:
+    """The proposition in plain words, as the user is shown it. A share's
+    label and unit come from its lookup; other series resolve here."""
+    if label is None or unit is None:
+        resolved = ht.resolve_series(request.series)
+        label = resolved.label if resolved is not None else "series"
+        unit = resolved.unit if resolved is not None else ""
     threshold = request.threshold
+    # The user's own number, as typed, in the series' unit.
     t = (
-        f"{threshold}%" if threshold is not None and resolved is not None and resolved.unit == "%"
-        else str(threshold) if threshold is not None else ""
+        "" if threshold is None
+        else f"{threshold}%" if unit == "%"
+        else f"{threshold} {unit}" if unit else str(threshold)
     )
     phrase = _PHRASES.get(request.condition, request.condition.lower()).format(t=t)
     text = f"The {label} {phrase} from {request.start:%d %b %Y} to {request.end:%d %b %Y}"
@@ -225,7 +315,7 @@ _LIMITATION_TEXT = {
     ),
 }
 def _v(value: str, unit: str) -> str:
-    return f"{value}%" if unit == "%" else value
+    return _amount(value, unit)
 
 
 def _finding(f: dict[str, Any], unit: str) -> str:
@@ -268,8 +358,9 @@ def describe_outcome(
     limitations = [str(x) for x in value["limitations"]]
     net = value["net_change"]
     net_text = (
-        f"{net} percentage points" if net is not None and unit == "%"
-        else str(net) if net is not None else None
+        None if net is None
+        else f"{net} percentage points" if unit == "%"
+        else _amount(net, unit)
     )
     request = value["request"]
     assert isinstance(request, dict)

@@ -83,6 +83,8 @@ from app.modules.evidence.embeddings.gemini_client import GeminiEmbeddingError
 from app.modules.evidence.hypothesis_question import (
     HypothesisQuestion,
     describe_outcome,
+    equity_hypothesis,
+    equity_hypothesis_mention,
     parse_hypothesis,
 )
 from app.modules.evidence.models import (
@@ -4813,6 +4815,14 @@ async def _dispatch_answer(
         # and a series, and those branches would show one day's value or
         # the latest change instead of testing the proposition.
         answer = await _hypothesis_reply(session, hypothesis)
+    elif (
+        (mention := equity_hypothesis_mention(query_text)) is not None
+        and (equity_answer := await _equity_hypothesis_reply(session, query_text, mention))
+        is not None
+    ):
+        # The same, about one share's closing price: the share is resolved
+        # to exactly one listing first, or the user is asked which.
+        answer = equity_answer
     elif (historical_cutoff := _mentioned_historical_cutoff(query_text)) is not None:
         # Checked before every other keyword branch: a historical question
         # ("what did Talvrin know on 15 September 2026?") can still mention
@@ -5483,7 +5493,7 @@ async def _hypothesis_reply(
     value tested allows display; otherwise nothing about it is shown."""
     request = question.request
     outcome = await hypothesis_test.run_hypothesis_test(session, request)
-    resolved = hypothesis_test.resolve_series(request.series)
+    resolved = await hypothesis_test.resolve_series_in(session, request.series)
     label = resolved.label if resolved is not None else "that series"
     if isinstance(outcome, hypothesis_test.HypothesisRefused):
         reason = _HYPOTHESIS_REFUSALS.get(outcome.reason_code, "it could not be tested as stated.")
@@ -5535,6 +5545,30 @@ async def _hypothesis_reply(
         allowed_output_type=AllowedOutputType.CALCULATION_RESULT,
         evidence_bundle_id=bundle.id,
     )
+
+
+async def _equity_hypothesis_reply(
+    session: AsyncSession, query_text: str, mention: str
+) -> ResearchAnswer | None:
+    """A stated hypothesis about a share's closing price: the share must
+    resolve to exactly one priced listing (the resolver every equity answer
+    uses); several ask which one; none falls through (None)."""
+    if session is None:
+        return None
+    match = await _match_equity_instrument(session, mention)
+    if match is None:
+        return None
+    if isinstance(match, EquityResolution):
+        return _clarify_equity_reply(match)
+    _, ticker = match
+    series = hypothesis_test.Series(hypothesis_test.SERIES_EQUITY, ticker)
+    resolved = await hypothesis_test.resolve_series_in(session, series)
+    if resolved is None:
+        return None
+    question = equity_hypothesis(
+        query_text, ticker=ticker, label=resolved.label, unit=resolved.unit
+    )
+    return await _hypothesis_reply(session, question) if question is not None else None
 
 
 def _scenario_refusal(

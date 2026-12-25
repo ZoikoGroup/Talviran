@@ -17,6 +17,10 @@ calculation/correction_recompute.py re-tests it (item 2.3).
 
 Rights are checked where the result is shown (evidence/service.py), per
 fact and fail-closed, against the evidence bundle the answer cites.
+
+An equity is named by its exact exchange ticker alias ("NASDAQ:AAPL"),
+the same TICKER alias ingestion resolves by - never a company-name match
+here; the chat resolves a name to one listing first, or asks which one.
 """
 
 from __future__ import annotations
@@ -43,6 +47,11 @@ from app.modules.market.pipeline.curve_ingest import (
     SUBJECT_TYPE_YIELD_CURVE_POINT,
     curve_point_subject_id,
 )
+from app.modules.market.pipeline.equity_ingest import (
+    ALIAS_TYPE_TICKER,
+    METRIC_EQUITY_EOD_PRICE,
+    SUBJECT_TYPE_INSTRUMENT,
+)
 from app.modules.market.pipeline.fx_ingest import (
     METRIC_FX_SPOT_RATE,
     SUBJECT_TYPE_FX_PAIR,
@@ -53,6 +62,7 @@ from app.modules.market.pipeline.treasury_curve_ingest import (
     SUBJECT_TYPE_TREASURY_CURVE_POINT,
     treasury_curve_point_subject_id,
 )
+from app.modules.reference.models import Instrument, InstrumentAlias
 
 SPEC_CODE = "hypothesis_test_v1"
 METRIC_HYPOTHESIS_TEST = "HYPOTHESIS_TEST"
@@ -69,6 +79,7 @@ MAX_PERIODS = 400
 SERIES_GILT_SPOT = "GILT_SPOT"
 SERIES_UST_PAR = "UST_PAR"
 SERIES_FX = "FX"
+SERIES_EQUITY = "EQUITY"
 
 #: The Treasury par curve's tenors, as the source names them.
 UST_TENORS = {
@@ -86,7 +97,7 @@ FX_CURRENCIES = ("GBP", "USD", "EUR")
 class Series:
     kind: str
     #: Gilt: tenor in years ("10"); Treasury: tenor field ("BC_10YEAR");
-    #: FX: "GBP/USD".
+    #: FX: "GBP/USD"; equity: its ticker alias ("NASDAQ:AAPL").
     key: str
 
 
@@ -101,7 +112,8 @@ class _Resolved:
 
 
 def resolve_series(series: Series) -> _Resolved | None:
-    """The series' identity, or None if Talvrin has no such series."""
+    """The identity of a series that needs no lookup (curves and FX), or
+    None. An equity needs one: resolve_series_in."""
     if series.kind == SERIES_GILT_SPOT:
         try:
             tenor = Decimal(series.key)
@@ -132,6 +144,29 @@ def resolve_series(series: Series) -> _Resolved | None:
             "rate", f"{base}/{quote} spot rate", f"{quote} per {base}",
         )
     return None
+
+
+async def resolve_series_in(session: AsyncSession, series: Series) -> _Resolved | None:
+    """The series' identity, or None if Talvrin has no such series. An
+    equity is found by its exact TICKER alias, never by name."""
+    if series.kind != SERIES_EQUITY:
+        return resolve_series(series)
+    row = (
+        await session.execute(
+            select(Instrument.id, Instrument.name, Instrument.currency_code)
+            .join(InstrumentAlias, InstrumentAlias.instrument_id == Instrument.id)
+            .where(
+                InstrumentAlias.alias_type == ALIAS_TYPE_TICKER,
+                InstrumentAlias.alias_value == series.key,
+            )
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    return _Resolved(
+        SUBJECT_TYPE_INSTRUMENT, row.id, METRIC_EQUITY_EOD_PRICE, "close_price",
+        f"{row.name} ({series.key}) closing price", row.currency_code,
+    )
 
 
 @dataclass(frozen=True)
@@ -199,7 +234,7 @@ async def run_hypothesis_test(
     spec = await approved_spec(session, SPEC_CODE)
     if isinstance(spec, ScenarioRefused):
         return HypothesisRefused(spec.reason_code, spec.detail)
-    resolved = resolve_series(request.series)
+    resolved = await resolve_series_in(session, request.series)
     if resolved is None:
         return HypothesisRefused(UNKNOWN_SERIES, f"{request.series.kind} {request.series.key}")
     if request.end < request.start:
