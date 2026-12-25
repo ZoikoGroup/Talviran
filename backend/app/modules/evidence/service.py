@@ -98,7 +98,7 @@ from app.modules.evidence.models import (
 )
 from app.modules.evidence.pipeline.embed import search_scored_chunks_by_semantic_query
 from app.modules.evidence.queries import search_chunks_by_text
-from app.modules.market import benchmark_service, series_service
+from app.modules.market import benchmark_service, replay, series_service
 from app.modules.market.benchmark_service import format_benchmark_value
 from app.modules.market.change_detection import DetectedChange, NoChangeDetected, detect_change
 from app.modules.market.conflicts import describe_conflict, open_conflicts
@@ -141,7 +141,6 @@ from app.modules.market.pipeline.treasury_securities_ingest import (
     METRIC_TREASURY_SECURITY_REFERENCE_TERMS,
 )
 from app.modules.market.queries import (
-    accepted_fact_as_of,
     current_accepted_fact_at,
     latest_accepted_fact,
 )
@@ -878,9 +877,17 @@ _DAY_MONTH_YEAR_PATTERN = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]+)
 _MONTH_DAY_YEAR_PATTERN = re.compile(
     r"\b([A-Za-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b"
 )
+# Market-replay wording (plan item 2.5): "what was public on <date>", or
+# "public/published by" directly followed by a date - so "the curve
+# published by the Bank of England" is not taken for one.
+_PUBLIC_WORDING = (
+    r"\bwhat was (?:public|published|publicly available)\b"
+    r"|\b(?:public|publicly available|published) by (?:the end of )?"
+    r"(?=\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d)"
+)
 _HISTORICAL_TRIGGER_PATTERN = re.compile(
     r"\bwhat did (?:talvrin|you) know\b|\bwhat was known\b|\bas of\b|\bas at\b"
-    r"|\bback on\b|\bhistorically\b|\bused to (?:be|show)\b",
+    r"|" + _PUBLIC_WORDING + r"|\bback on\b|\bhistorically\b|\bused to (?:be|show)\b",
     re.I,
 )
 
@@ -945,6 +952,16 @@ _RATE_SUBJECT_PATTERN = re.compile(
     r"\b(?:curves?|yields?|rates?|treasur(?:y|ies)|gilts?|us10y|10y)\b", re.I
 )
 _MARKET_DATE_PREFIX_PATTERN = re.compile(r"\b(?:on|for|at|of|dated)\s+(?:the\s+)?", re.I)
+
+
+_PUBLIC_TRIGGER_PATTERN = re.compile(_PUBLIC_WORDING, re.I)
+
+
+def _asks_what_was_public(text: str) -> bool:
+    """Market-replay phrasing ("what was public by <date>", "published
+    by <date>") - asks what the source had published by then, not what
+    Talvrin had recorded (plan item 2.5, INT-03.4)."""
+    return bool(_PUBLIC_TRIGGER_PATTERN.search(text))
 
 
 def _asks_what_was_known(text: str) -> bool:
@@ -1709,109 +1726,169 @@ async def _document_backed_market_structure_reply(
     return await _excerpt_answer(session, query_text, chunks[0])
 
 
-async def _historical_yield_curve_reply(session: AsyncSession, as_of_date: dt.date) -> ResearchAnswer:
-    """Reconstructs the UK nominal gilt spot curve as Talvrin held it as of
-    a historical knowledge cutoff — mirrors _yield_curve_reply's shape
-    exactly, but each tenor is looked up via accepted_fact_as_of instead of
-    "whatever is currently ACTIVE", so a later correction never leaks into
-    this answer. The market-effective date of the curve returned can be
-    earlier than as_of_date itself (the BoE's own feed routinely publishes
-    a day or more behind - see accepted_fact_as_of's docstring), so both
-    dates are shown explicitly rather than conflated into one.
-    """
-    if not await _display_allowed(session, "boe.yield-curve"):
-        return _default_reply(f"UK yield curve as of {as_of_date.isoformat()}")
+@dataclass(frozen=True)
+class _ReplayCurve:
+    """One sovereign curve a chat replay can rebuild (plan item 2.5)."""
 
-    rows: list[tuple[str, str]] = []
-    used_facts: list[AcceptedFact] = []
-    for tenor, label in _BENCHMARK_TENORS:
-        fact = await accepted_fact_as_of(
-            session,
-            subject_id=curve_point_subject_id(tenor),
-            metric_id=METRIC_UK_GILT_NOMINAL_SPOT_CURVE,
-            as_of_date=as_of_date,
-        )
-        if fact is None:
-            continue
-        rows.append((label, f"{fact.value['spot_rate_pct']}%"))
-        used_facts.append(fact)
+    name: str
+    tenors: Sequence[tuple[Any, str]]
+    subject_id: Callable[[Any], uuid.UUID]
+    metric_id: str
+    value_key: str
+    rights_code: str
+    source_label: str
+    source_url: str
 
-    if not rows:
-        return _default_reply(f"UK yield curve as of {as_of_date.isoformat()}")
 
-    bundle = EvidenceBundle(
-        purpose_type="FACTUAL_EXPLANATION",
-        knowledge_time=dt.datetime.now(dt.UTC),
-        status="ASSEMBLING",
+def _uk_replay_curve() -> _ReplayCurve:
+    return _ReplayCurve(
+        name="UK nominal gilt spot curve",
+        tenors=_BENCHMARK_TENORS,
+        subject_id=curve_point_subject_id,
+        metric_id=METRIC_UK_GILT_NOMINAL_SPOT_CURVE,
+        value_key="spot_rate_pct",
+        rights_code="boe.yield-curve",
+        source_label="Bank of England — daily nominal gilt spot curve",
+        source_url="https://www.bankofengland.co.uk/statistics/yield-curves",
     )
-    session.add(bundle)
-    await session.flush()
-    for fact in used_facts:
-        session.add(
-            EvidenceMember(evidence_bundle_id=bundle.id, kind="FACT", accepted_fact_id=fact.id)
-        )
 
-    earliest_known = min(
-        f.knowledge_range.lower for f in used_facts if f.knowledge_range.lower is not None
+
+def _us_replay_curve() -> _ReplayCurve:
+    return _ReplayCurve(
+        name="US Treasury par yield curve",
+        tenors=_TREASURY_BENCHMARK_TENORS,
+        subject_id=treasury_curve_point_subject_id,
+        metric_id=METRIC_US_TREASURY_PAR_YIELD_CURVE,
+        value_key="par_yield_pct",
+        rights_code="treasury.yield-curve",
+        source_label="U.S. Department of the Treasury — Daily Par Yield Curve Rates",
+        source_url="https://home.treasury.gov/resource-center/data-chart-center/interest-rates/",
     )
-    effective_date = max(
-        f.valid_range.lower for f in used_facts if f.valid_range.lower is not None
-    ).date()
-    return ResearchAnswer(
-        text=(
-            f"As Talvrin knew by the end of {as_of_date.isoformat()}, here is the UK nominal "
-            f"gilt spot curve — market-effective {effective_date.isoformat()} (first recorded "
-            f"{earliest_known.date().isoformat()}), not today's current, possibly since-revised "
-            f"state."
-        ),
-        facts=FactTable(
-            title=f"UK nominal gilt spot curve as known by {as_of_date.isoformat()}", rows=rows
-        ),
-        citations=[
-            Citation(
-                label="Bank of England — daily nominal gilt spot curve (historical reconstruction)",
-                meta=(
-                    f"Market-effective {effective_date.isoformat()}; "
-                    f"known to Talvrin by {as_of_date.isoformat()}"
-                ),
-                pill="SOURCE",
-                kind="doc",
-                url="https://www.bankofengland.co.uk/statistics/yield-curves",
+
+#: How many effective dates before the cutoff a replay looks back through
+#: for one it can show - enough to step over a weekend and a holiday.
+_REPLAY_LOOKBACK_DATES = 7
+
+_REPLAY_GAP_WORDING = {
+    replay.NO_VALUE: "no value held",
+    replay.NOT_RECORDED: "not yet recorded by Talvrin by the cutoff",
+    replay.NOT_PUBLISHED: "published after the cutoff",
+    replay.UNKNOWN_VINTAGE: (
+        "held, but nothing shows it was public by the cutoff (unknown vintage)"
+    ),
+}
+
+_REPLAY_BASIS_WORDING = {
+    replay.STATED: "the publication time the source states",
+    replay.SOURCE_CHANGED_BY: (
+        "the source file's last-change time - it states no publication time, so this "
+        "is a 'no later than', not the moment it was first published"
+    ),
+    replay.FETCHED_BY: (
+        "when Talvrin fetched it - the source states no publication time, so this is "
+        "a 'no later than', not the moment it was first published"
+    ),
+}
+
+
+def _utc_minute(moment: dt.datetime) -> str:
+    return moment.astimezone(dt.UTC).strftime("%Y-%m-%d %H:%M UTC")
+
+
+async def _replay_effective_dates(
+    session: AsyncSession, curve: _ReplayCurve, cutoff_date: dt.date
+) -> list[dt.date]:
+    """The curve's newest effective dates on or before the cutoff date."""
+    day_start = func.lower(AcceptedFact.valid_range)
+    next_day = dt.datetime.combine(cutoff_date + dt.timedelta(days=1), dt.time.min, tzinfo=dt.UTC)
+    starts = (
+        await session.execute(
+            select(day_start)
+            .where(
+                AcceptedFact.subject_id.in_([curve.subject_id(t) for t, _ in curve.tenors]),
+                AcceptedFact.metric_id == curve.metric_id,
+                AcceptedFact.status != "REVOKED",
+                day_start < next_day,
             )
-        ],
-        note=(
-            "This reconstructs a past knowledge state, not a live quote — any correction "
-            "made after your requested cutoff date is deliberately not reflected here."
-        ),
-        allowed_output_type=AllowedOutputType.FACTUAL_EVIDENCE,
-        evidence_bundle_id=bundle.id,
-    )
+            .group_by(day_start)
+            .order_by(day_start.desc())
+            .limit(_REPLAY_LOOKBACK_DATES)
+        )
+    ).scalars()
+    return [start.date() for start in starts]
 
 
-async def _historical_treasury_curve_reply(
-    session: AsyncSession, as_of_date: dt.date
+async def _replay_curve_reply(
+    session: AsyncSession, curve: _ReplayCurve, *, mode: str, cutoff_date: dt.date
 ) -> ResearchAnswer:
-    """The US Treasury equivalent of _historical_yield_curve_reply — same
-    knowledge-cutoff reconstruction, same reasoning."""
-    if not await _display_allowed(session, "treasury.yield-curve"):
-        return _default_reply(f"US Treasury yield curve as of {as_of_date.isoformat()}")
+    """Rebuilds a sovereign curve as it stood at the end of a past day
+    (plan item 2.5, INT-03.4), under the interpretation the question asked
+    for - market replay (what was public by then) or system replay (what
+    Talvrin had recorded by then) - through market/replay.py, and says
+    which time it cut on. One effective date for the whole curve: the
+    newest one with a value in the replay. A newer date left out, and a
+    tenor with no value on the date shown, are named with the reason -
+    never filled from another date.
+    """
+    subject = f"{curve.name} {'public' if mode == replay.MARKET else 'known'} by {cutoff_date}"
+    if not await _display_allowed(session, curve.rights_code):
+        return _default_reply(subject)
 
-    rows: list[tuple[str, str]] = []
-    used_facts: list[AcceptedFact] = []
-    for field, label in _TREASURY_BENCHMARK_TENORS:
-        fact = await accepted_fact_as_of(
-            session,
-            subject_id=treasury_curve_point_subject_id(field),
-            metric_id=METRIC_US_TREASURY_PAR_YIELD_CURVE,
-            as_of_date=as_of_date,
-        )
-        if fact is None:
+    cutoff = dt.datetime.combine(cutoff_date, dt.time.max, tzinfo=dt.UTC)
+    left_out: list[tuple[str, str]] = []
+    shown: list[tuple[str, replay.ReplayValue]] = []
+    gaps: dict[str, list[str]] = {}
+    effective: dt.date | None = None
+    for day in await _replay_effective_dates(session, curve, cutoff_date):
+        results = [
+            (
+                label,
+                await replay.replay_value(
+                    session,
+                    subject_id=curve.subject_id(tenor),
+                    metric_id=curve.metric_id,
+                    effective_on=day,
+                    cutoff=cutoff,
+                    mode=mode,
+                ),
+            )
+            for tenor, label in curve.tenors
+        ]
+        values = [(label, r) for label, r in results if isinstance(r, replay.ReplayValue)]
+        missing = [(label, r) for label, r in results if isinstance(r, replay.ReplayGap)]
+        if not values:
+            reasons = sorted({r.reason for _, r in missing if r.reason != replay.NO_VALUE})
+            if reasons:
+                left_out.append(
+                    (day.isoformat(), "; ".join(_REPLAY_GAP_WORDING[r] for r in reasons))
+                )
             continue
-        rows.append((label, f"{fact.value['par_yield_pct']}%"))
-        used_facts.append(fact)
+        effective, shown = day, values
+        for label, gap in missing:
+            gaps.setdefault(_REPLAY_GAP_WORDING[gap.reason], []).append(label)
+        break
 
-    if not rows:
-        return _default_reply(f"US Treasury yield curve as of {as_of_date.isoformat()}")
+    if effective is None:
+        if not left_out:
+            return _default_reply(subject)
+        return ResearchAnswer(
+            text=(
+                f"Nothing from the {curve.name} can be shown "
+                + (
+                    f"as public by the end of {cutoff_date} (UTC). "
+                    if mode == replay.MARKET
+                    else f"as recorded by Talvrin by the end of {cutoff_date} (UTC). "
+                )
+                + "Talvrin holds values for these dates, but none of them is in this replay: "
+                + "; ".join(f"{d}: {why}" for d, why in left_out)
+                + "."
+            ),
+            facts=None,
+            citations=[],
+            note=None,
+            allowed_output_type=AllowedOutputType.NEUTRAL_EDUCATION,
+            evidence_bundle_id=None,
+        )
 
     bundle = EvidenceBundle(
         purpose_type="FACTUAL_EXPLANATION",
@@ -1820,45 +1897,65 @@ async def _historical_treasury_curve_reply(
     )
     session.add(bundle)
     await session.flush()
-    for fact in used_facts:
+    for _, value in shown:
         session.add(
-            EvidenceMember(evidence_bundle_id=bundle.id, kind="FACT", accepted_fact_id=fact.id)
+            EvidenceMember(
+                evidence_bundle_id=bundle.id, kind="FACT", accepted_fact_id=value.fact.id
+            )
         )
 
-    earliest_known = min(
-        f.knowledge_range.lower for f in used_facts if f.knowledge_range.lower is not None
-    )
-    effective_date = max(
-        f.valid_range.lower for f in used_facts if f.valid_range.lower is not None
-    ).date()
+    rows = [(label, f"{value.fact.value[curve.value_key]}%") for label, value in shown]
+    rows.append(("Effective date", effective.isoformat()))
+    if mode == replay.MARKET:
+        latest = max((v.times for _, v in shown), key=lambda t: t.public_by or cutoff)
+        assert latest.public_by is not None and latest.public_basis is not None
+        bases = sorted({v.times.public_basis or "" for _, v in shown})
+        rows.append(("Cut on", f"source publication time, end of {cutoff_date} (UTC)"))
+        rows.append(("Public no later than", _utc_minute(latest.public_by)))
+        answer_text = (
+            f"What was public by the end of {cutoff_date} (UTC): the {curve.name} effective "
+            f"{effective}. This replay is cut on when each value became public, from "
+            + " and ".join(_REPLAY_BASIS_WORDING[b] for b in bases)
+            + f". The latest value shown was public no later than {_utc_minute(latest.public_by)}."
+        )
+        title = f"{curve.name} public by {cutoff_date}"
+        meta = f"Effective {effective}; public by the end of {cutoff_date}"
+    else:
+        first = min(v.times.recorded_at for _, v in shown)
+        last = max(v.times.recorded_at for _, v in shown)
+        rows.append(("Cut on", f"Talvrin's recorded time, end of {cutoff_date} (UTC)"))
+        rows.append(("Recorded by Talvrin", _utc_minute(last)))
+        answer_text = (
+            f"As Talvrin knew by the end of {cutoff_date} (UTC), here is the {curve.name} — "
+            f"effective {effective} (first recorded {_utc_minute(first)}). This replay is cut "
+            "on when Talvrin recorded each value, not when the source published it, and is "
+            "not today's possibly since-revised state."
+        )
+        title = f"{curve.name} as known by {cutoff_date}"
+        meta = f"Effective {effective}; known to Talvrin by the end of {cutoff_date}"
+    for why, labels in gaps.items():
+        rows.append((f"Not shown: {', '.join(labels)}", why))
+    for left_day, why in left_out:
+        rows.append((f"Left out: {left_day}", why))
+    if gaps or left_out:
+        answer_text += " Values not in this replay are named in the table with the reason."
+
     return ResearchAnswer(
-        text=(
-            f"As Talvrin knew by the end of {as_of_date.isoformat()}, here is the US Treasury "
-            f"par yield curve — market-effective {effective_date.isoformat()} (first recorded "
-            f"{earliest_known.date().isoformat()}), not today's current, possibly since-revised "
-            f"state."
-        ),
-        facts=FactTable(
-            title=f"US Treasury par yield curve as known by {as_of_date.isoformat()}", rows=rows
-        ),
+        text=answer_text,
+        facts=FactTable(title=title, rows=rows),
         citations=[
             Citation(
-                label=(
-                    "U.S. Department of the Treasury — Daily Par Yield Curve Rates "
-                    "(historical reconstruction)"
-                ),
-                meta=(
-                    f"Market-effective {effective_date.isoformat()}; "
-                    f"known to Talvrin by {as_of_date.isoformat()}"
-                ),
+                label=f"{curve.source_label} (historical replay)",
+                meta=meta,
                 pill="SOURCE",
                 kind="doc",
-                url="https://home.treasury.gov/resource-center/data-chart-center/interest-rates/",
+                url=curve.source_url,
             )
         ],
         note=(
-            "This reconstructs a past knowledge state, not a live quote — any correction "
-            "made after your requested cutoff date is deliberately not reflected here."
+            "A replay of a past state, not a live quote: a value or correction that became "
+            f"{'public' if mode == replay.MARKET else 'known'} after the cutoff is left out, "
+            "and nothing is filled in from another date."
         ),
         allowed_output_type=AllowedOutputType.FACTUAL_EVIDENCE,
         evidence_bundle_id=bundle.id,
@@ -1941,6 +2038,25 @@ async def _historical_inventory_reply(session: AsyncSession, as_of_date: dt.date
     )
 
 
+def _market_replay_scope_reply(cutoff_date: dt.date) -> ResearchAnswer:
+    """Market replay asked with no series named: say which ones it covers
+    rather than guess one."""
+    return ResearchAnswer(
+        text=(
+            f"To replay what was public by the end of {cutoff_date}, name the series: "
+            "market replay currently covers the US Treasury par yield curve and the UK "
+            f'gilt spot curve - for example "what was public on the US Treasury curve by '
+            f'{cutoff_date}". To see what Talvrin itself had recorded by then, ask "what '
+            f'did Talvrin know on {cutoff_date}".'
+        ),
+        facts=None,
+        citations=[],
+        note=None,
+        allowed_output_type=AllowedOutputType.NEUTRAL_EDUCATION,
+        evidence_bundle_id=None,
+    )
+
+
 async def _historical_reply(
     session: AsyncSession, query_text: str, as_of_date: dt.date
 ) -> ResearchAnswer:
@@ -1948,7 +2064,8 @@ async def _historical_reply(
     names (reusing the same keyword detectors the "live" branches use), or
     to a general point-in-time inventory when no specific subject is named.
     """
-    if not _asks_what_was_known(query_text):
+    public = _asks_what_was_public(query_text)
+    if not public and not _asks_what_was_known(query_text):
         # "the yield curve as of 2 June 2026" asks what the market showed
         # that day, not what Talvrin had recorded by then - only the
         # explicit "what did Talvrin know" wording means the latter.
@@ -1957,10 +2074,17 @@ async def _historical_reply(
             return await _treasury_yield_curve_reply(session, query_text, on_date=on_date)
         if _mentions_yield_curve(query_text):
             return await _yield_curve_reply(session, query_text, on_date=on_date)
+    mode = replay.MARKET if public else replay.SYSTEM
     if _mentions_treasury(query_text):
-        return await _historical_treasury_curve_reply(session, as_of_date)
+        return await _replay_curve_reply(
+            session, _us_replay_curve(), mode=mode, cutoff_date=as_of_date
+        )
     if _mentions_yield_curve(query_text) or _mentions_gilt(query_text):
-        return await _historical_yield_curve_reply(session, as_of_date)
+        return await _replay_curve_reply(
+            session, _uk_replay_curve(), mode=mode, cutoff_date=as_of_date
+        )
+    if public:
+        return _market_replay_scope_reply(as_of_date)
     return await _historical_inventory_reply(session, as_of_date)
 
 

@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.evidence.service import ResearchAnswer, assemble_research_answer
 from app.modules.market import replay
 from app.modules.market.models import (
     AcceptedFact,
@@ -27,6 +28,12 @@ from app.modules.market.pipeline.treasury_curve_ingest import (
     METRIC_US_TREASURY_PAR_YIELD_CURVE,
     ingest_treasury_curve_point_candidate,
     treasury_curve_point_subject_id,
+)
+from tests.integration.test_evidence_research_answer import (
+    _seed_capability_and_jurisdiction,
+)
+from tests.integration.test_evidence_research_answer import (
+    _seed_rights_profile as _seed_display_profile,
 )
 from tests.integration.test_treasury_curve_ingest import (
     _parse_fixture,
@@ -218,3 +225,84 @@ async def test_an_unknown_mode_is_refused(db_session: AsyncSession) -> None:
         return
     raise AssertionError("an unknown replay mode must be refused")
 
+
+
+# --- The chat (step 3): each answer says which time it was cut on. ---
+
+
+async def _ask(session: AsyncSession, question: str, *, seed: bool = True) -> ResearchAnswer:
+    if seed:
+        await _seed_capability_and_jurisdiction(session)
+        await _seed_display_profile(session, code="treasury.yield-curve", actions=["display"])
+    return await assemble_research_answer(
+        session, query_text=question, principal_id=None, account_id=None
+    )
+
+
+async def test_chat_market_replay_uses_publication_time(db_session: AsyncSession) -> None:
+    """Published 10 Jan, recorded 20 Jan: public by 15 Jan, so market
+    replay shows it and says it was cut on publication time."""
+    await _ingest(db_session, 9, published=_at(10), fetched=_at(20))
+    answer = await _ask(db_session, "What was public on the US Treasury curve by 15 January 2026?")
+
+    assert answer.facts is not None and answer.evidence_bundle_id is not None
+    rows = dict(answer.facts.rows)
+    assert rows["10 Year"] == "4.18%"
+    assert rows["Effective date"] == "2026-01-09"
+    assert rows["Cut on"] == "source publication time, end of 2026-01-15 (UTC)"
+    assert rows["Public no later than"] == "2026-01-10 12:00 UTC"
+    assert "the publication time the source states" in answer.text
+    # The other tenors were never ingested here: named, not filled in.
+    others = "1 Month, 3 Month, 6 Month, 1 Year, 2 Year, 5 Year, 20 Year, 30 Year"
+    assert rows[f"Not shown: {others}"] == "no value held"
+
+
+async def test_chat_system_replay_names_what_was_not_yet_recorded(
+    db_session: AsyncSession,
+) -> None:
+    """The same value, asked as what Talvrin knew on 15 Jan: it was only
+    recorded on 20 Jan, so nothing is shown and the date is named."""
+    await _ingest(db_session, 9, published=_at(10), fetched=_at(20))
+    answer = await _ask(
+        db_session, "What did Talvrin know about the US Treasury curve on 15 January 2026?"
+    )
+
+    assert answer.facts is None and answer.evidence_bundle_id is None
+    assert "as recorded by Talvrin by the end of 2026-01-15 (UTC)" in answer.text
+    assert "2026-01-09: not yet recorded by Talvrin by the cutoff" in answer.text
+
+    later = await _ask(
+        db_session, "What did Talvrin know about the US Treasury curve on 21 January 2026?",
+        seed=False,
+    )
+    assert later.facts is not None
+    rows = dict(later.facts.rows)
+    assert rows["10 Year"] == "4.18%"
+    assert rows["Cut on"] == "Talvrin's recorded time, end of 2026-01-21 (UTC)"
+    assert rows["Recorded by Talvrin"] == "2026-01-20 12:00 UTC"
+
+
+async def test_chat_market_replay_names_an_unknown_vintage(db_session: AsyncSession) -> None:
+    """12 Jan states no publication time and was fetched on 20 Jan, so by
+    15 Jan nothing shows it was public: the answer falls back to 9 Jan and
+    names 12 Jan as an unknown vintage, never assuming it in."""
+    profile_id = await _seed_rights_profile(db_session)
+    await _ingest(db_session, 9, published=_at(10), fetched=_at(10, 13), profile_id=profile_id)
+    await _ingest(db_session, 12, published=None, fetched=_at(20), profile_id=profile_id)
+    answer = await _ask(db_session, "what was published by 15 January 2026 on US treasuries")
+
+    assert answer.facts is not None
+    rows = dict(answer.facts.rows)
+    assert rows["Effective date"] == "2026-01-09"
+    assert rows["10 Year"] == "4.18%"
+    assert rows["Left out: 2026-01-12"] == (
+        "held, but nothing shows it was public by the cutoff (unknown vintage)"
+    )
+    assert "named in the table with the reason" in answer.text
+
+
+async def test_chat_market_replay_with_no_series_asks_for_one(db_session: AsyncSession) -> None:
+    answer = await _ask(db_session, "What was public by 15 January 2026?")
+    assert answer.facts is None and answer.evidence_bundle_id is None
+    assert "name the series" in answer.text
+    assert "US Treasury par yield curve and the UK gilt spot curve" in answer.text
