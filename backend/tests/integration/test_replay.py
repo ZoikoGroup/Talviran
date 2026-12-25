@@ -47,6 +47,7 @@ async def _ingest(
     *,
     published: dt.datetime | None,
     fetched: dt.datetime,
+    changed: dt.datetime | None = None,
     profile_id: uuid.UUID | None = None,
 ) -> AcceptedFact:
     """The real 10-year point for 2026-01-<curve_day>, from an artifact
@@ -54,6 +55,7 @@ async def _ingest(
     profile_id = profile_id or await _seed_rights_profile(session)
     artifact = await _seed_source_artifact(session)
     artifact.retrieved_at, artifact.published_at = fetched, published
+    artifact.source_modified_at = changed
     point = next(
         p for p in _parse_fixture()
         if p.tenor_field == "BC_10YEAR" and p.curve_date == dt.date(2026, 1, curve_day)
@@ -158,6 +160,29 @@ async def test_without_a_stated_time_only_a_fetch_proves_publication(
     # Fetched 20 Jan, no stated time: maybe public, but nothing shows it.
     late = await _value(db_session, 12, _at(15), replay.MARKET)
     assert isinstance(late, replay.ReplayGap) and late.reason == replay.UNKNOWN_VINTAGE
+
+
+async def test_the_sources_own_last_change_is_an_earlier_bound(
+    db_session: AsyncSession,
+) -> None:
+    """No stated publication time, fetched 20 Jan, but the source says the
+    file last changed on 13 Jan: public by the 15 Jan cutoff."""
+    await _ingest(db_session, 12, published=None, fetched=_at(20), changed=_at(13))
+    found = await _value(db_session, 12, _at(15), replay.MARKET)
+    assert isinstance(found, replay.ReplayValue)
+    assert (found.times.public_basis, found.times.public_by) == (
+        replay.SOURCE_CHANGED_BY, _at(13)
+    )
+    assert found.fact.value["par_yield_pct"] == "4.19"
+
+
+async def test_a_last_change_after_the_fetch_is_no_earlier_bound(
+    db_session: AsyncSession,
+) -> None:
+    await _ingest(db_session, 13, published=None, fetched=_at(20), changed=_at(22))
+    late = await _value(db_session, 13, _at(21), replay.MARKET)
+    assert isinstance(late, replay.ReplayValue)
+    assert (late.times.public_basis, late.times.public_by) == (replay.FETCHED_BY, _at(20))
 
 
 async def test_a_correction_counts_only_from_when_it_was_published(

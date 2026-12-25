@@ -14,6 +14,7 @@ from app.modules.market.connectors.base import (
     Checkpoint,
     CheckResult,
     DatasetDescriptor,
+    last_modified,
 )
 from app.modules.market.connectors.treasury_fedinvest.client import (
     fetch_prices_csv,
@@ -58,6 +59,7 @@ class TreasuryFedInvestConnector:
             content_type=response.headers.get("content-type", ""),
             status_code=response.status_code,
             fetched_at=now_utc(),
+            source_modified_at=last_modified(response.headers),
             source_url=f"{response.request.url}?priceDate={download.price_date.isoformat()}",
         )
 

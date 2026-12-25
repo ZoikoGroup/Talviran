@@ -80,7 +80,13 @@ class SourceArtifact(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     media_type: Mapped[str] = mapped_column(String(120))
     byte_length: Mapped[int]
     retrieved_at: Mapped[dt.datetime]
+    #: When the source states it first published this content (documents,
+    #: announcements). None when it states no such time.
     published_at: Mapped[dt.datetime | None] = mapped_column(default=None)
+    #: When the source says the content last changed (HTTP Last-Modified):
+    #: it was public no later than this - not its publication time
+    #: (plan item 2.5, market/replay.py).
+    source_modified_at: Mapped[dt.datetime | None] = mapped_column(default=None)
 
 
 class SourceObservation(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):

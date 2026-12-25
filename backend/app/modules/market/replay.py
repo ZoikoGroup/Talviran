@@ -19,11 +19,14 @@ cutoff. Market replay picks, among the versions provably public by the
 cutoff, the one published last (so a correction published before the
 cutoff wins, and one published after it does not). "Provably public":
 the source states a publication time at or before the cutoff, or - when
-it states none - Talvrin had already fetched it by then (a fetch is proof
-of publication, never the publication time itself). A value Talvrin
-fetched after the cutoff from a source that states no publication time
-may well have been public, but nothing shows it: it is left out and named
-as an unknown vintage, never assumed in.
+it states none - the content was already there by then: the source's own
+last-change time (HTTP Last-Modified, source_artifact.source_modified_at)
+or Talvrin's fetch, whichever is earlier. Neither is the publication time
+itself, only a "no later than". Verified live 2026-12-25: no daily price
+or yield source Talvrin reads states a first-publication time (migration
+0052). A value with no such proof by the cutoff may well have been
+public, but nothing shows it: it is left out and named as an unknown
+vintage, never assumed in.
 
 A value whose effective period starts after the cutoff date is a future
 record and never part of a replay at that cutoff, whatever its times.
@@ -54,7 +57,8 @@ MODES = (MARKET, SYSTEM)
 
 #: How a fact's public time is known.
 STATED = "STATED"  # the source states when it published it
-FETCHED_BY = "FETCHED_BY"  # no stated time; public no later than Talvrin's fetch
+SOURCE_CHANGED_BY = "SOURCE_CHANGED_BY"  # public no later than the source's last change
+FETCHED_BY = "FETCHED_BY"  # public no later than Talvrin's fetch
 
 #: Why a value is not in a replay.
 FUTURE_PERIOD = "FUTURE_PERIOD"  # its effective period starts after the cutoff
@@ -71,9 +75,10 @@ class FactTimes:
     #: The earliest publication time a source states; None if none does.
     published_at: dt.datetime | None
     #: When the fact was provably public: published_at, or else the
-    #: earliest fetch of a source behind it. None if it has no source.
+    #: earliest last-change or fetch of a source behind it. None if it
+    #: has no source.
     public_by: dt.datetime | None
-    public_basis: str | None  # STATED | FETCHED_BY
+    public_basis: str | None  # STATED | SOURCE_CHANGED_BY | FETCHED_BY
     recorded_at: dt.datetime
     #: When Talvrin stopped holding this version (a correction); None if current.
     replaced_at: dt.datetime | None
@@ -98,12 +103,15 @@ async def fact_times(
     """Each fact's three times. Public time comes only from the sources
     that support it (PRIMARY/CONFIRMING), never a conflicting one."""
     ids = [f.id for f in facts]
-    sourced: dict[uuid.UUID, tuple[dt.datetime | None, dt.datetime | None]] = {}
+    sourced: dict[
+        uuid.UUID, tuple[dt.datetime | None, dt.datetime | None, dt.datetime | None]
+    ] = {}
     if ids:
         rows = await session.execute(
             select(
                 FactObservationLink.accepted_fact_id,
                 func.min(SourceArtifact.published_at),
+                func.min(SourceArtifact.source_modified_at),
                 func.min(SourceArtifact.retrieved_at),
             )
             .join(
@@ -117,15 +125,22 @@ async def fact_times(
             )
             .group_by(FactObservationLink.accepted_fact_id)
         )
-        sourced = {fact_id: (published, fetched) for fact_id, published, fetched in rows}
+        sourced = {
+            fact_id: (published, changed, fetched)
+            for fact_id, published, changed, fetched in rows
+        }
     out = {}
     for fact in facts:
-        published, fetched = sourced.get(fact.id, (None, None))
-        public_by, basis = (
-            (published, STATED) if published is not None
-            else (fetched, FETCHED_BY) if fetched is not None
-            else (None, None)
-        )
+        published, changed, fetched = sourced.get(fact.id, (None, None, None))
+        public_by: dt.datetime | None
+        if published is not None:
+            public_by, basis = published, STATED
+        elif changed is not None and (fetched is None or changed < fetched):
+            public_by, basis = changed, SOURCE_CHANGED_BY
+        elif fetched is not None:
+            public_by, basis = fetched, FETCHED_BY
+        else:
+            public_by, basis = None, None
         assert fact.valid_range.lower is not None and fact.knowledge_range.lower is not None
         out[fact.id] = FactTimes(
             fact_id=fact.id,

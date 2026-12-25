@@ -198,6 +198,7 @@ async def _seed_source_artifact(
     dataset_name: str,
     media_type: str,
     raw_bytes: bytes,
+    source_modified_at: dt.datetime | None = None,
 ) -> SourceArtifact:
     # Stable, idempotent Source.code == source_code (find-or-create), not a
     # randomized suffix per run - a real gap found while wiring boe_fx:
@@ -231,6 +232,7 @@ async def _seed_source_artifact(
         media_type=media_type,
         byte_length=len(raw_bytes),
         retrieved_at=dt.datetime.now(dt.UTC),
+        source_modified_at=source_modified_at,
     )
     session.add(artifact)
     await session.flush()
@@ -271,6 +273,7 @@ async def ingest_fx_pilot(
                 dataset_name="Frankfurter Rates",
                 media_type="application/json",
                 raw_bytes=payload.raw_bytes,
+                source_modified_at=payload.source_modified_at,
             )
             ingested = 0
             for candidate in candidates_or_quarantine:
@@ -329,6 +332,7 @@ async def ingest_boe_fx_pilot(session: AsyncSession) -> SourceRunReport:
             dataset_name="BoE Daily GBP/USD Spot Rate",
             media_type="text/csv",
             raw_bytes=payload.raw_bytes,
+            source_modified_at=payload.source_modified_at,
         )
         for candidate in candidates_or_quarantine:
             if not isinstance(candidate, FxRateCandidate):
@@ -397,6 +401,7 @@ async def ingest_macro_pilot(
                 dataset_name=f"{provider_code} {dataset_code}",
                 media_type="application/json",
                 raw_bytes=payload.raw_bytes,
+                source_modified_at=payload.source_modified_at,
             )
             result = await ingest_macro_observation_candidate(
                 session,
@@ -457,6 +462,7 @@ async def ingest_equity_pilot(session: AsyncSession) -> SourceRunReport:
                         dataset_name="Equity EOD Price",
                         media_type="application/json",
                         raw_bytes=payload.raw_bytes,
+                        source_modified_at=payload.source_modified_at,
                     )
                     ingested = 0
                     for candidate in candidates_or_quarantine:
@@ -528,6 +534,7 @@ async def ingest_treasury_curve_pilot(
             dataset_name="US Treasury Par Yield Curve",
             media_type="text/xml",
             raw_bytes=payload.raw_bytes,
+            source_modified_at=payload.source_modified_at,
         )
         for point in wanted_points:
             result = await ingest_treasury_curve_point_candidate(
@@ -617,6 +624,7 @@ async def ingest_treasury_prices_live(session: AsyncSession) -> SourceRunReport:
             dataset_name="FedInvest end-of-day security prices",
             media_type="text/csv",
             raw_bytes=payload.raw_bytes,
+            source_modified_at=payload.source_modified_at,
         )
         for price in prices:
             result = await ingest_treasury_price_candidate(
@@ -687,6 +695,7 @@ async def ingest_boe_curve_live(session: AsyncSession, recent_dates: int = 1) ->
             dataset_name="Gilt Nominal Spot Curve",
             media_type="application/x-zip-compressed",
             raw_bytes=payload.raw_bytes,
+            source_modified_at=payload.source_modified_at,
         )
         for point in wanted_points:
             result = await ingest_curve_point_candidate(

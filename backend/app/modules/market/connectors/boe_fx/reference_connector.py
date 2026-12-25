@@ -16,6 +16,7 @@ from app.modules.market.connectors.base import (
     Checkpoint,
     CheckResult,
     DatasetDescriptor,
+    last_modified,
 )
 from app.modules.market.connectors.boe_fx.client import fetch_gbp_usd_spot_rates, now_utc
 from app.modules.market.connectors.boe_fx.mapping import parse_rows
@@ -47,6 +48,7 @@ class BoEFxConnector:
             content_type=response.headers.get("content-type", ""),
             status_code=response.status_code,
             fetched_at=now_utc(),
+            source_modified_at=last_modified(response.headers),
             source_url=str(response.request.url) if response.request else "",
         )
 
