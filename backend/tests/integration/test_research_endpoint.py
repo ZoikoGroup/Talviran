@@ -40,6 +40,8 @@ from app.modules.policy.models import ActivationRecord, CapabilityStatus
 from app.modules.reference.models import Instrument, InstrumentAlias, Issuer
 from app.modules.research.crypto import DEK_BYTES, LocalKeyWrapper
 from app.modules.rights.models import RightsGrant, RightsProfile
+from tests.integration.test_document_replay import _at as _jan
+from tests.integration.test_document_replay import _seed_document as _seed_replay_document
 
 PASSWORD = "correct-horse-9"
 TEST_WRAPPER = LocalKeyWrapper(b"\x33" * DEK_BYTES, key_name="test/research-endpoint")
@@ -668,3 +670,76 @@ async def test_greetings_and_advice_requests_are_never_sent_for_interpretation(
 
     interpret.assert_not_awaited()
     assert "can't tell you whether to buy" in str(advice["text"])
+
+
+# ------------------------------------------- past replay (plan item 2.5, V18)
+
+_LATER_STORY = "In February 2026 the DMO went on to publish revised yield formulae."
+
+
+async def test_v18_no_model_words_reach_a_past_replay_without_evidence(
+    make_client: ClientFactory, db_session: AsyncSession
+) -> None:
+    """The only document on the topic was published after the cutoff, and
+    the model is primed with a story about that later event: neither its
+    rewording nor its restatement of the question is used. The answer says
+    nothing eligible was public, instead of a confident retrospective."""
+    await _seed_pdp_prerequisites(db_session)
+    # The endpoint reads through its own session, so the seed is committed.
+    title = await _seed_replay_document(
+        db_session, published=_jan(1, month=2), fetched=_jan(2, month=2)
+    )
+    await db_session.commit()
+    compose = AsyncMock(
+        return_value=InvokeResult(
+            execution_id=uuid.uuid4(), text=_LATER_STORY, finish_reason="stop"
+        )
+    )
+    interpret = _restated("What are nominal redemption yields?")
+    async with make_client() as client:
+        await _signed_in(client)
+        chat_id = await _new_chat(client)
+        with (
+            patch("app.modules.api.v1.research.invoke_model", compose),
+            patch(_INTERPRET, interpret),
+        ):
+            body = await _ask(
+                client, chat_id,
+                "What was public by 15 January 2026 about nominal redemption yields?",
+            )
+
+    text = str(body["text"])
+    assert _LATER_STORY not in text and title not in text and "Read as" not in text
+    assert "No document Talvrin holds on this was public by the end of 2026-01-15" in text
+    assert body["evidence_bundle_id"] is None
+    compose.assert_not_awaited()
+    interpret.assert_not_awaited()
+
+
+async def test_v18_an_eligible_replay_keeps_its_own_words(
+    make_client: ClientFactory, db_session: AsyncSession
+) -> None:
+    """With eligible evidence the replay is answered, still in its own
+    deterministic words: the model is never asked to retell it."""
+    await _seed_pdp_prerequisites(db_session)
+    title = await _seed_replay_document(db_session, published=_jan(10), fetched=_jan(11))
+    await db_session.commit()
+    compose = AsyncMock(
+        return_value=InvokeResult(
+            execution_id=uuid.uuid4(), text=_LATER_STORY, finish_reason="stop"
+        )
+    )
+    async with make_client() as client:
+        await _signed_in(client)
+        chat_id = await _new_chat(client)
+        with patch("app.modules.api.v1.research.invoke_model", compose):
+            body = await _ask(
+                client, chat_id,
+                "What was public by 15 January 2026 about nominal redemption yields?",
+            )
+
+    text = str(body["text"])
+    assert _LATER_STORY not in text
+    assert f"{title} (published 2026-01-10 12:00 UTC, as the source states)" in text
+    assert body["evidence_bundle_id"] is not None
+    compose.assert_not_awaited()

@@ -482,7 +482,13 @@ async def _answer_reading_the_question(
 
     attempt = await db.begin_nested()
     answer = await _assemble(db, query, principal_id=principal_id, account_id=account_id, http=http)
-    if conversational or not (answer.fallback or looks_like_follow_up(own_words)):
+    if (
+        conversational
+        or answer.historical_cutoff is not None
+        or not (answer.fallback or looks_like_follow_up(own_words))
+    ):
+        # A past-dated question is never restated by a model: the
+        # restatement could drop or move its date (plan item 2.5, V18).
         await attempt.commit()
         return answer, None
 
@@ -578,6 +584,14 @@ async def _try_ai_composed_text(
     the same way (see _AI_DECLINATION_PATTERN).
     """
     if answer.evidence_bundle_id is None:
+        return answer
+
+    if answer.historical_cutoff is not None:
+        # A past replay keeps its deterministic text: a model rewording it
+        # could add what it knows of later events with no eligible evidence
+        # behind it - a confident retrospective story (plan item 2.5,
+        # TAL-GAP-003 V18). The facts, citations and bundle are only the
+        # ones in the replay.
         return answer
 
     if evidence_service.is_inventory_answer(answer):

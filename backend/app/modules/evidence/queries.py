@@ -5,7 +5,10 @@ or whatever assembles an EvidenceBundle later), not baked into the query
 layer itself.
 """
 
-from sqlalchemy import func, select
+import datetime as dt
+from typing import Any
+
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.evidence.models import (
@@ -16,10 +19,41 @@ from app.modules.evidence.models import (
     DocumentVersion,
     ParsedDocumentVersion,
 )
+from app.modules.market.models import SourceArtifact
+
+
+def _cut(
+    stmt: Select[Any], *, public_by: dt.datetime | None, recorded_by: dt.datetime | None
+) -> Select[Any]:
+    """Past replay (plan item 2.5, IX-08): keep only document versions in
+    the replay at the cutoff. public_by - market replay: the version was
+    provably public by then, by the publication time it states or, when it
+    states none, the source's last change or Talvrin's fetch, whichever is
+    earlier (the same "no later than" rule as market/replay.py); a version
+    with no such proof is left out, never assumed in. recorded_by - system
+    replay: Talvrin had fetched it by then. Expects DocumentVersion joined.
+    """
+    if public_by is not None:
+        public_time = func.coalesce(
+            DocumentVersion.published_at,
+            func.least(SourceArtifact.source_modified_at, DocumentVersion.retrieved_at),
+        )
+        stmt = stmt.join(
+            SourceArtifact, SourceArtifact.id == DocumentVersion.source_artifact_id
+        ).where(public_time <= public_by)
+    if recorded_by is not None:
+        stmt = stmt.where(DocumentVersion.retrieved_at <= recorded_by)
+    return stmt
 
 
 async def search_chunks_by_text(
-    session: AsyncSession, *, query_text: str, limit: int = 10, min_rank: float | None = None
+    session: AsyncSession,
+    *,
+    query_text: str,
+    limit: int = 10,
+    min_rank: float | None = None,
+    public_by: dt.datetime | None = None,
+    recorded_by: dt.datetime | None = None,
 ) -> list[DocumentChunk]:
     """Lexical retrieval - EVID-001 §12.1's launch full-text-search
     implementation, ranked by ts_rank against the stored search_vector
@@ -63,6 +97,7 @@ async def search_chunks_by_text(
     )
     if min_rank is not None:
         stmt = stmt.where(rank >= min_rank)
+    stmt = _cut(stmt, public_by=public_by, recorded_by=recorded_by)
     return list((await session.execute(stmt)).scalars().all())
 
 
@@ -106,6 +141,8 @@ async def search_scored_chunks_by_vector(
     query_embedding: list[float],
     limit: int = 10,
     max_distance: float | None = None,
+    public_by: dt.datetime | None = None,
+    recorded_by: dt.datetime | None = None,
 ) -> list[tuple[DocumentChunk, float]]:
     """search_chunks_by_vector with each chunk's cosine distance, closest
     first - for a caller that weighs one candidate against another."""
@@ -127,4 +164,5 @@ async def search_scored_chunks_by_vector(
     )
     if max_distance is not None:
         stmt = stmt.where(distance <= max_distance)
+    stmt = _cut(stmt, public_by=public_by, recorded_by=recorded_by)
     return [(row[0], float(row[1])) for row in (await session.execute(stmt)).all()]

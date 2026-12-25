@@ -1160,6 +1160,13 @@ class ResearchAnswer:
     #: restate the question (ai_gateway/query_interpretation.py) and tries
     #: the routing once more.
     fallback: bool = False
+    #: Set on every answer to a past-dated question (the historical
+    #: branch). research.py then neither lets a model reword it nor
+    #: restate the question: a model knows about later events, and its
+    #: words would carry them into a past replay with no eligible
+    #: evidence behind them (plan item 2.5, TAL-GAP-003 V18). The
+    #: deterministic answer, or its honest "nothing held", stands.
+    historical_cutoff: dt.date | None = None
 
 
 def _advice_reply() -> ResearchAnswer:
@@ -2038,6 +2045,154 @@ async def _historical_inventory_reply(session: AsyncSession, as_of_date: dt.date
     )
 
 
+#: Words that frame a replay question rather than name its topic - left
+#: out of the document search, since plainto_tsquery ANDs every word.
+_REPLAY_FRAMING_PATTERN = re.compile(
+    r"\b(?:what|did|does|was|were|is|talvrin|you|know|known|knew|public|publicly|available"
+    r"|published|publish|by|on|as|of|at|about|the|end|regarding|say|said)\b|[?.,!]",
+    re.I,
+)
+
+
+def _replay_topic(query_text: str) -> str:
+    """The topic words of a replay question, with its dates and framing
+    removed ("what was public by 15 January 2026 about accrued interest"
+    -> "accrued interest")."""
+    text_ = query_text
+    for pattern in (_ISO_DATE_PATTERN, _DAY_MONTH_YEAR_PATTERN, _MONTH_DAY_YEAR_PATTERN):
+        text_ = pattern.sub(" ", text_)
+    return " ".join(_REPLAY_FRAMING_PATTERN.sub(" ", text_).split())
+
+
+async def _replay_chunks(
+    session: AsyncSession,
+    topic: str,
+    http: httpx.AsyncClient | None,
+    *,
+    public_by: dt.datetime | None = None,
+    recorded_by: dt.datetime | None = None,
+) -> DocumentChunk | None:
+    """The best chunk on the topic among the document versions in the
+    replay - the same semantic-then-lexical search as the live fallback,
+    cut to the replay (queries._cut) so a later document never enters it."""
+    settings = get_settings()
+    if http is not None and settings.gemini_api_key:
+        try:
+            scored = await search_scored_chunks_by_semantic_query(
+                session,
+                query_text=topic,
+                http=http,
+                api_key=settings.gemini_api_key.get_secret_value(),
+                limit=_CANDIDATE_CHUNKS,
+                max_distance=_MAX_SEMANTIC_MATCH_DISTANCE,
+                public_by=public_by,
+                recorded_by=recorded_by,
+            )
+        except GeminiEmbeddingError:
+            scored = []
+        if scored:
+            return _prefer_prose(scored)
+    chunks = await search_chunks_by_text(
+        session,
+        query_text=topic,
+        limit=1,
+        min_rank=_MIN_LEXICAL_MATCH_RANK,
+        public_by=public_by,
+        recorded_by=recorded_by,
+    )
+    return chunks[0] if chunks else None
+
+
+async def _document_replay_reply(
+    session: AsyncSession,
+    query_text: str,
+    *,
+    mode: str,
+    cutoff_date: dt.date,
+    http: httpx.AsyncClient | None,
+) -> ResearchAnswer | None:
+    """A past-dated question about a document topic (plan item 2.5,
+    IX-08, AT06): answered only from document versions in the replay at
+    the end of the cutoff day - public by then (market) or fetched by
+    Talvrin by then (system). A version published later never enters the
+    evidence or the text, whatever its reporting period; when one exists
+    the answer says only that a later document was left out. None when
+    the question names no topic or nothing on it is held at all."""
+    topic = _replay_topic(query_text)
+    if not topic:
+        return None
+    cutoff = dt.datetime.combine(cutoff_date, dt.time.max, tzinfo=dt.UTC)
+    market = mode == replay.MARKET
+    chunk = await _replay_chunks(
+        session,
+        topic,
+        http,
+        public_by=cutoff if market else None,
+        recorded_by=None if market else cutoff,
+    )
+    cut_wording = (
+        f"public by the end of {cutoff_date} (UTC)"
+        if market
+        else f"recorded by Talvrin by the end of {cutoff_date} (UTC)"
+    )
+    if chunk is None:
+        if await _replay_chunks(session, topic, http) is None:
+            return None
+        return ResearchAnswer(
+            text=(
+                f'You asked: "{query_text}"\n\nNo document Talvrin holds on this was '
+                f"{cut_wording}. A document on it that came later is left out of this "
+                "replay, so nothing from it is shown."
+            ),
+            facts=None,
+            citations=[],
+            note=None,
+            allowed_output_type=AllowedOutputType.NEUTRAL_EDUCATION,
+            evidence_bundle_id=None,
+        )
+
+    evidence = await _assemble_chunk_evidence(session, chunk)
+    parsed = await session.get(ParsedDocumentVersion, chunk.parsed_document_version_id)
+    version = await session.get(DocumentVersion, parsed.document_version_id) if parsed else None
+    if evidence is None or version is None:
+        return None
+    artifact = await session.get(SourceArtifact, version.source_artifact_id)
+    if market:
+        changed = artifact.source_modified_at if artifact is not None else None
+        if version.published_at is not None:
+            when = f"published {_utc_minute(version.published_at)}, as the source states"
+        elif changed is not None and changed < version.retrieved_at:
+            when = (
+                f"public no later than {_utc_minute(changed)} (the source file's last "
+                "change - it states no publication time)"
+            )
+        else:
+            when = (
+                f"public no later than {_utc_minute(version.retrieved_at)} (Talvrin's "
+                "fetch - the source states no publication time)"
+            )
+        cut_on = "This replay is cut on when each document became public."
+    else:
+        when = f"fetched by Talvrin {_utc_minute(version.retrieved_at)}"
+        cut_on = (
+            "This replay is cut on when Talvrin fetched each document, not when the "
+            "source published it."
+        )
+    excerpt = chunk.text_content.strip()
+    body = (
+        f"From documents {cut_wording}: {evidence.document.title} ({when}) covers it. "
+        f"{cut_on} Documents that came later are left out.\n\n{excerpt}"
+    )
+    return ResearchAnswer(
+        text=f'You asked: "{query_text}"\n\n{body}',
+        facts=None,
+        citations=[evidence.citation],
+        note=_RAW_EXCERPT_NOTE,
+        allowed_output_type=AllowedOutputType.DOCUMENT_EXPLANATION,
+        evidence_bundle_id=evidence.bundle_id,
+    )
+
+
 def _market_replay_scope_reply(cutoff_date: dt.date) -> ResearchAnswer:
     """Market replay asked with no series named: say which ones it covers
     rather than guess one."""
@@ -2058,7 +2213,10 @@ def _market_replay_scope_reply(cutoff_date: dt.date) -> ResearchAnswer:
 
 
 async def _historical_reply(
-    session: AsyncSession, query_text: str, as_of_date: dt.date
+    session: AsyncSession,
+    query_text: str,
+    as_of_date: dt.date,
+    http: httpx.AsyncClient | None = None,
 ) -> ResearchAnswer:
     """Routes a recognised historical question to the specific subject it
     names (reusing the same keyword detectors the "live" branches use), or
@@ -2083,6 +2241,11 @@ async def _historical_reply(
         return await _replay_curve_reply(
             session, _uk_replay_curve(), mode=mode, cutoff_date=as_of_date
         )
+    document = await _document_replay_reply(
+        session, query_text, mode=mode, cutoff_date=as_of_date, http=http
+    )
+    if document is not None:
+        return document
     if public:
         return _market_replay_scope_reply(as_of_date)
     return await _historical_inventory_reply(session, as_of_date)
@@ -4954,7 +5117,11 @@ async def _dispatch_answer(
         # reconstruct TODAY's current state - routing here first is what
         # lets _historical_reply re-apply the same subject keywords against
         # a genuine point-in-time reconstruction instead.
-        answer = await _historical_reply(session, query_text, historical_cutoff)
+        answer = dataclasses.replace(
+            await _historical_reply(session, query_text, historical_cutoff, http),
+            fallback=False,
+            historical_cutoff=historical_cutoff,
+        )
     elif _mentions_change_query(query_text):
         # Checked before every other keyword branch, same reasoning as the
         # historical branch above: "what's changed in the gilt yield
