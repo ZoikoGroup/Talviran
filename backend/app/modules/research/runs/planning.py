@@ -72,6 +72,7 @@ from app.modules.research.runs.operators import (
     CALCULATE_METRIC,
     COMPARE_SERIES,
     COMPARE_WINDOWS,
+    EXTRACT_GRID,
     REGISTRY,
     RESOLVE_INSTRUMENT,
     RETRIEVE_EVIDENCE,
@@ -118,6 +119,12 @@ _PURPOSES = {
 }
 
 
+#: Registered, but not offered to the model: extract_grid's output is a grid,
+#: not an answer a chat part can show yet, and a model could only name a grid
+#: key the user never wrote. Offered once the chat can present a grid.
+NOT_OFFERED_TO_MODEL = frozenset({EXTRACT_GRID})
+
+
 def operator_cards() -> list[OperatorCard]:
     """The registered operators, described for the model. Built from the
     registry itself, so the model is never told about an operator, input or
@@ -133,6 +140,8 @@ def operator_cards() -> list[OperatorCard]:
     }
     cards = []
     for (operator_id, version), spec in sorted(REGISTRY.items()):
+        if operator_id in NOT_OFFERED_TO_MODEL:
+            continue
         cards.append(
             OperatorCard(
                 operator_id=operator_id,
@@ -198,6 +207,9 @@ def check_faithful(question: str, steps: Sequence[plan_module.PlanStep]) -> str 
     """None when the plan answers exactly the question asked (module
     docstring), else why not. The reason never quotes the user's words or
     any input value: it is stored in the run's (unencrypted) events."""
+    for step in steps:
+        if step.operator_id in NOT_OFFERED_TO_MODEL:
+            return f"step {step.key!r} uses an operator a proposed plan may not use"
     parts = [_norm(p) for p in split_question(question)]
     answering = [s for s in steps if s.operator_id in ANSWER_OPERATORS]
     asked = [_norm(s.inputs.get("question", "")) for s in answering]

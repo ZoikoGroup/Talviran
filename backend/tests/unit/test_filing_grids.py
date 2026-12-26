@@ -4,6 +4,7 @@ footnote qualification), plus the comparison rules for a revised filing (AT05)."
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import replace
 from decimal import Decimal
 
@@ -509,3 +510,34 @@ def test_a_relabelled_row_and_a_new_footnote_are_named() -> None:
 )
 def test_passage_changes(old: str | None, new: str | None, kinds: tuple[ChangeKind, ...]) -> None:
     assert classify_passage_change(old, new) == kinds
+
+
+# ---- a stored definition, and what stops its approval
+
+
+def test_a_stored_definition_rebuilds_exactly() -> None:
+    import json
+
+    from app.modules.evidence.grids.model import definition_from_json
+
+    definition = _definition(checks=(SumCheck("revenue", ("expense", "other")),))
+    stored = json.loads(json.dumps(dataclasses.asdict(definition), default=str))
+    rebuilt = definition_from_json(stored)
+    assert rebuilt == definition
+    assert rebuilt.fingerprint() == definition.fingerprint()
+
+
+def test_a_definition_that_cannot_bind_exactly_has_problems() -> None:
+    assert _definition().problems() == []
+    bad = replace(
+        _definition(),
+        rows=(RowDefinition("a", "A"), RowDefinition("a", "A again", labels=("A",))),
+        columns=(ColumnDefinition("c", "C", " "),),
+        admissible_source_classes=(),
+    )
+    assert bad.problems() == [
+        "no admissible source class is named",
+        "row ids are repeated: a",
+        "row a has no concept or label to bind by",
+        "column c has no period header to bind by",
+    ]

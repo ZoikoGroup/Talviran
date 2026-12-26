@@ -54,7 +54,8 @@ _QUESTION = "DV01 of GB0032452392? UK vs US 10-year yields?"
 def test_the_prompt_lists_only_registered_operators_and_their_fixed_choices() -> None:
     prompt = build_prompt(question=_QUESTION, operators=planning.operator_cards(), today=_TODAY)
     for operator_id, version in REGISTRY:
-        assert f"- {operator_id} (version {version}):" in prompt
+        offered = f"- {operator_id} (version {version}):" in prompt
+        assert offered is (operator_id not in planning.NOT_OFFERED_TO_MODEL)
     assert "input measure (required): one of yield, modified_duration" in prompt
     assert "input days (optional): one of 30, 90, 180, 365" in prompt
     assert "input instrument (required): the key of an earlier step it depends on" in prompt
@@ -243,3 +244,10 @@ def test_the_scenario_operator_is_described_with_its_fixed_choices() -> None:
         _scenario_plan("50", "q"), registry=REGISTRY, limits=STANDARD_LIMITS
     )
     assert [c.step.key for c in compiled.steps] == ["find", "shock", "validate"]
+
+
+def test_a_proposed_plan_may_not_use_an_operator_it_was_not_offered() -> None:
+    good = json.loads(_GOOD)["steps"]
+    raw = _reply(_step("g", "extract_grid", {"grid": "apple-income"}), *good)
+    reason = planning.check_faithful(_QUESTION, _steps(raw))
+    assert reason == "step 'g' uses an operator a proposed plan may not use"

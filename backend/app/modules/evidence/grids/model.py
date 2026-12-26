@@ -110,6 +110,35 @@ class GridDefinition:
     extraction_method: str = "deterministic-table-v1"
     checks: tuple[SumCheck, ...] = ()
 
+    def problems(self) -> list[str]:
+        """What stops this definition being approved; empty when nothing does.
+        Every row and column must be uniquely named and bindable exactly."""
+        out: list[str] = []
+        if not self.grid_id.strip():
+            out.append("the grid has no key")
+        if self.version < 1:
+            out.append("the version must be 1 or more")
+        if not self.document_version_ids:
+            out.append("no document version is bound")
+        if not self.rows or not self.columns:
+            out.append("the grid needs at least one row and one column")
+        if not self.admissible_source_classes:
+            out.append("no admissible source class is named")
+        for kind, ids in (
+            ("row", [r.row_id for r in self.rows]),
+            ("column", [c.column_id for c in self.columns]),
+        ):
+            dupes = sorted({i for i in ids if ids.count(i) > 1})
+            if dupes:
+                out.append(f"{kind} ids are repeated: {', '.join(dupes)}")
+        for r in self.rows:
+            if not (r.concepts or r.labels):
+                out.append(f"row {r.row_id} has no concept or label to bind by")
+        for c in self.columns:
+            if not c.period_header.strip():
+                out.append(f"column {c.column_id} has no period header to bind by")
+        return out
+
     def fingerprint(self) -> str:
         """A stable hash of everything the definition binds, so a stored grid
         names exactly the definition it was read under."""
@@ -164,3 +193,52 @@ class GridResult:
             if c.row_id == row_id and c.column_id == column_id:
                 return c
         raise KeyError((row_id, column_id))
+
+
+def definition_from_json(data: dict[str, object]) -> GridDefinition:
+    """Rebuild a GridDefinition from its stored form (dataclasses.asdict), so a
+    stored definition can be checked and fingerprinted again exactly."""
+
+    def strs(value: object) -> tuple[str, ...]:
+        return tuple(str(v) for v in value) if isinstance(value, list | tuple) else ()
+
+    def items(key: str) -> list[dict[str, object]]:
+        value = data.get(key) or []
+        return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+    def opt(value: object) -> str | None:
+        return None if value is None else str(value)
+
+    return GridDefinition(
+        grid_id=str(data["grid_id"]),
+        version=int(str(data["version"])),
+        document_version_ids=strs(data.get("document_version_ids")),
+        rows=tuple(
+            RowDefinition(
+                row_id=str(r["row_id"]),
+                subject=str(r["subject"]),
+                unit_kind=UnitKind(str(r.get("unit_kind", UnitKind.MONETARY.value))),
+                concepts=strs(r.get("concepts")),
+                labels=strs(r.get("labels")),
+            )
+            for r in items("rows")
+        ),
+        columns=tuple(
+            ColumnDefinition(
+                column_id=str(c["column_id"]),
+                metric=str(c["metric"]),
+                period_header=str(c["period_header"]),
+                period_start=opt(c.get("period_start")),
+                period_end=opt(c.get("period_end")),
+            )
+            for c in items("columns")
+        ),
+        currency=opt(data.get("currency")),
+        admissible_source_classes=strs(data.get("admissible_source_classes")),
+        as_of=opt(data.get("as_of")),
+        extraction_method=str(data.get("extraction_method", "deterministic-table-v1")),
+        checks=tuple(
+            SumCheck(total_row=str(k["total_row"]), part_rows=strs(k.get("part_rows")))
+            for k in items("checks")
+        ),
+    )

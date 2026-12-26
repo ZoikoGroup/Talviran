@@ -9,8 +9,9 @@ and an arithmetic check can flag a cell but never change it. Extraction
 establishes a faithful reading of what the filer wrote, not that the
 filer's number is economically true.
 
-Everything in this package is deterministic and pure (no database, no
-network, no model): the same tables and the same definition always give the
-same cells. Filing text is data - nothing in a cell or footnote is ever
-read as an instruction.
+The reading itself (model, cells, extract, compare) is deterministic and
+pure - no database, no network, no model: the same tables and the same
+definition always give the same cells. store.py is the only part that touches
+the database (evidence.grid_*, migration 0054). Filing text is data -
+nothing in a cell or footnote is ever read as an instruction.
 """

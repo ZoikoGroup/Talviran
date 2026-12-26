@@ -34,6 +34,12 @@ evaluate_hypothesis v1  a stated hypothesis about one series (plan item 2.4):
                         checked by the compiler; tested by the approved
                         hypothesis_test_v1, never by this operator.
 
+extract_grid v1         the stored readings of one APPROVED filing grid (plan
+                        item 2.7): cells with locators and states, validation
+                        findings, and the changes between filed versions,
+                        display rights rechecked now. Reads only; extraction
+                        and approval happen outside a run.
+
 The answering operators (ANSWER_OPERATORS) each take a "question": the part
 of the user's question the step answers, shown as its heading. The spec's
 other operators are added with the plan items that need them.
@@ -55,6 +61,7 @@ from app.modules.calculation.pipeline import hypothesis_test
 from app.modules.calculation.specs.gilt_yield_shock_v1 import implementation as gilt_yield_shock
 from app.modules.calculation.specs.hypothesis_test_v1 import implementation as hypothesis_spec
 from app.modules.evidence import service as evidence_service
+from app.modules.evidence.grids import store as grid_store
 from app.modules.evidence.hypothesis_question import HypothesisQuestion, proposition_text
 from app.modules.evidence.models import EvidenceBundle
 from app.modules.market import instrument_resolver
@@ -67,6 +74,7 @@ CALCULATE_METRIC = "calculate_metric"
 COMPARE_SERIES = "compare_series"
 RUN_SCENARIO = "run_scenario"
 EVALUATE_HYPOTHESIS = "evaluate_hypothesis"
+EXTRACT_GRID = "extract_grid"
 
 #: Operators whose output is an answer shown to the user: each one is a
 #: "part" of the run's result and of the chat transcript.
@@ -79,6 +87,8 @@ INSTRUMENT_NOT_FOUND = "INSTRUMENT_NOT_FOUND"
 INSTRUMENT_AMBIGUOUS = "INSTRUMENT_AMBIGUOUS"
 SHOCK_VALUE_INVALID = "SHOCK_VALUE_INVALID"
 HYPOTHESIS_INPUT_INVALID = "HYPOTHESIS_INPUT_INVALID"
+GRID_NOT_APPROVED = "GRID_NOT_APPROVED"
+GRID_NOT_EXTRACTED = "GRID_NOT_EXTRACTED"
 
 DEFAULT_COMPARE_DAYS = "90"
 COMPARE_WINDOWS = frozenset({"30", "90", "180", "365"})
@@ -328,6 +338,19 @@ async def _validate_publication(
     return {"parts": await check_parts(ctx.session, answers)}
 
 
+async def _extract_grid(
+    ctx: OperatorContext, inputs: Mapping[str, str], upstream: Mapping[str, dict[str, Any]]
+) -> dict[str, Any]:
+    """An unapproved or never-extracted grid fails the step with a reason
+    code; the step never extracts, approves or guesses a grid itself."""
+    try:
+        return await grid_store.read_approved_grid(ctx.session, inputs["grid"])
+    except grid_store.GridNotApproved as exc:
+        raise OperatorFailed(GRID_NOT_APPROVED) from exc
+    except grid_store.GridNotExtracted as exc:
+        raise OperatorFailed(GRID_NOT_EXTRACTED) from exc
+
+
 @dataclass(frozen=True)
 class Operator:
     spec: OperatorSpec
@@ -402,6 +425,10 @@ _OPERATORS = (
             },
         ),
         _evaluate_hypothesis,
+    ),
+    Operator(
+        OperatorSpec(EXTRACT_GRID, 1, required_inputs=frozenset({"grid"})),
+        _extract_grid,
     ),
 )
 
