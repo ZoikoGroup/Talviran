@@ -278,6 +278,22 @@ async def create_alert_for_evaluation(
     return AlertCreated(alert_id=alert.id)
 
 
+async def alert_ids_for_bundles(
+    session: AsyncSession, *, evidence_bundle_ids: list[uuid.UUID]
+) -> list[uuid.UUID]:
+    """Plan item 2.3: the alerts whose evidence is one of these bundles, for
+    a correction's impact set. Through monitoring.alert_ids_for_bundles, a
+    SECURITY DEFINER function (migration 0049): monitoring.alert is FORCE
+    RLS and a correction spans accounts."""
+    if not evidence_bundle_ids:
+        return []
+    rows = await session.execute(
+        text("SELECT * FROM monitoring.alert_ids_for_bundles(:ids)"),
+        {"ids": evidence_bundle_ids},
+    )
+    return [r[0] for r in rows]
+
+
 async def mark_alerts_for_reassessment(
     session: AsyncSession, *, evidence_bundle_ids: list[uuid.UUID], correction_event_id: uuid.UUID
 ) -> int:

@@ -10,6 +10,12 @@ FACT member, or indirectly as a CALCULATION member whose result was
 computed from that fact - G07's "complete impact list", 2026-12-03),
 and flag each one.
 
+Plan item 2.3 (2026-12-24) widened "derived" to any depth of the
+dependency graph (calculation/lineage.py: a model DV01 built on a model
+price built on the corrected curve point; a scenario built on that DV01)
+and records the exact impact set - calculations, messages, conversations,
+projects, alerts - as market.correction_impact rows.
+
 Called once, synchronously, from reconcile.py's own correction branch,
 in the same transaction as the correction itself - a correction is never
 "complete" without this running, same discipline as the outbox event
@@ -31,10 +37,19 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.uuid7 import new_uuid7
-from app.modules.calculation.models import CalculationInput
+from app.modules.calculation.lineage import descendant_results
 from app.modules.evidence.models import EvidenceBundle, EvidenceMember
 from app.modules.market.materiality import DEFAULT_MATERIALITY_RULES, classify_materiality
-from app.modules.market.models import AcceptedFact, CorrectionEvent
+from app.modules.market.models import (
+    IMPACT_ALERT,
+    IMPACT_CALCULATION,
+    IMPACT_CONVERSATION,
+    IMPACT_MESSAGE,
+    IMPACT_PROJECT,
+    AcceptedFact,
+    CorrectionEvent,
+    CorrectionImpact,
+)
 
 # Deferred to call time, not module level: monitoring.alerts transitively
 # imports rule_engine -> calculation.pipeline.curve_pricing ->
@@ -45,76 +60,37 @@ from app.modules.market.models import AcceptedFact, CorrectionEvent
 # the import is safe here even though it can't be at the top of the file.
 
 
-async def _affected_evidence_bundles(
-    session: AsyncSession, *, old_fact_id: uuid.UUID
-) -> list[EvidenceBundle]:
-    """Every evidence bundle that could possibly need reassessment because
-    it cited `old_fact_id` - either directly as a FACT member, or
-    indirectly as a CALCULATION member whose calculation_result was
-    computed FROM `old_fact_id` (calculation.calculation_input - a result
-    is only ever traceable to reconciled facts, never raw observations,
-    per DATA-002). Without the second half, a corrected reference term
-    that fed e.g. a gilt price/yield calculation would leave every saved
-    answer citing that *calculation* unflagged, even though its number is
-    now stale - the "impact list" G07 asks for must follow the fact all
-    the way to what was derived from it, not stop at direct citations.
-
-    A bundle with no research_message_id and no alert referencing it is
-    simply not propagated anywhere (e.g. one built for a since-deleted
-    conversation, or a monitoring alert's bundle that was superseded
-    before delivery) - not an error.
-    """
-    direct_bundle_ids = set(
-        (
+async def _affected_bundles(
+    session: AsyncSession, *, old_fact_id: uuid.UUID, result_depths: dict[uuid.UUID, int]
+) -> dict[uuid.UUID, int]:
+    """Every evidence bundle that cited `old_fact_id` directly (depth 1) or
+    any calculation derived from it (that calculation's depth + 1), with
+    its smallest depth. A bundle with no message and no alert behind it
+    (e.g. one built for a since-deleted conversation) reaches no one."""
+    depths: dict[uuid.UUID, int] = {}
+    for bundle_id in (
+        await session.execute(
+            select(EvidenceMember.evidence_bundle_id).where(
+                EvidenceMember.kind == "FACT", EvidenceMember.accepted_fact_id == old_fact_id
+            )
+        )
+    ).scalars():
+        depths[bundle_id] = 1
+    if result_depths:
+        for bundle_id, result_id in (
             await session.execute(
-                select(EvidenceMember.evidence_bundle_id).where(
-                    EvidenceMember.kind == "FACT",
-                    EvidenceMember.accepted_fact_id == old_fact_id,
+                select(
+                    EvidenceMember.evidence_bundle_id, EvidenceMember.calculation_result_id
+                ).where(
+                    EvidenceMember.kind == "CALCULATION",
+                    EvidenceMember.calculation_result_id.in_(list(result_depths)),
                 )
             )
-        )
-        .scalars()
-        .all()
-    )
-
-    derived_result_ids = set(
-        (
-            await session.execute(
-                select(CalculationInput.calculation_result_id).where(
-                    CalculationInput.accepted_fact_id == old_fact_id
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    derived_bundle_ids: set[uuid.UUID] = set()
-    if derived_result_ids:
-        derived_bundle_ids = set(
-            (
-                await session.execute(
-                    select(EvidenceMember.evidence_bundle_id).where(
-                        EvidenceMember.kind == "CALCULATION",
-                        EvidenceMember.calculation_result_id.in_(derived_result_ids),
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-
-    bundle_ids = direct_bundle_ids | derived_bundle_ids
-    if not bundle_ids:
-        return []
-    return list(
-        (
-            await session.execute(
-                select(EvidenceBundle).where(EvidenceBundle.id.in_(bundle_ids))
-            )
-        )
-        .scalars()
-        .all()
-    )
+        ).all():
+            assert result_id is not None
+            depth = result_depths[result_id] + 1
+            depths[bundle_id] = min(depth, depths.get(bundle_id, depth))
+    return depths
 
 
 async def record_correction_and_propagate(
@@ -128,8 +104,11 @@ async def record_correction_and_propagate(
     material, so an immaterial correction (e.g. a sub-threshold yield
     wobble) doesn't flag every saved answer that ever cited the metric.
     """
-    from app.modules.monitoring.alerts import mark_alerts_for_reassessment
-    from app.modules.research.service import mark_messages_for_reassessment
+    from app.modules.monitoring.alerts import (
+        alert_ids_for_bundles,
+        mark_alerts_for_reassessment,
+    )
+    from app.modules.research.service import mark_messages_for_reassessment, message_scopes
 
     rule = DEFAULT_MATERIALITY_RULES.get(new_fact.metric_id)
     is_material, explanation = classify_materiality(old_fact.value, new_fact.value, rule)
@@ -150,18 +129,56 @@ async def record_correction_and_propagate(
     if not is_material:
         return event
 
-    bundles = await _affected_evidence_bundles(session, old_fact_id=old_fact.id)
-    if not bundles:
-        return event
-
-    message_ids = [b.research_message_id for b in bundles if b.research_message_id is not None]
-    bundle_ids = [b.id for b in bundles]
-
-    await mark_messages_for_reassessment(
-        session, message_ids=message_ids, correction_event_id=event.id
+    # The impact set (plan item 2.3, TAL-GAP-002 INT-04.1): every
+    # calculation derived from the old fact at any depth, every bundle
+    # citing the fact or one of those calculations, and the messages,
+    # conversations, projects and alerts behind those bundles.
+    result_depths = await descendant_results(session, fact_ids=[old_fact.id])
+    bundle_depths = await _affected_bundles(
+        session, old_fact_id=old_fact.id, result_depths=result_depths
     )
-    await mark_alerts_for_reassessment(
-        session, evidence_bundle_ids=bundle_ids, correction_event_id=event.id
-    )
+    impact: dict[tuple[str, uuid.UUID], int] = {}
 
+    def reach(kind: str, target: uuid.UUID, depth: int) -> None:
+        impact[(kind, target)] = min(depth, impact.get((kind, target), depth))
+
+    for result_id, depth in result_depths.items():
+        reach(IMPACT_CALCULATION, result_id, depth)
+
+    message_depths: dict[uuid.UUID, int] = {}
+    if bundle_depths:
+        for bundle in (
+            await session.execute(
+                select(EvidenceBundle).where(EvidenceBundle.id.in_(list(bundle_depths)))
+            )
+        ).scalars():
+            if bundle.research_message_id is not None:
+                depth = bundle_depths[bundle.id]
+                message_depths[bundle.research_message_id] = min(
+                    depth, message_depths.get(bundle.research_message_id, depth)
+                )
+        for scope in await message_scopes(session, message_ids=list(message_depths)):
+            depth = message_depths[scope.message_id]
+            reach(IMPACT_MESSAGE, scope.message_id, depth)
+            reach(IMPACT_CONVERSATION, scope.conversation_id, depth)
+            if scope.project_id is not None:
+                reach(IMPACT_PROJECT, scope.project_id, depth)
+        bundle_ids = list(bundle_depths)
+        for alert_id in await alert_ids_for_bundles(session, evidence_bundle_ids=bundle_ids):
+            reach(IMPACT_ALERT, alert_id, 1)
+
+        await mark_messages_for_reassessment(
+            session, message_ids=list(message_depths), correction_event_id=event.id
+        )
+        await mark_alerts_for_reassessment(
+            session, evidence_bundle_ids=bundle_ids, correction_event_id=event.id
+        )
+
+    session.add_all(
+        CorrectionImpact(
+            correction_event_id=event.id, target_kind=kind, target_id=target, depth=depth
+        )
+        for (kind, target), depth in impact.items()
+    )
+    await session.flush()
     return event

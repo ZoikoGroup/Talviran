@@ -20,6 +20,7 @@ from app.modules.market.connectors.base import (
     Checkpoint,
     CheckResult,
     DatasetDescriptor,
+    last_modified,
 )
 from app.modules.market.connectors.boe_yield_curve.client import (
     fetch_yield_curve_zip,
@@ -58,6 +59,7 @@ class BoEYieldCurveConnector:
             content_type=response.headers.get("content-type", ""),
             status_code=response.status_code,
             fetched_at=now_utc(),
+            source_modified_at=last_modified(response.headers),
             source_url=str(response.request.url) if response.request else "",
         )
 

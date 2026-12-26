@@ -8,6 +8,7 @@ Gated on rights.evaluate_action(..., "embed", ...) - RIGHTS-001 treats
 lexical indexing but not sending its text to a third-party embedding API.
 """
 
+import datetime as dt
 import uuid
 from dataclasses import dataclass
 
@@ -89,9 +90,17 @@ async def search_scored_chunks_by_semantic_query(
     api_key: str,
     limit: int = 10,
     max_distance: float | None = None,
+    public_by: dt.datetime | None = None,
+    recorded_by: dt.datetime | None = None,
 ) -> list[tuple[DocumentChunk, float]]:
-    """search_chunks_by_semantic_query with each chunk's cosine distance."""
+    """search_chunks_by_semantic_query with each chunk's cosine distance;
+    public_by/recorded_by cut it to a past replay (queries._cut)."""
     query_embedding = await embed_text(http, text=query_text, api_key=api_key)
     return await search_scored_chunks_by_vector(
-        session, query_embedding=query_embedding, limit=limit, max_distance=max_distance
+        session,
+        query_embedding=query_embedding,
+        limit=limit,
+        max_distance=max_distance,
+        public_by=public_by,
+        recorded_by=recorded_by,
     )

@@ -149,6 +149,9 @@ class Conversation:
     project_id: uuid.UUID | None
     created_at: dt.datetime
     last_message_at: dt.datetime
+    #: Plan item 2.3: answers in this conversation a material correction
+    #: has reached since they were given (filled in by list_conversations).
+    corrected_answers: int = 0
 
 
 @dataclass(frozen=True)
@@ -430,9 +433,14 @@ async def list_conversations(
     rows = (
         await session.execute(
             text(
-                "SELECT id, title, model, project_id, created_at, last_message_at "
-                "FROM research.conversation WHERE deleted_at IS NULL "
-                "ORDER BY last_message_at DESC LIMIT :lim"
+                "SELECT c.id, c.title, c.model, c.project_id, c.created_at, "
+                "       c.last_message_at, "
+                "       (SELECT count(*) FROM research.message AS m "
+                "        WHERE m.conversation_id = c.id "
+                "          AND m.reassessment_correction_id IS NOT NULL) "
+                "       AS corrected_answers "
+                "FROM research.conversation AS c WHERE c.deleted_at IS NULL "
+                "ORDER BY c.last_message_at DESC LIMIT :lim"
             ),
             {"lim": limit},
         )
@@ -467,6 +475,7 @@ def _conversation_from_row(row: Any, dek: bytes) -> Conversation:
         project_id=row.project_id,
         created_at=row.created_at,
         last_message_at=row.last_message_at,
+        corrected_answers=getattr(row, "corrected_answers", 0),
     )
 
 
@@ -679,6 +688,31 @@ async def mark_messages_for_reassessment(
         {"cid": correction_event_id, "ids": message_ids},
     )
     return cast(int, result.scalar_one())
+
+
+@dataclass(frozen=True)
+class MessageScope:
+    message_id: uuid.UUID
+    conversation_id: uuid.UUID
+    project_id: uuid.UUID | None
+    account_id: uuid.UUID
+
+
+async def message_scopes(
+    session: AsyncSession, *, message_ids: list[uuid.UUID]
+) -> list[MessageScope]:
+    """Plan item 2.3: the conversation, project and account of each given
+    message, for a correction's impact set (market/pipeline/
+    correction_propagation.py). Ids only, never content. Goes through
+    research.message_scopes, a SECURITY DEFINER function (migration 0049),
+    for the reason mark_messages_for_reassessment does: a correction spans
+    accounts, and these tables are FORCE RLS."""
+    if not message_ids:
+        return []
+    rows = await session.execute(
+        text("SELECT * FROM research.message_scopes(:ids)"), {"ids": message_ids}
+    )
+    return [MessageScope(r[0], r[1], r[2], r[3]) for r in rows]
 
 
 # ------------------------------------------------------------------ shares

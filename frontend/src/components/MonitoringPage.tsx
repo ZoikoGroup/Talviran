@@ -12,6 +12,7 @@ import {
   Trash2,
   Edit2,
   BookOpen,
+  FlaskConical,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import {
@@ -25,6 +26,7 @@ import {
 } from '@/lib/api'
 
 import SetAlertModal from '@/components/SetAlertModal'
+import SavedHypotheses from '@/components/SavedHypotheses'
 import { toast } from 'sonner'
 import { useLiveMarket } from '@/hooks/useLiveMarket'
 import { Clock } from 'lucide-react'
@@ -38,7 +40,7 @@ interface MonitoringPageProps {
   onOpenPricing?: () => void
 }
 
-type Tab = 'active_alerts' | 'history'
+type Tab = 'active_alerts' | 'history' | 'hypotheses'
 
 export interface CustomAlertTrigger {
   id: string
@@ -413,6 +415,19 @@ export default function MonitoringPage({ onBack, initialRuleSymbol: _initialRule
               {historyAlerts.length + (backendAlerts ? backendAlerts.length : 0)}
             </span>
           </button>
+
+          <button
+            onClick={() => setTab('hypotheses')}
+            className={cn(
+              'inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition cursor-pointer',
+              tab === 'hypotheses'
+                ? 'border-primary text-foreground font-semibold'
+                : 'border-transparent text-muted-foreground hover:text-foreground'
+            )}
+          >
+            <FlaskConical className="h-3.5 w-3.5" />
+            <span>Saved Hypotheses</span>
+          </button>
         </nav>
 
 
@@ -687,6 +702,13 @@ export default function MonitoringPage({ onBack, initialRuleSymbol: _initialRule
                 )}
               </div>
             )}
+          </Panel>
+        )}
+
+        {/* Tab 3: Saved hypotheses, re-tested on every data refresh (plan item 2.4) */}
+        {tab === 'hypotheses' && (
+          <Panel title="Saved Hypotheses">
+            <SavedHypotheses />
           </Panel>
         )}
 

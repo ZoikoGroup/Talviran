@@ -1,0 +1,6 @@
+{
+  "version": "v1",
+  "sha256": "87664dfedce5314dbf08b6a5d8377ce3dd04ddcfc93c50abf5c7b24389a09869",
+  "reason": "Initial corpus: TAL-GAP-002 section 8's one-period fixture restated for the semi-annual US Treasury formula, its unit/domain rejections, and 60 typed-shock scenarios on treasury_risk_metrics_v1's 12 real Treasury auctions (each baseline matching the published price; production output frozen at 12 dp after agreeing with the independent shadow implementation).",
+  "created_at": "2026-12-24T04:41:51.241321+00:00"
+}

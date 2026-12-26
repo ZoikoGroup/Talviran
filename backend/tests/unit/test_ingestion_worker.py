@@ -286,6 +286,12 @@ def _stub_run(
     async def reprice(factory: object, warnings: list[str] | None = None) -> list[str]:
         return []
 
+    async def recompute_corrections(factory: object) -> list[str]:
+        return []
+
+    async def recheck_hypotheses(factory: object) -> list[str]:
+        return []
+
     async def check_freshness(factory: object, *, now: dt.datetime) -> list[str]:
         return list(stale)
 
@@ -301,6 +307,8 @@ def _stub_run(
     monkeypatch.setattr(worker, "get_session_factory", lambda: None)
     monkeypatch.setattr(worker, "run_sources", run_sources)
     monkeypatch.setattr(worker, "reprice", reprice)
+    monkeypatch.setattr(worker, "recompute_corrections", recompute_corrections)
+    monkeypatch.setattr(worker, "recheck_hypotheses", recheck_hypotheses)
     monkeypatch.setattr(worker, "check_freshness", check_freshness)
     monkeypatch.setattr(worker, "check_monitoring", check_monitoring)
     monkeypatch.setattr(worker, "send_ops_alert", send_ops_alert)

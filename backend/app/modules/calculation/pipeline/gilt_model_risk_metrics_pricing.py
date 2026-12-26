@@ -20,8 +20,10 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.calculation.lineage import record_dependency
 from app.modules.calculation.models import (
     BASIS_MODEL_IMPLIED,
+    DEPENDENCY_MODEL_PRICE,
     STATUS_APPROVED,
     CalculationInput,
     CalculationResult,
@@ -171,6 +173,12 @@ async def compute_and_persist_gilt_model_risk_metrics(
         CalculationInput(
             calculation_result_id=result.id, accepted_fact_id=terms.id, role="REFERENCE_TERMS"
         )
+    )
+    # The model price's own inputs are the curve points: this edge is how a
+    # corrected curve point reaches these risk measures (plan item 2.3).
+    record_dependency(
+        session, calculation_result_id=result.id, input_calculation_result_id=model.id,
+        role=DEPENDENCY_MODEL_PRICE,
     )
     if existing is not None:
         existing.status = "SUPERSEDED"

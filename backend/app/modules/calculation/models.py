@@ -20,7 +20,7 @@ import datetime as dt
 import uuid
 from typing import Any
 
-from sqlalchemy import ForeignKey, String
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -43,6 +43,9 @@ BASIS_OBSERVED_YIELD_DERIVED = "OBSERVED_YIELD_DERIVED"
 #: price would be P". Never an observation and never the current value of
 #: anything; always stored under its own scenario metric_id.
 BASIS_SCENARIO = "SCENARIO"
+#: A tested proposition (hypothesis_test_v1): supported, contradicted or
+#: inconclusive for its stated conditions. Never a fact, never a rating.
+BASIS_HYPOTHESIS_OUTCOME = "HYPOTHESIS_OUTCOME"
 
 
 class CalculationSpecification(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
@@ -102,6 +105,84 @@ class CalculationInput(UUIDPrimaryKeyMixin, Base):
         PGUUID(as_uuid=True), ForeignKey("market.accepted_fact.id"), index=True
     )
     role: Mapped[str] = mapped_column(String(32))  # e.g. CURVE_POINT, REFERENCE_TERMS
+
+
+#: CalculationDependency roles.
+DEPENDENCY_MODEL_PRICE = "MODEL_PRICE"
+DEPENDENCY_BASELINE = "BASELINE"
+
+
+class CalculationDependency(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """A calculation_result computed from another calculation_result (plan
+    item 2.3, TAL-GAP-001 G12 DependencyEdge): a gilt's model risk metrics
+    from its model price, a scenario from its baseline. With
+    CalculationInput (result <- accepted fact) this is the whole
+    dependency graph a correction walks (calculation/lineage.py). Written
+    by the pipeline that reads the input result, in the same transaction
+    as the result itself; never edited (migration 0049).
+    """
+
+    __tablename__ = "calculation_dependency"
+    __table_args__ = (
+        UniqueConstraint(
+            "calculation_result_id", "input_calculation_result_id",
+            name="uq_calculation_dependency_edge",
+        ),
+        CheckConstraint(
+            "calculation_result_id <> input_calculation_result_id",
+            name="ck_calculation_dependency_not_self",
+        ),
+        {"schema": "calculation"},
+    )
+
+    calculation_result_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("calculation.calculation_result.id")
+    )
+    input_calculation_result_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("calculation.calculation_result.id"), index=True
+    )
+    role: Mapped[str] = mapped_column(String(32))
+
+
+RECOMPUTE_RECOMPUTED = "RECOMPUTED"
+RECOMPUTE_UNCHANGED = "UNCHANGED"
+RECOMPUTE_ALREADY_SUPERSEDED = "ALREADY_SUPERSEDED"
+RECOMPUTE_STOPPED = "STOPPED"
+RECOMPUTE_BLOCKED = "BLOCKED"
+RECOMPUTE_REVIEWED = "REVIEWED"
+#: Retried by each ingestion run until recomputed or REVIEWED.
+RECOMPUTE_RETRYABLE = (RECOMPUTE_STOPPED, RECOMPUTE_BLOCKED)
+
+
+class CorrectionRecompute(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """What one material correction's recompute did to one calculation in
+    its impact set (plan item 2.3, migration 0050; outcomes there).
+    Written once by calculation/correction_recompute.py."""
+
+    __tablename__ = "correction_recompute"
+    __table_args__ = (
+        UniqueConstraint(
+            "correction_event_id", "calculation_result_id", name="uq_correction_recompute_result"
+        ),
+        {"schema": "calculation"},
+    )
+
+    correction_event_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("market.correction_event.id")
+    )
+    calculation_result_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("calculation.calculation_result.id")
+    )
+    outcome: Mapped[str] = mapped_column(String(20))
+    new_calculation_result_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("calculation.calculation_result.id"), default=None
+    )
+    reason: Mapped[str | None] = mapped_column(String(500), default=None)
+    attempts: Mapped[int] = mapped_column(default=1)
+    review_note: Mapped[str | None] = mapped_column(String(500), default=None)
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
 
 
 STATUS_JOB_PENDING = "PENDING"

@@ -29,6 +29,10 @@ from app.modules.evidence.service import parse_yield_shock, shock_phrase
         ("What if the 4 1/4% 2036 gilt had a yield of 5.25 per cent?", ("set", "5.25", "pct")),
         ("What if yields doubled on the 2036 gilt?", ("multiply", "2", "x")),
         ("What if we halve the yield on the 2036 gilt?", ("multiply", "0.5", "x")),
+        # the scenario editor's own questions (frontend/src/lib/scenario.ts)
+        ("What if GB0032452392's yield rose by 75 bp?", ("add", "75", "bp")),
+        ("What if 91282CRY9's yield fell by 12.5 bp?", ("add", "-12.5", "bp")),
+        ("What if GB0032452392 had a yield of 5.5%?", ("set", "5.5", "pct")),
     ],
 )
 def test_a_stated_shock_is_read_exactly(question: str, expected: tuple[str, str, str]) -> None:

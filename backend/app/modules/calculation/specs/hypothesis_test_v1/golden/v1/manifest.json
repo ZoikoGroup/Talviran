@@ -1,0 +1,6 @@
+{
+  "version": "v1",
+  "sha256": "9383c166ce93a988d0685955c7eb3359964ccf8e19874d5bdbf126953a138a28",
+  "reason": "Initial corpus: TAL-GAP-002 section 6's fixture (V10: 10%, 12%, 11% contradicts 'improved every year', net +1 pp; V11: a scope break or a causal question is inconclusive), hand-worked edge cases (gaps, null values, equality, strict thresholds), 11 tests on real accepted facts (US Treasury 10-year par yield, UK gilt 10-year spot rate, GBP/USD) and 7 rejections. Production output frozen after agreeing with the independent shadow implementation.",
+  "created_at": "2026-12-24T09:58:28.234315+00:00"
+}

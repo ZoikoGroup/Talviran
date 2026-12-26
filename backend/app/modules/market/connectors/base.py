@@ -11,6 +11,8 @@ anything, just implement the same method shapes DATA-002 names.
 """
 
 import datetime as dt
+import email.utils
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -28,6 +30,25 @@ class AcquiredPayload:
     status_code: int
     fetched_at: dt.datetime
     source_url: str
+    #: When the source says this content last changed (its HTTP
+    #: Last-Modified), if it says. Not a publication time: the content was
+    #: public no later than this (plan item 2.5, market/replay.py).
+    source_modified_at: dt.datetime | None = None
+
+
+def last_modified(headers: Mapping[str, str]) -> dt.datetime | None:
+    """A response's Last-Modified header as an aware UTC time, or None when
+    it is missing or unreadable - never guessed."""
+    raw = headers.get("last-modified")
+    if not raw:
+        return None
+    try:
+        parsed = email.utils.parsedate_to_datetime(raw)
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(dt.UTC)
 
 
 @dataclass(frozen=True)

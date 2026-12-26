@@ -85,3 +85,23 @@ def test_market_date_ignores_a_date_mentioned_in_passing() -> None:
     ) is None
     assert _mentioned_market_date("what's the uk yield curve?") is None
     assert _mentioned_market_date("tell me about the 2036 gilt") is None
+
+
+def test_market_replay_wording_is_a_historical_question() -> None:
+    from app.modules.evidence.service import _asks_what_was_public
+
+    for question in (
+        "What was public on the US Treasury curve by 15 January 2026?",
+        "gilt curve published by 2026-01-15",
+        "what was publicly available on Sept 15 2026 for gilts",
+    ):
+        assert _asks_what_was_public(question), question
+        assert _mentioned_historical_cutoff(question) is not None, question
+
+
+def test_published_by_a_source_is_not_market_replay() -> None:
+    from app.modules.evidence.service import _asks_what_was_public
+
+    question = "the curve published by the Bank of England on 15 September 2026"
+    assert not _asks_what_was_public(question)
+    assert _mentioned_historical_cutoff(question) is None

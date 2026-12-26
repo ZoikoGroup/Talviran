@@ -14,7 +14,7 @@ import datetime as dt
 import uuid
 from typing import Any
 
-from sqlalchemy import ForeignKey, String
+from sqlalchemy import ForeignKey, Index, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, TSTZRANGE, Range
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -80,7 +80,13 @@ class SourceArtifact(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     media_type: Mapped[str] = mapped_column(String(120))
     byte_length: Mapped[int]
     retrieved_at: Mapped[dt.datetime]
+    #: When the source states it first published this content (documents,
+    #: announcements). None when it states no such time.
     published_at: Mapped[dt.datetime | None] = mapped_column(default=None)
+    #: When the source says the content last changed (HTTP Last-Modified):
+    #: it was public no later than this - not its publication time
+    #: (plan item 2.5, market/replay.py).
+    source_modified_at: Mapped[dt.datetime | None] = mapped_column(default=None)
 
 
 class SourceObservation(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
@@ -214,6 +220,43 @@ class CorrectionEvent(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     )
     is_material: Mapped[bool]
     explanation: Mapped[str] = mapped_column(String(1000))
+
+
+IMPACT_CALCULATION = "CALCULATION"
+IMPACT_MESSAGE = "MESSAGE"
+IMPACT_CONVERSATION = "CONVERSATION"
+IMPACT_PROJECT = "PROJECT"
+IMPACT_ALERT = "ALERT"
+
+
+class CorrectionImpact(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """One member of a material correction's exact impact set (plan item
+    2.3, TAL-GAP-002 INT-04.1): a calculation derived from the corrected
+    fact (at any depth of the dependency graph), a saved message whose
+    evidence cites the fact or such a calculation, that message's
+    conversation and project, or an alert. Written once by
+    market/pipeline/correction_propagation.py; anything not listed was not
+    affected (V19: "impact set contains A/B/C and both projects, not D").
+    `depth` is the hops from the fact: 1 for a direct use, more for a
+    calculation built on a calculation; messages and their scopes carry
+    their evidence's depth.
+    """
+
+    __tablename__ = "correction_impact"
+    __table_args__ = (
+        UniqueConstraint(
+            "correction_event_id", "target_kind", "target_id", name="uq_correction_impact_target"
+        ),
+        Index("ix_market_correction_impact_target", "target_kind", "target_id"),
+        {"schema": "market"},
+    )
+
+    correction_event_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("market.correction_event.id")
+    )
+    target_kind: Mapped[str] = mapped_column(String(16))
+    target_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True))
+    depth: Mapped[int]
 
 
 class OutboxEvent(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):

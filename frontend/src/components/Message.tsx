@@ -13,6 +13,11 @@ import {
 import { cn } from '@/lib/utils'
 import { getExportPermission, getResearchEvidence, type EvidenceItem } from '@/lib/api'
 import { buildDossierHtml, sha256Hex } from '@/lib/dossier'
+import { scenarioTarget } from '@/lib/scenario'
+import ScenarioEditor from './ScenarioEditor'
+import HypothesisView from './HypothesisView'
+import { hypothesisView } from '@/lib/hypothesis'
+import CorrectionNotice from './CorrectionNotice'
 import {
   Copy,
   Check,
@@ -279,6 +284,9 @@ function Evidence({
 
 interface MessageProps extends ChatMessage {
   isLatestAssistant?: boolean
+  /** Sends a follow-up question (the scenario editor); none in read-only views. */
+  onAsk?: (question: string) => void
+  askDisabled?: boolean
 }
 
 export default function Message({
@@ -290,7 +298,11 @@ export default function Message({
   note,
   messageId,
   taggedAsset,
+  correction,
+  question,
   isLatestAssistant = false,
+  onAsk,
+  askDisabled = false,
 }: MessageProps) {
   const { checkLimit } = useEntitlement()
   const [copied, setCopied] = useState(false)
@@ -494,6 +506,14 @@ export default function Message({
             </span>
           )}
         </div>
+        {correction && (
+          <CorrectionNotice
+            notice={correction}
+            question={question}
+            onAsk={onAsk}
+            disabled={askDisabled}
+          />
+        )}
         <div className="whitespace-pre-wrap break-words text-[14.75px] leading-relaxed">
           <RichText>{visibleText}</RichText>
           {isTyping && <span className="typing-cursor" aria-hidden="true" />}
@@ -556,11 +576,24 @@ export default function Message({
         )}
 
         {parsedCitations.length > 0 && <Evidence citations={parsedCitations} messageId={messageId} />}
-        {parsedFacts && (
-          <Suspense fallback={<div className="mt-3.5 h-[280px] animate-pulse rounded-xl bg-secondary/30" />}>
-            <Facts {...parsedFacts} />
-          </Suspense>
-        )}
+        {parsedFacts &&
+          (() => {
+            const hypothesis = hypothesisView(parsedFacts)
+            return hypothesis ? (
+              <HypothesisView view={hypothesis} messageId={messageId} />
+            ) : (
+              <Suspense fallback={<div className="mt-3.5 h-[280px] animate-pulse rounded-xl bg-secondary/30" />}>
+                <Facts {...parsedFacts} />
+              </Suspense>
+            )
+          })()}
+
+        {(() => {
+          const target = onAsk && !isTyping ? scenarioTarget(parsedFacts) : null
+          return target && onAsk ? (
+            <ScenarioEditor target={target} onAsk={onAsk} disabled={askDisabled} />
+          ) : null
+        })()}
 
         {parsedNote && (
           <div className="mt-3 flex items-start gap-2.5 rounded-xl border border-primary/25 bg-primary/10 px-3 py-2.5 text-[12.25px] leading-relaxed text-muted-foreground">

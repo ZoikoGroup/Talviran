@@ -109,7 +109,8 @@ _PURPOSES = {
         "compares two daily series over a window: latest values, changes and the gap."
     ),
     RUN_SCENARIO: (
-        "reprices the UK gilt an earlier resolve_instrument step found after a change to "
+        "reprices the UK gilt or US Treasury note or bond an earlier resolve_instrument "
+        "step found after a change to "
         "its yield the user stated: add (unit bp or pct), set (unit pct) or multiply "
         "(unit x). A conditional calculation, never a forecast."
     ),

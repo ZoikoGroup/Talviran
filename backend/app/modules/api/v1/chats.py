@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from app.core.errors import ErrorCode, TalvrinAPIError
 from app.modules.api.v1.deps import DekDep, IdentityDep, SessionDep, WrapperDep
+from app.modules.evidence import correction_notice
 from app.modules.evidence import service as evidence_service
 from app.modules.research import crypto, service
 
@@ -92,6 +93,9 @@ class ConversationOut(BaseModel):
     project_id: uuid.UUID | None
     created_at: dt.datetime
     last_message_at: dt.datetime
+    #: Plan item 2.3: answers here a material correction has reached since
+    #: they were given; the sidebar marks the chat and totals its project.
+    corrected_answers: int = 0
 
 
 class MessageIn(BaseModel):
@@ -108,6 +112,27 @@ class MessageIn(BaseModel):
     content: str = Field(min_length=1, max_length=service.MAX_MESSAGE_LENGTH)
 
 
+class RecalculationOut(BaseModel):
+    label: str
+    #: RECALCULATED, UNCHANGED, PENDING, NEEDS_REVIEW or REVIEWED.
+    status: str
+
+
+class CorrectionNoticeOut(BaseModel):
+    """Plan item 2.3: shown beside a saved answer a material correction
+    reached. The answer itself is never rewritten."""
+
+    correction_id: uuid.UUID
+    corrected_at: dt.datetime
+    label: str
+    #: All three None when a source behind the corrected fact does not
+    #: allow display.
+    old_value: str | None
+    new_value: str | None
+    explanation: str | None
+    recalculations: list[RecalculationOut]
+
+
 class MessageOut(BaseModel):
     id: uuid.UUID
     seq: int
@@ -118,6 +143,7 @@ class MessageOut(BaseModel):
     #: cited has since been materially corrected; see
     #: GET /research/{message_id}/evidence for what changed.
     reassessment_correction_id: uuid.UUID | None = None
+    correction: CorrectionNoticeOut | None = None
 
 
 class ConversationDetailOut(ConversationOut):
@@ -173,10 +199,13 @@ def _conversation_out(c: service.Conversation) -> ConversationOut:
         project_id=c.project_id,
         created_at=c.created_at,
         last_message_at=c.last_message_at,
+        corrected_answers=c.corrected_answers,
     )
 
 
-def _message_out(m: service.Message) -> MessageOut:
+def _message_out(
+    m: service.Message, notice: correction_notice.CorrectionNotice | None = None
+) -> MessageOut:
     return MessageOut(
         id=m.id,
         seq=m.seq,
@@ -184,6 +213,22 @@ def _message_out(m: service.Message) -> MessageOut:
         content=m.content,
         created_at=m.created_at,
         reassessment_correction_id=m.reassessment_correction_id,
+        correction=(
+            CorrectionNoticeOut(
+                correction_id=notice.correction_id,
+                corrected_at=notice.corrected_at,
+                label=notice.label,
+                old_value=notice.old_value,
+                new_value=notice.new_value,
+                explanation=notice.explanation,
+                recalculations=[
+                    RecalculationOut(label=r.label, status=r.status)
+                    for r in notice.recalculations
+                ],
+            )
+            if notice is not None
+            else None
+        ),
     )
 
 
@@ -321,14 +366,27 @@ async def get_chat(
         message_ids=[m.id for m in messages if m.role == service.ROLE_ASSISTANT],
         action="display",
     )
+    # Plan item 2.3: a notice beside each shown answer a material
+    # correction reached (none for a withheld one - it shows nothing).
+    notices = await correction_notice.correction_notices(
+        db,
+        corrections={
+            m.id: m.reassessment_correction_id
+            for m in messages
+            if m.reassessment_correction_id is not None and displayable.get(m.id, True)
+        },
+    )
     await db.commit()
     return ConversationDetailOut(
         **_conversation_out(conversation).model_dump(),
         messages=[
             _message_out(
-                m
-                if displayable.get(m.id, True)
-                else dataclasses.replace(m, content=evidence_service.WITHHELD_FROM_DISPLAY)
+                (
+                    m
+                    if displayable.get(m.id, True)
+                    else dataclasses.replace(m, content=evidence_service.WITHHELD_FROM_DISPLAY)
+                ),
+                notices.get(m.id),
             )
             for m in messages
         ],

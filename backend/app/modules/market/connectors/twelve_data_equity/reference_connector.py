@@ -22,6 +22,7 @@ from app.modules.market.connectors.base import (
     Checkpoint,
     CheckResult,
     DatasetDescriptor,
+    last_modified,
 )
 from app.modules.market.connectors.twelve_data_equity.client import (
     fetch_daily_series,
@@ -65,6 +66,7 @@ class TwelveDataEquityConnector:
             content_type=response.headers.get("content-type", ""),
             status_code=response.status_code,
             fetched_at=now_utc(),
+            source_modified_at=last_modified(response.headers),
             source_url=str(response.request.url) if response.request else "",
         )
 

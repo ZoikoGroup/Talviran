@@ -246,6 +246,7 @@ interface ChatWire {
   project_id: string | null
   created_at: string
   last_message_at: string
+  corrected_answers?: number
 }
 
 export interface ChatSummary {
@@ -255,6 +256,7 @@ export interface ChatSummary {
   projectId: string | null
   createdAt: string
   lastMessageAt: string
+  correctedAnswers: number
 }
 
 const toChatSummary = (c: ChatWire): ChatSummary => ({
@@ -264,6 +266,7 @@ const toChatSummary = (c: ChatWire): ChatSummary => ({
   projectId: c.project_id,
   createdAt: c.created_at,
   lastMessageAt: c.last_message_at,
+  correctedAnswers: c.corrected_answers ?? 0,
 })
 
 export const createChat = (
@@ -281,12 +284,34 @@ export const createChat = (
 export const listChats = (): Promise<ChatSummary[]> =>
   apiFetch<ChatWire[]>('/api/v1/chats').then((rows) => rows.map(toChatSummary))
 
+/** Plan item 2.3: shown beside a saved answer a material correction
+ * reached. The answer itself is never rewritten. Values are null when a
+ * source behind the corrected figure does not allow display. */
+export interface CorrectionNotice {
+  correctedAt: string
+  label: string
+  oldValue: string | null
+  newValue: string | null
+  explanation: string | null
+  recalculations: { label: string; status: 'RECALCULATED' | 'UNCHANGED' | 'PENDING' | 'NEEDS_REVIEW' | 'REVIEWED' }[]
+}
+
+interface CorrectionNoticeWire {
+  corrected_at: string
+  label: string
+  old_value: string | null
+  new_value: string | null
+  explanation: string | null
+  recalculations: CorrectionNotice['recalculations']
+}
+
 export interface ChatMessageWire {
   id: string
   seq: number
   role: string
   content: string
   createdAt: string
+  correction?: CorrectionNotice | null
 }
 
 export interface ChatDetail extends ChatSummary {
@@ -300,6 +325,7 @@ interface ChatDetailWire extends ChatWire {
     role: string
     content: string
     created_at: string
+    correction?: CorrectionNoticeWire | null
   }[]
 }
 
@@ -314,6 +340,16 @@ export const getChat = (chatId: string): Promise<ChatDetail> =>
       role: m.role,
       content: m.content,
       createdAt: m.created_at,
+      correction: m.correction
+        ? {
+            correctedAt: m.correction.corrected_at,
+            label: m.correction.label,
+            oldValue: m.correction.old_value,
+            newValue: m.correction.new_value,
+            explanation: m.correction.explanation,
+            recalculations: m.correction.recalculations,
+          }
+        : null,
     })),
   }))
 
@@ -1578,3 +1614,63 @@ export const acceptInvitation = (payload: {
   })
 
 
+
+// ------------------------------------------------------------ saved hypotheses
+
+/** A hypothesis the user saved from a chat answer (plan item 2.4). Each
+ * market-data refresh re-tests it; evidenceChangedAt is when a re-test
+ * first found different evidence. An outcome is NOT_DISPLAYABLE while a
+ * source behind it does not allow display. */
+export interface SavedHypothesis {
+  id: string
+  proposition: string
+  messageId: string | null
+  seriesLabel: string | null
+  start: string
+  end: string
+  savedOutcome: string
+  currentOutcome: string
+  evidenceChangedAt: string | null
+  lastCheckedAt: string | null
+  createdAt: string
+}
+
+interface SavedHypothesisWire {
+  id: string
+  proposition: string
+  message_id: string | null
+  series_label: string | null
+  start: string
+  end: string
+  saved_outcome: string
+  current_outcome: string
+  evidence_changed_at: string | null
+  last_checked_at: string | null
+  created_at: string
+}
+
+const toSavedHypothesis = (w: SavedHypothesisWire): SavedHypothesis => ({
+  id: w.id,
+  proposition: w.proposition,
+  messageId: w.message_id,
+  seriesLabel: w.series_label,
+  start: w.start,
+  end: w.end,
+  savedOutcome: w.saved_outcome,
+  currentOutcome: w.current_outcome,
+  evidenceChangedAt: w.evidence_changed_at,
+  lastCheckedAt: w.last_checked_at,
+  createdAt: w.created_at,
+})
+
+export const listSavedHypotheses = (): Promise<SavedHypothesis[]> =>
+  apiFetch<SavedHypothesisWire[]>('/api/v1/hypotheses').then((rows) => rows.map(toSavedHypothesis))
+
+export const saveHypothesis = (messageId: string): Promise<SavedHypothesis> =>
+  apiFetch<SavedHypothesisWire>('/api/v1/hypotheses', {
+    method: 'POST',
+    body: JSON.stringify({ message_id: messageId }),
+  }).then(toSavedHypothesis)
+
+export const deleteSavedHypothesis = (id: string): Promise<void> =>
+  apiFetch<void>(`/api/v1/hypotheses/${encodeURIComponent(id)}`, { method: 'DELETE' })
