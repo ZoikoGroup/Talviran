@@ -6,6 +6,7 @@ import Sidebar, { type Chat, type Project } from '@/components/Sidebar'
 import Message from '@/components/Message'
 import Composer from '@/components/Composer'
 import SettingsPage from '@/components/SettingsPage'
+import SavedResearchPage from '@/components/SavedResearchPage'
 import MonitoringPage from '@/components/MonitoringPage'
 import WatchlistsPage from '@/components/WatchlistsPage'
 import MarketsPage, { GLOBAL_MARKET_ASSETS } from '@/components/MarketsPage'
@@ -213,13 +214,13 @@ export default function App() {
       // fallback
     }
   }, [])
-  type NavView = 'home' | 'markets' | 'watchlists' | 'monitoring' | 'settings' | 'research' | 'compare'
+  type NavView = 'home' | 'markets' | 'watchlists' | 'monitoring' | 'settings' | 'research' | 'compare' | 'saved'
 
   // Retrieve initial view on reload/refresh from history state, URL hash, or session storage
   const getInitialView = (): NavView => {
     if (typeof window === 'undefined') return 'home'
     const pathView = window.location.pathname.replace(/^\//, '').split('/')[0] as NavView
-    const validViews: NavView[] = ['home', 'markets', 'watchlists', 'monitoring', 'settings', 'research', 'compare']
+    const validViews: NavView[] = ['home', 'markets', 'watchlists', 'monitoring', 'settings', 'research', 'compare', 'saved']
     if (validViews.includes(pathView)) return pathView
     const hashView = window.location.hash.replace('#', '') as NavView
     if (validViews.includes(hashView)) return hashView
@@ -240,6 +241,7 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(initialView === 'settings')
   const [showMonitoring, setShowMonitoring] = useState(initialView === 'monitoring')
   const [showWatchlists, setShowWatchlists] = useState(initialView === 'watchlists')
+  const [showSaved, setShowSaved] = useState(initialView === 'saved')
   const [showMarkets, setShowMarkets] = useState(initialView === 'markets')
   const [showCompare, setShowCompare] = useState(initialView === 'compare')
   const [showHome, setShowHome] = useState(initialView === 'home')
@@ -261,6 +263,7 @@ export default function App() {
     setShowHome(nextView === 'home')
     setShowMarkets(nextView === 'markets')
     setShowWatchlists(nextView === 'watchlists')
+    setShowSaved(nextView === 'saved')
     setShowMonitoring(nextView === 'monitoring')
     setShowSettings(nextView === 'settings')
     setShowCompare(nextView === 'compare')
@@ -305,6 +308,7 @@ export default function App() {
       setShowHome(stateView === 'home')
       setShowMarkets(stateView === 'markets')
       setShowWatchlists(stateView === 'watchlists')
+      setShowSaved(stateView === 'saved')
       setShowMonitoring(stateView === 'monitoring')
       setShowSettings(stateView === 'settings')
       setShowCompare(stateView === 'compare')
@@ -970,6 +974,7 @@ export default function App() {
         activeNav={currentView}
         onOpenMarkets={() => navigateToView('markets')}
         onOpenWatchlists={() => navigateToView('watchlists')}
+        onOpenSaved={() => navigateToView('saved')}
         onOpenCompare={() => navigateToView('compare')}
         onOpenSettings={() => navigateToView('settings')}
         onOpenMonitoring={() => navigateToView('monitoring')}
@@ -1042,6 +1047,14 @@ export default function App() {
             onOpenWatchlists={() => {
               setMarketsInitialSymbol(null)
               navigateToView('watchlists')
+            }}
+          />
+        ) : showSaved ? (
+          <SavedResearchPage
+            onBack={handleGoBack}
+            onOpenChat={(chatId) => {
+              setActiveId(chatId)
+              navigateToView('research')
             }}
           />
         ) : showWatchlists ? (
@@ -1152,6 +1165,7 @@ export default function App() {
                     isLatestAssistant={i === active.messages.length - 1 && m.role === 'assistant'}
                     onAsk={(question) => send(question)}
                     askDisabled={thinking}
+                    saveable
                   />
                 ))}
 

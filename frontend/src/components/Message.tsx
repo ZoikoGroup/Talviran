@@ -11,7 +11,7 @@ import {
   Tag,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { getExportPermission, getResearchEvidence, type EvidenceItem } from '@/lib/api'
+import { ApiError, getExportPermission, getResearchEvidence, saveResearch, type EvidenceItem } from '@/lib/api'
 import { buildDossierHtml, sha256Hex } from '@/lib/dossier'
 import { scenarioTarget } from '@/lib/scenario'
 import ScenarioEditor from './ScenarioEditor'
@@ -22,6 +22,8 @@ import {
   Copy,
   Check,
   FileDown,
+  Bookmark,
+  BookmarkCheck,
 } from 'lucide-react'
 import { useEntitlement } from '@/context/EntitlementContext'
 import { toast } from 'sonner'
@@ -287,6 +289,11 @@ interface MessageProps extends ChatMessage {
   /** Sends a follow-up question (the scenario editor); none in read-only views. */
   onAsk?: (question: string) => void
   askDisabled?: boolean
+  /** Offers "Save" (plan item 2.6); only in the live chat, not read-only views. */
+  saveable?: boolean
+  /** A saved view's panel (plan item 2.6): the whole answer, or only its
+   * facts table or only its evidence. */
+  panel?: 'answer' | 'facts' | 'evidence'
 }
 
 export default function Message({
@@ -303,10 +310,13 @@ export default function Message({
   isLatestAssistant = false,
   onAsk,
   askDisabled = false,
+  saveable = false,
+  panel = 'answer',
 }: MessageProps) {
   const { checkLimit } = useEntitlement()
   const [copied, setCopied] = useState(false)
   const [isExporting, setIsExporting] = useState(false)
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle')
   let displayContent = text
   let parsedFacts = facts
   let parsedCitations = citations || []
@@ -386,6 +396,19 @@ export default function Message({
   // A dossier documents an answer's evidence. A reply with no facts and no
   // sources (the advice refusal, a greeting, an error) has none to export.
   const hasEvidence = parsedFacts != null || parsedCitations.length > 0
+
+  // Plan item 2.6: keeps a reference to this stored answer, never a copy.
+  const handleSave = async () => {
+    if (!messageId || saveState !== 'idle') return
+    setSaveState('saving')
+    try {
+      await saveResearch(messageId)
+      setSaveState('saved')
+    } catch (err) {
+      setSaveState('idle')
+      toast.error(err instanceof ApiError ? err.message : "Couldn't save this answer. Please try again.")
+    }
+  }
 
   const handleCopyMarkdown = () => {
     const assetHeader = effectiveTaggedAsset ? `### TARGET ASSET: ${effectiveTaggedAsset.name} (${effectiveTaggedAsset.symbol})\n\n` : ''
@@ -514,13 +537,15 @@ export default function Message({
             disabled={askDisabled}
           />
         )}
+        {panel === 'answer' && (
         <div className="whitespace-pre-wrap break-words text-[14.75px] leading-relaxed">
           <RichText>{visibleText}</RichText>
           {isTyping && <span className="typing-cursor" aria-hidden="true" />}
         </div>
+        )}
 
-        {/* Dossier export and copy toolbar */}
-        {!isTyping && (
+        {/* Dossier export, copy and save toolbar */}
+        {!isTyping && panel === 'answer' && (
           <div className="mt-2.5 flex items-center gap-1.5 pt-1.5">
             <button
               onClick={handleCopyMarkdown}
@@ -543,6 +568,22 @@ export default function Message({
             </button>
             )}
 
+            {saveable && messageId && (
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={saveState !== 'idle'}
+                title="Keep this answer, exactly as it is, under Saved research"
+                className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-secondary/40 hover:bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground transition cursor-pointer disabled:cursor-default disabled:opacity-80"
+              >
+                {saveState === 'saved' ? <BookmarkCheck className="h-3 w-3 text-primary" /> : <Bookmark className="h-3 w-3" />}
+                <span>{saveState === 'saved' ? 'Saved' : saveState === 'saving' ? 'Saving...' : 'Save'}</span>
+              </button>
+            )}
+            <span role="status" aria-live="polite" className="sr-only">
+              {saveState === 'saved' ? 'Answer saved to Saved research' : ''}
+            </span>
+
             {effectiveTaggedAsset && (
               <span className="ml-auto text-[10.5px] font-mono text-muted-foreground/70 hidden sm:inline">
                 Target: {effectiveTaggedAsset.symbol}
@@ -552,7 +593,7 @@ export default function Message({
         )}
 
         {/* Immediate Trusted Primary Sources Link Bar */}
-        {parsedCitations.some((c) => Boolean(c.url)) && (
+        {panel !== 'facts' && parsedCitations.some((c) => Boolean(c.url)) && (
           <div className="mt-3 flex flex-wrap items-center gap-1.5 pt-2 border-t border-border/40">
             <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-emerald-400 mr-1">
               <ShieldCheck className="h-3.5 w-3.5" />
@@ -575,8 +616,16 @@ export default function Message({
           </div>
         )}
 
-        {parsedCitations.length > 0 && <Evidence citations={parsedCitations} messageId={messageId} />}
-        {parsedFacts &&
+        {panel !== 'facts' && parsedCitations.length > 0 && (
+          <Evidence citations={parsedCitations} messageId={messageId} />
+        )}
+        {panel === 'evidence' && parsedCitations.length === 0 && (
+          <p className="text-[13px] text-muted-foreground">This answer cites no sources.</p>
+        )}
+        {panel === 'facts' && !parsedFacts && (
+          <p className="text-[13px] text-muted-foreground">This answer has no facts table.</p>
+        )}
+        {panel !== 'evidence' && parsedFacts &&
           (() => {
             const hypothesis = hypothesisView(parsedFacts)
             return hypothesis ? (

@@ -305,6 +305,15 @@ interface CorrectionNoticeWire {
   recalculations: CorrectionNotice['recalculations']
 }
 
+const toCorrectionNotice = (w: CorrectionNoticeWire): CorrectionNotice => ({
+  correctedAt: w.corrected_at,
+  label: w.label,
+  oldValue: w.old_value,
+  newValue: w.new_value,
+  explanation: w.explanation,
+  recalculations: w.recalculations,
+})
+
 export interface ChatMessageWire {
   id: string
   seq: number
@@ -340,16 +349,7 @@ export const getChat = (chatId: string): Promise<ChatDetail> =>
       role: m.role,
       content: m.content,
       createdAt: m.created_at,
-      correction: m.correction
-        ? {
-            correctedAt: m.correction.corrected_at,
-            label: m.correction.label,
-            oldValue: m.correction.old_value,
-            newValue: m.correction.new_value,
-            explanation: m.correction.explanation,
-            recalculations: m.correction.recalculations,
-          }
-        : null,
+      correction: m.correction ? toCorrectionNotice(m.correction) : null,
     })),
   }))
 
@@ -1665,6 +1665,121 @@ const toSavedHypothesis = (w: SavedHypothesisWire): SavedHypothesis => ({
 
 export const listSavedHypotheses = (): Promise<SavedHypothesis[]> =>
   apiFetch<SavedHypothesisWire[]>('/api/v1/hypotheses').then((rows) => rows.map(toSavedHypothesis))
+
+// ---------------------------------------------------------- saved research
+
+/** Plan item 2.6: how a saved answer was being looked at. A closed set - the
+ * backend refuses any other field. */
+export interface SavedResearchView {
+  panel: 'answer' | 'facts' | 'evidence'
+  sort_column?: string | null
+  sort_direction?: 'asc' | 'desc' | null
+  row_filter?: string | null
+  units?: '%' | 'bp' | null
+  comparison_start?: string | null
+  comparison_end?: string | null
+  scenario_result_id?: string | null
+}
+
+export interface SavedResearch {
+  id: string
+  conversationId: string
+  messageId: string
+  question: string | null
+  answeredAt: string
+  /** Quoted back in If-Match when changing the view or adding a revision. */
+  version: number
+  revisionOfId: string | null
+  /** A later answer saved as a revision: offered beside this one, never shown in its place. */
+  newerRevisionId: string | null
+  corrected: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SavedResearchDetail extends SavedResearch {
+  /** The saved answer exactly as stored, or the withheld text when a source no longer allows display. */
+  answer: string
+  displayable: boolean
+  view: SavedResearchView
+  correction: CorrectionNotice | null
+}
+
+interface SavedResearchWire {
+  id: string
+  conversation_id: string
+  message_id: string
+  question: string | null
+  answered_at: string
+  version: number
+  revision_of_id: string | null
+  newer_revision_id: string | null
+  corrected: boolean
+  created_at: string
+  updated_at: string
+}
+
+interface SavedResearchDetailWire extends SavedResearchWire {
+  answer: string
+  displayable: boolean
+  view: SavedResearchView
+  correction: CorrectionNoticeWire | null
+}
+
+const toSavedResearch = (w: SavedResearchWire): SavedResearch => ({
+  id: w.id,
+  conversationId: w.conversation_id,
+  messageId: w.message_id,
+  question: w.question,
+  answeredAt: w.answered_at,
+  version: w.version,
+  revisionOfId: w.revision_of_id,
+  newerRevisionId: w.newer_revision_id,
+  corrected: w.corrected,
+  createdAt: w.created_at,
+  updatedAt: w.updated_at,
+})
+
+const toSavedResearchDetail = (w: SavedResearchDetailWire): SavedResearchDetail => ({
+  ...toSavedResearch(w),
+  answer: w.answer,
+  displayable: w.displayable,
+  view: w.view,
+  correction: w.correction ? toCorrectionNotice(w.correction) : null,
+})
+
+export const listSavedResearch = (): Promise<SavedResearch[]> =>
+  apiFetch<SavedResearchWire[]>('/api/v1/research/saved').then((rows) => rows.map(toSavedResearch))
+
+/** Saving the same answer twice returns the item already saved. */
+export const saveResearch = (
+  messageId: string,
+  view: SavedResearchView = { panel: 'answer' }
+): Promise<SavedResearch> =>
+  apiFetch<SavedResearchWire>('/api/v1/research/saved', {
+    method: 'POST',
+    body: JSON.stringify({ message_id: messageId, view }),
+  }).then(toSavedResearch)
+
+export const getSavedResearch = (id: string): Promise<SavedResearchDetail> =>
+  apiFetch<SavedResearchDetailWire>(`/api/v1/research/saved/${encodeURIComponent(id)}`).then(
+    toSavedResearchDetail
+  )
+
+/** Throws ApiError with status 412 when someone changed it since `version`. */
+export const updateSavedResearchView = (
+  id: string,
+  view: SavedResearchView,
+  version: number
+): Promise<SavedResearchDetail> =>
+  apiFetch<SavedResearchDetailWire>(`/api/v1/research/saved/${encodeURIComponent(id)}/view`, {
+    method: 'PUT',
+    body: JSON.stringify(view),
+    headers: { 'If-Match': `"${version}"` },
+  }).then(toSavedResearchDetail)
+
+export const deleteSavedResearch = (id: string): Promise<void> =>
+  apiFetch<void>(`/api/v1/research/saved/${encodeURIComponent(id)}`, { method: 'DELETE' })
 
 export const saveHypothesis = (messageId: string): Promise<SavedHypothesis> =>
   apiFetch<SavedHypothesisWire>('/api/v1/hypotheses', {

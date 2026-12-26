@@ -22,6 +22,7 @@ import {
   Plus,
   Trash2,
   X,
+  Library,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useCurrentUser } from '@/data/user'
@@ -76,12 +77,14 @@ interface SidebarProps {
   onOpenMonitoring: () => void
   onOpenHome?: () => void
   onOpenWatchlists?: () => void
+  /** Saved research (plan item 2.6). */
+  onOpenSaved?: () => void
   onOpenMarkets?: () => void
   onOpenCompare?: () => void
   onOpenSearch?: () => void
   onOpenPricing?: () => void
   onOpenGuides?: (topicId?: string) => void
-  activeNav?: 'home' | 'research' | 'monitoring' | 'settings' | 'watchlists' | 'markets' | 'compare'
+  activeNav?: 'home' | 'research' | 'monitoring' | 'settings' | 'watchlists' | 'markets' | 'compare' | 'saved'
   /** Below `lg` the sidebar is an off-canvas drawer rather than a permanent
    * column — there is no room for the icon rail, so it is simply open or
    * closed. `collapsed` is a desktop-only concept and is ignored here. */
@@ -135,6 +138,7 @@ export default function Sidebar({
   onOpenMonitoring,
   onOpenHome,
   onOpenWatchlists,
+  onOpenSaved,
   onOpenMarkets,
   onOpenCompare,
   onOpenPricing: _onOpenPricing,
@@ -544,6 +548,24 @@ export default function Sidebar({
             <Bookmark className="h-[18px] w-[18px]" />
           </button>
 
+          {/* Saved research */}
+          {onOpenSaved && (
+          <button
+            onClick={onOpenSaved}
+            tabIndex={rail}
+            aria-label="Saved research"
+            title="Saved research"
+            className={cn(
+              'relative grid h-9 w-9 shrink-0 place-items-center rounded-xl transition-colors',
+              activeNav === 'saved'
+                ? 'bg-sidebar-active text-sidebar-foreground ring-1 ring-sidebar-border'
+                : 'text-sidebar-muted hover:bg-sidebar-accent hover:text-sidebar-foreground'
+            )}
+          >
+            <Library className="h-[18px] w-[18px]" />
+          </button>
+          )}
+
           {/* Alerts */}
           <button
             onClick={onOpenMonitoring}
@@ -776,6 +798,31 @@ export default function Sidebar({
                 Live
               </span>
             </button>
+
+            {/* Saved research */}
+            {onOpenSaved && (
+            <button
+              onClick={() => {
+                onOpenSaved()
+                onMobileClose()
+              }}
+              aria-label="Navigate to Saved research"
+              className={cn(
+                'flex w-full items-center justify-between rounded-xl px-3 py-2 transition-colors text-left',
+                activeNav === 'saved'
+                  ? 'bg-sidebar-active text-sidebar-foreground ring-1 ring-sidebar-border'
+                  : 'text-sidebar-muted hover:bg-sidebar-accent hover:text-sidebar-foreground'
+              )}
+            >
+              <div className="flex items-center gap-2.5">
+                <Library className="h-4 w-4 shrink-0" />
+                <div className="flex flex-col">
+                  <span className="font-medium text-foreground text-[13px] leading-tight">Saved research</span>
+                  <span className="text-[11px] text-muted-foreground/80 leading-tight">Answers you kept</span>
+                </div>
+              </div>
+            </button>
+            )}
 
             {/* Alerts */}
             <button
