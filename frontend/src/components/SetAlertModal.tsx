@@ -446,21 +446,21 @@ export default function SetAlertModal({
                         <button
                           type="button"
                           onClick={() => setThreshold(calcTarget(-1))}
-                          className="rounded-md border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-rose-400 hover:bg-rose-500/20 transition cursor-pointer"
+                          className="rounded-md border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 transition cursor-pointer"
                         >
                           -1% ({calcTarget(-1)})
                         </button>
                         <button
                           type="button"
                           onClick={() => setThreshold(calcTarget(-2.5))}
-                          className="rounded-md border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-rose-400 hover:bg-rose-500/20 transition cursor-pointer"
+                          className="rounded-md border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 transition cursor-pointer"
                         >
                           -2.5% ({calcTarget(-2.5)})
                         </button>
                         <button
                           type="button"
                           onClick={() => setThreshold(calcTarget(-5))}
-                          className="rounded-md border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-rose-400 hover:bg-rose-500/20 transition cursor-pointer"
+                          className="rounded-md border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 transition cursor-pointer"
                         >
                           -5% ({calcTarget(-5)})
                         </button>

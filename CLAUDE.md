@@ -66,6 +66,8 @@ npm test             # vitest unit tests (*.test.ts beside the code)
 npm run test:e2e     # Playwright tests in tests/, against the running dev server
 ```
 
+Theme: dark is the default and the light theme is a `.light` class on `<html>`; `tailwind.config.js` defines `dark:` as "not inside `.light`" (until 2026-12-26 it waited for a `.dark` class that is never set, so no `dark:` rule applied). Write light-theme colours plain and dark ones with `dark:`. Accessibility (V37): a skip link is the first Tab stop, an app-level live region announces "Researching" and "Answer ready" and focus returns to the composer, and the journey was checked by keyboard and axe at 320-1280 px in both themes; a manual NVDA/VoiceOver pass is still to do.
+
 `VITE_USE_MOCK=true` in `.env` gives an offline dev fallback (canned replies from `src/data/mockReply.ts`) — never true in a production build regardless of the env var, since `import.meta.env.PROD` is compile-time baked. There is no lint config in the frontend; `npm run build`'s `tsc --noEmit` is the gate the deploy runs, and the Vitest/Playwright suites are run by hand.
 
 ## Architecture

@@ -178,6 +178,23 @@ export default function App() {
   // any: drives the step-by-step progress panel and its Cancel button.
   const [activeRun, setActiveRun] = useState<ResearchRun | null>(null)
   const [runConnection, setRunConnection] = useState<ConnectionState>('connected')
+  // Screen readers hear when research starts and when its answer is in
+  // (V37); focus lost while the view changed goes back to the composer.
+  const [announcement, setAnnouncement] = useState('')
+  const wasThinking = useRef(false)
+  useEffect(() => {
+    if (thinking && !wasThinking.current) setAnnouncement('Researching your question.')
+    if (!thinking && wasThinking.current) {
+      setAnnouncement('Answer ready, below your question.')
+      requestAnimationFrame(() => {
+        const focused = document.activeElement
+        if (!focused || focused === document.body) {
+          document.querySelector<HTMLTextAreaElement>('main textarea')?.focus()
+        }
+      })
+    }
+    wasThinking.current = thinking
+  }, [thinking])
   const [collapsed, setCollapsed] = useState(
     () => localStorage.getItem('talvrin-sidebar') === 'collapsed'
   )
@@ -943,6 +960,19 @@ export default function App() {
       {/* Painted first so the sidebar's backdrop-filter samples it. */}
       <div aria-hidden className="app-ambient" />
       
+      <a
+        href="#main-content"
+        onClick={(e) => {
+          e.preventDefault()
+          document.getElementById('main-content')?.focus()
+        }}
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-lg focus:bg-primary focus:px-3 focus:py-2 focus:text-[13px] focus:font-medium focus:text-primary-foreground"
+      >
+        Skip to main content
+      </a>
+      <div role="status" aria-live="polite" className="sr-only">
+        {announcement}
+      </div>
       <Toaster position="top-center" theme={theme === 'dark' ? 'dark' : 'light'} closeButton richColors />
       {shareChatId && (
         <ShareDialog chatId={shareChatId} onClose={() => setShareChatId(null)} />
@@ -983,7 +1013,7 @@ export default function App() {
         onMobileClose={() => setMobileNavOpen(false)}
       />
 
-      <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+      <main id="main-content" tabIndex={-1} className="relative flex min-w-0 flex-1 flex-col overflow-hidden focus:outline-none">
         {/* Mobile-only top bar: the sidebar is off-canvas below `lg`, so this
             is the only way to reach it once a chat is open. Hidden on
             desktop, where the sidebar is already a permanent column. */}

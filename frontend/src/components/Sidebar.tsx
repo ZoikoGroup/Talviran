@@ -722,7 +722,7 @@ export default function Sidebar({
                 <Home className="h-4 w-4 shrink-0 text-primary" />
                 <div className="flex flex-col">
                   <span className="font-semibold text-foreground text-[13px] leading-tight">Home</span>
-                  <span className="text-[11px] text-muted-foreground/80 leading-tight">Overview & insights</span>
+                  <span className="text-[11px] text-foreground/70 leading-tight">Overview & insights</span>
                 </div>
               </div>
             </button>
@@ -744,7 +744,7 @@ export default function Sidebar({
                 <MessageSquare className="h-4 w-4 shrink-0" />
                 <div className="flex flex-col">
                   <span className="font-medium text-foreground text-[13px] leading-tight">Research</span>
-                  <span className="text-[11px] text-muted-foreground/80 leading-tight">Ask, explore, analyze</span>
+                  <span className="text-[11px] text-foreground/70 leading-tight">Ask, explore, analyze</span>
                 </div>
               </div>
               <ChevronRight className="h-3.5 w-3.5 text-sidebar-muted/60" />
@@ -767,7 +767,7 @@ export default function Sidebar({
                 <LineChart className="h-4 w-4 shrink-0" />
                 <div className="flex flex-col">
                   <span className="font-medium text-foreground text-[13px] leading-tight">Markets</span>
-                  <span className="text-[11px] text-muted-foreground/80 leading-tight">Stocks, bonds, FX, ETFs +</span>
+                  <span className="text-[11px] text-foreground/70 leading-tight">Stocks, bonds, FX, ETFs +</span>
                 </div>
               </div>
               <ChevronRight className="h-3.5 w-3.5 text-sidebar-muted/60" />
@@ -779,7 +779,6 @@ export default function Sidebar({
                 if (onOpenWatchlists) onOpenWatchlists()
                 onMobileClose()
               }}
-              aria-label="Navigate to Watchlists"
               className={cn(
                 'flex w-full items-center justify-between rounded-xl px-3 py-2 transition-colors text-left',
                 activeNav === 'watchlists'
@@ -791,7 +790,7 @@ export default function Sidebar({
                 <Bookmark className="h-4 w-4 shrink-0" />
                 <div className="flex flex-col">
                   <span className="font-medium text-foreground text-[13px] leading-tight">Watchlists</span>
-                  <span className="text-[11px] text-muted-foreground/80 leading-tight">Track what matters</span>
+                  <span className="text-[11px] text-foreground/70 leading-tight">Track what matters</span>
                 </div>
               </div>
               <span className="rounded-full bg-sidebar-accent px-2 py-0.5 text-[10.5px] font-semibold text-sidebar-muted border border-sidebar-border">
@@ -806,7 +805,6 @@ export default function Sidebar({
                 onOpenSaved()
                 onMobileClose()
               }}
-              aria-label="Navigate to Saved research"
               className={cn(
                 'flex w-full items-center justify-between rounded-xl px-3 py-2 transition-colors text-left',
                 activeNav === 'saved'
@@ -818,7 +816,7 @@ export default function Sidebar({
                 <Library className="h-4 w-4 shrink-0" />
                 <div className="flex flex-col">
                   <span className="font-medium text-foreground text-[13px] leading-tight">Saved research</span>
-                  <span className="text-[11px] text-muted-foreground/80 leading-tight">Answers you kept</span>
+                  <span className="text-[11px] text-foreground/70 leading-tight">Answers you kept</span>
                 </div>
               </div>
             </button>
@@ -830,7 +828,6 @@ export default function Sidebar({
                 onOpenMonitoring()
                 onMobileClose()
               }}
-              aria-label="Navigate to Alerts"
               className={cn(
                 'flex w-full items-center justify-between rounded-xl px-3 py-2 transition-colors text-left',
                 activeNav === 'monitoring'
@@ -842,10 +839,10 @@ export default function Sidebar({
                 <Bell className="h-4 w-4 shrink-0" />
                 <div className="flex flex-col">
                   <span className="font-medium text-foreground text-[13px] leading-tight">Alerts</span>
-                  <span className="text-[11px] text-muted-foreground/80 leading-tight">Custom notifications & triggers</span>
+                  <span className="text-[11px] text-foreground/70 leading-tight">Custom notifications & triggers</span>
                 </div>
               </div>
-              <span className="rounded-full bg-rose-500/20 px-2 py-0.5 text-[10.5px] font-bold text-rose-400 border border-rose-500/30">
+              <span className="rounded-full bg-rose-500/20 px-2 py-0.5 text-[10.5px] font-bold text-rose-800 dark:text-rose-200 border border-rose-500/30">
                 Live
               </span>
             </button>
@@ -868,7 +865,7 @@ export default function Sidebar({
                 <GitCompare className="h-4 w-4 shrink-0" />
                 <div className="flex flex-col">
                   <span className="font-medium text-foreground text-[13px] leading-tight">Compare</span>
-                  <span className="text-[11px] text-muted-foreground/80 leading-tight">Assets, sectors, indices</span>
+                  <span className="text-[11px] text-foreground/70 leading-tight">Assets, sectors, indices</span>
                 </div>
               </div>
               <ChevronRight className="h-3.5 w-3.5 text-sidebar-muted/60" />
@@ -886,7 +883,7 @@ export default function Sidebar({
                 <HelpCircle className="h-4 w-4 shrink-0" />
                 <div className="flex flex-col">
                   <span className="font-medium text-foreground text-[13px] leading-tight">Guides, FAQ's & Support</span>
-                  <span className="text-[11px] text-muted-foreground/80 leading-tight">Cookbook, FAQs, doctrine</span>
+                  <span className="text-[11px] text-foreground/70 leading-tight">Cookbook, FAQs, doctrine</span>
                 </div>
               </div>
               <ChevronRight className="h-3.5 w-3.5 text-sidebar-muted/60" />

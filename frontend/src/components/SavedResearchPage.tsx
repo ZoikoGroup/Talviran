@@ -53,6 +53,15 @@ export default function SavedResearchPage({ onBack, onOpenChat }: Props) {
   const [exporting, setExporting] = useState(false)
   const { checkLimit } = useEntitlement()
   const headingRef = useRef<HTMLHeadingElement>(null)
+  // Set when an item is opened; the heading takes focus once it is shown,
+  // so keyboard and screen-reader users land on what they opened.
+  const focusOnOpen = useRef(false)
+  useEffect(() => {
+    if (focusOnOpen.current && !loadingDetail && (detail || detailError)) {
+      focusOnOpen.current = false
+      headingRef.current?.focus()
+    }
+  }, [detail, detailError, loadingDetail])
 
   useEffect(() => {
     let live = true
@@ -70,6 +79,7 @@ export default function SavedResearchPage({ onBack, onOpenChat }: Props) {
     setDetailError(null)
     setNotice(message)
     setConfirmRemove(false)
+    focusOnOpen.current = true
     try {
       setDetail(await getSavedResearch(id))
     } catch (err) {
@@ -77,8 +87,6 @@ export default function SavedResearchPage({ onBack, onOpenChat }: Props) {
       setDetailError(errorText(err, "Couldn't open this saved research."))
     } finally {
       setLoadingDetail(false)
-      // Screen readers and keyboard users land on the opened item.
-      requestAnimationFrame(() => headingRef.current?.focus())
     }
   }, [])
 

@@ -592,10 +592,14 @@ const AVAILABLE_TIMEZONES = [
                       </div>
 
                       <div className="flex items-center gap-2">
-                        <label className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
+                        <label
+                          htmlFor={`clock-timezone-${clock.id}`}
+                          className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider"
+                        >
                           Timezone
                         </label>
                         <select
+                          id={`clock-timezone-${clock.id}`}
                           value={clock.timeZone}
                           onChange={(e) => {
                             const selectedOption = AVAILABLE_TIMEZONES.find((tz) => tz.zone === e.target.value)
@@ -730,6 +734,7 @@ const AVAILABLE_TIMEZONES = [
             )}
             <div className="flex items-center gap-2">
               <select
+                aria-label="Show headlines from"
                 value={selectedSource}
                 onChange={(e) => setSelectedSource(e.target.value)}
                 className="rounded-lg border border-border/80 bg-background/80 px-2.5 py-1.5 text-[12.5px] font-medium text-muted-foreground outline-none hover:text-foreground cursor-pointer"

@@ -231,7 +231,7 @@ function Evidence({
       >
         <ShieldCheck className="h-3.5 w-3.5" />
         Evidence
-        <span className="ml-auto flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground/70">
+        <span className="ml-auto flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
           {citations.length} source{citations.length === 1 ? '' : 's'}
           <ChevronDown
             className={cn('h-3.5 w-3.5 transition-transform', open && 'rotate-180')}
@@ -546,9 +546,11 @@ export default function Message({
               <button
                 type="button"
                 onClick={handleSave}
-                disabled={saveState !== 'idle'}
+                // aria-disabled, not disabled: disabling the focused button
+                // would drop a keyboard user's focus to the page.
+                aria-disabled={saveState !== 'idle'}
                 title="Keep this answer, exactly as it is, under Saved research"
-                className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-secondary/40 hover:bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground transition cursor-pointer disabled:cursor-default disabled:opacity-80"
+                className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-secondary/40 hover:bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground transition cursor-pointer aria-disabled:cursor-default aria-disabled:opacity-80"
               >
                 {saveState === 'saved' ? <BookmarkCheck className="h-3 w-3 text-primary" /> : <Bookmark className="h-3 w-3" />}
                 <span>{saveState === 'saved' ? 'Saved' : saveState === 'saving' ? 'Saving...' : 'Save'}</span>
@@ -559,7 +561,7 @@ export default function Message({
             </span>
 
             {effectiveTaggedAsset && (
-              <span className="ml-auto text-[10.5px] font-mono text-muted-foreground/70 hidden sm:inline">
+              <span className="ml-auto text-[10.5px] font-mono text-muted-foreground hidden sm:inline">
                 Target: {effectiveTaggedAsset.symbol}
               </span>
             )}
