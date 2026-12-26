@@ -610,7 +610,7 @@ export default function Message({
               <Suspense fallback={<div className="mt-3.5 h-[280px] animate-pulse rounded-xl bg-secondary/30" />}>
                 <Facts
                   {...parsedFacts}
-                  checkExport={exportable && messageId ? () => getExportPermission(messageId) : undefined}
+                  checkExport={exportable && messageId ? () => getExportPermission(messageId, 'csv') : undefined}
                 />
               </Suspense>
             )

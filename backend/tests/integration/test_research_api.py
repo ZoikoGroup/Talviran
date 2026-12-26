@@ -398,6 +398,49 @@ async def test_a_shared_link_withholds_an_answer_whose_source_forbids_sharing(
         ]
 
 
+async def test_dossier_exports_count_against_the_plan_and_csv_does_not(
+    make_client: ClientFactory, db_session: AsyncSession
+) -> None:
+    """A new account is on Explorer, which includes 2 dossier exports a month.
+    A refused export (rights) and a facts-table CSV are not counted; the third
+    dossier is refused with the plan's reason, and the usage shown is real."""
+    async with make_client() as alice:
+        await _signed_in(alice)
+        chat_id = await _new_chat(alice)
+        exportable = await _answer_citing(
+            alice, chat_id, db_session,
+            rights_actions={"display": "ALLOW", "export": "ALLOW"},
+        )
+        restricted = await _answer_citing(
+            alice, chat_id, db_session, rights_actions={"display": "ALLOW"}
+        )
+        url = f"/api/v1/research/{exportable}/export-permission"
+
+        refused = await alice.get(f"/api/v1/research/{restricted}/export-permission")
+        assert refused.json()["permitted"] is False
+        for _ in range(3):
+            csv = await alice.get(url, params={"purpose": "csv"})
+            assert csv.json() == {"permitted": True, "reason": None}
+        assert (await alice.get("/api/v1/commercial/entitlement")).json()["usage"][
+            "evidence_exports_this_month"
+        ] == 0
+
+        for _ in range(2):
+            assert (await alice.get(url)).json() == {"permitted": True, "reason": None}
+        over = (await alice.get(url)).json()
+        assert over["permitted"] is False
+        assert over["reason"] == (
+            "You have used all 2 evidence dossier exports your plan includes this month."
+            " Upgrade your plan to increase it."
+        )
+        assert (await alice.get(url, params={"purpose": "csv"})).json()["permitted"] is True
+        usage = (await alice.get("/api/v1/commercial/entitlement")).json()["usage"]
+        assert usage["evidence_exports_this_month"] == 2
+
+        bad = await alice.get(url, params={"purpose": "everything"})
+        assert bad.status_code == 422
+
+
 async def test_export_permission_is_rechecked_per_answer(
     make_client: ClientFactory, db_session: AsyncSession
 ) -> None:

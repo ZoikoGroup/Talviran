@@ -8301,7 +8301,7 @@
     },
     "/api/v1/research/{message_id}/export-permission": {
       "get": {
-        "description": "Asked at the moment a dossier is exported, never cached: every source\nbehind the answer's evidence must allow \"export\" now (G13, item 1.8).\n404 for a message that is not the caller's, as for /evidence.",
+        "description": "Asked at the moment a dossier is exported, never cached: every source\nbehind the answer's evidence must allow \"export\" now (G13, item 1.8).\n404 for a message that is not the caller's, as for /evidence.\n\nA dossier also counts against the plan's monthly dossier exports: past\nthe limit it is refused with the plan's reason, and a permitted one is\nrecorded (research.dossier_exported), which is what the count reads. A\nfacts-table CSV (purpose csv) is checked for rights only.",
         "operationId": "get_export_permission_api_v1_research__message_id__export_permission_get",
         "parameters": [
           {
@@ -8311,6 +8311,20 @@
             "schema": {
               "format": "uuid",
               "title": "Message Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "purpose",
+            "required": false,
+            "schema": {
+              "default": "dossier",
+              "enum": [
+                "dossier",
+                "csv"
+              ],
+              "title": "Purpose",
               "type": "string"
             }
           }

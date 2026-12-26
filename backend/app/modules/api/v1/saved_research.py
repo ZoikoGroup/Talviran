@@ -18,6 +18,7 @@ from app.core.errors import ErrorCode, TalvrinAPIError
 from app.modules.api.v1.chats import CorrectionNoticeOut, RecalculationOut
 from app.modules.api.v1.deps import DekDep, IdentityDep, SessionDep
 from app.modules.audit import service as audit_service
+from app.modules.commercial import service as commercial_service
 from app.modules.evidence import correction_notice
 from app.modules.research import crypto
 from app.modules.research import saved_research as store
@@ -309,6 +310,13 @@ async def export(
     no browser or proxy keeps a copy to hand out later."""
     expected = _version(if_match)
     response.headers["Cache-Control"] = "no-store"
+    try:
+        # Counted against the plan's monthly dossier exports; the success
+        # audit event below, in the same transaction, is what the count reads.
+        await commercial_service.enforce_dossier_export_quota(db, identity.account_id)
+    except commercial_service.QuotaExceededError as exc:
+        await db.commit()
+        raise TalvrinAPIError(code=ErrorCode.RIGHTS_RESTRICTED, message=str(exc)) from exc
     try:
         snapshot = await store.export_research(
             db, item_id=item_id, expected_version=expected, dek=dek

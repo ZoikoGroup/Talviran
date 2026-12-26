@@ -448,10 +448,15 @@ export interface ExportPermission {
 }
 
 /** Asked at the moment of export, never cached: a source's rights can be
- * withdrawn between the answer and the export. */
-export const getExportPermission = (messageId: string): Promise<ExportPermission> =>
+ * withdrawn between the answer and the export. A permitted dossier counts
+ * against the plan's monthly dossier exports; a facts-table CSV does not. */
+export const getExportPermission = (
+  messageId: string,
+  purpose: 'dossier' | 'csv' = 'dossier',
+): Promise<ExportPermission> =>
   apiFetch<{ permitted: boolean; reason: string | null }>(
-    `/api/v1/research/${messageId}/export-permission`
+    `/api/v1/research/${messageId}/export-permission?purpose=${purpose}`,
+    { cache: 'no-store' },
   ).then((r) => ({ permitted: r.permitted, reason: r.reason }))
 
 // ----------------------------------------------------------------- projects

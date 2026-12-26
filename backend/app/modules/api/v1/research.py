@@ -41,7 +41,7 @@ import logging
 import re
 import uuid
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import APIRouter, Header, Request, status
@@ -67,6 +67,7 @@ from app.modules.ai_gateway.query_interpretation import (
 )
 from app.modules.api.v1.auth import HttpDep
 from app.modules.api.v1.deps import DekDep, IdentityDep, RedisDep, SessionDep
+from app.modules.audit import service as audit_service
 from app.modules.evidence import service as evidence_service
 from app.modules.evidence.models import EvidenceBundle
 from app.modules.evidence.service import DEV_JURISDICTION
@@ -901,18 +902,44 @@ async def get_export_permission(
     message_id: uuid.UUID,
     db: SessionDep,
     identity: IdentityDep,
+    purpose: Literal["dossier", "csv"] = "dossier",
 ) -> ExportPermissionOut:
     """Asked at the moment a dossier is exported, never cached: every source
     behind the answer's evidence must allow "export" now (G13, item 1.8).
-    404 for a message that is not the caller's, as for /evidence."""
+    404 for a message that is not the caller's, as for /evidence.
+
+    A dossier also counts against the plan's monthly dossier exports: past
+    the limit it is refused with the plan's reason, and a permitted one is
+    recorded (research.dossier_exported), which is what the count reads. A
+    facts-table CSV (purpose csv) is checked for rights only."""
+    from app.modules.commercial.service import (
+        QuotaExceededError,
+        enforce_dossier_export_quota,
+    )
+
     if not await evidence_service.is_message_visible(db, message_id=message_id):
         raise _not_found()
+    if purpose == "dossier":
+        try:
+            await enforce_dossier_export_quota(db, identity.account_id)
+        except QuotaExceededError as exc:
+            await db.commit()
+            return ExportPermissionOut(permitted=False, reason=str(exc))
     permitted = await evidence_service.messages_permitting(
         db, message_ids=[message_id], action="export"
     )
-    await db.commit()
     if permitted.get(message_id, False):
+        if purpose == "dossier":
+            await audit_service.record_event(
+                db,
+                event_type="research.dossier_exported",
+                actor_principal_id=identity.principal_id,
+                subject_type="research_message",
+                subject_id=str(message_id),
+            )
+        await db.commit()
         return ExportPermissionOut(permitted=True)
+    await db.commit()
     return ExportPermissionOut(
         permitted=False,
         reason=(

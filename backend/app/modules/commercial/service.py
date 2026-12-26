@@ -230,6 +230,20 @@ async def resolve_account_entitlement(
     )
     research_runs_count = research_runs_res.scalar() or 0
 
+    # Evidence dossiers exported this calendar month by anyone on the account:
+    # each successful export writes one audit event (DOSSIER_EXPORT_EVENTS); a
+    # refused one writes a different event and is not counted.
+    exports_res = await db.execute(
+        text(
+            "SELECT count(*) FROM audit.event_log e "
+            "JOIN identity.principal p ON p.id = e.actor_principal_id "
+            "WHERE p.account_id = :acc AND e.event_type = ANY(:types) "
+            "AND e.occurred_at >= :start"
+        ),
+        {"acc": account_id, "types": list(DOSSIER_EXPORT_EVENTS), "start": month_start},
+    )
+    exports_count = exports_res.scalar() or 0
+
     # Count saved watchlists
     watchlists_count = 0
     try:
@@ -301,7 +315,7 @@ async def resolve_account_entitlement(
         watchlists_count=int(watchlists_count),
         active_rules_count=int(active_rules_count),
         research_runs_this_month=int(research_runs_count),
-        evidence_exports_this_month=1,
+        evidence_exports_this_month=int(exports_count),
     )
 
     if acc_row and acc_row.current_period_end:
@@ -343,6 +357,9 @@ _QUOTA_REACHED = {
         "You have {current} active monitoring rules; your plan allows {limit}."
     ),
     "watchlists": "You have {current} watchlists; your plan allows {limit}.",
+    "evidence_dossier_exports_per_month": (
+        "You have used all {limit} evidence dossier exports your plan includes this month."
+    ),
 }
 
 
@@ -386,6 +403,24 @@ async def enforce_quota_limit(
 
     if isinstance(limit, int) and current >= limit:
         raise QuotaExceededError(quota_key=quota_key, current=current, limit=limit)
+
+
+#: Audit events that each record one exported evidence dossier: a chat
+#: answer's dossier (api/v1/research.py export-permission, purpose dossier)
+#: and a saved research export (api/v1/saved_research.py).
+DOSSIER_EXPORT_EVENTS = ("research.dossier_exported", "research.saved_exported")
+
+
+async def enforce_dossier_export_quota(db: AsyncSession, account_id: uuid.UUID) -> None:
+    """Fail-closed check before a dossier export. Holds a per-account lock
+    until the caller's transaction ends, so two exports at once cannot both
+    pass at the last allowed one; the caller records the export's audit
+    event in that same transaction."""
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+        {"key": f"dossier-export:{account_id}"},
+    )
+    await enforce_quota_limit(db, account_id, "evidence_dossier_exports_per_month")
 
 
 async def create_checkout_session(

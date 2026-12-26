@@ -301,6 +301,28 @@ async def test_an_export_is_exactly_the_version_being_viewed(
         assert body["exported_at"]
 
 
+async def test_saved_exports_count_against_the_plan(
+    make_client: ClientFactory, db_session: AsyncSession  # noqa: F811
+) -> None:
+    """Explorer includes 2 dossier exports a month; the third is refused and
+    nothing of the answer is sent."""
+    await _setup(db_session)
+    await _allow_export(db_session)
+    async with make_client() as client:
+        await _signed_in(client)
+        chat_id = await _new_chat(client)
+        message_id, _stored = await _answer(client, chat_id)
+        item = (await client.post(_SAVED, json={"message_id": message_id})).json()
+        url, version = f"{_SAVED}/{item['id']}/export", {"If-Match": '"1"'}
+
+        for _ in range(2):
+            assert (await client.get(url, headers=version)).status_code == 200
+        over = await client.get(url, headers=version)
+        assert over.status_code == 403
+        assert "answer" not in over.json()
+        assert "2 evidence dossier exports" in over.text
+
+
 async def test_a_version_change_during_export_exports_nothing(
     make_client: ClientFactory, db_session: AsyncSession  # noqa: F811
 ) -> None:
