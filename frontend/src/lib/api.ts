@@ -671,6 +671,12 @@ export interface ResearchRun {
   state: ResearchRunState
   reasonCode: string | null
   steps: ResearchRunStep[]
+  /** The run's newest event number; a snapshot with a lower one is older. */
+  lastEventSeq: number
+  /** Once finished with a result: the chat message written for each part,
+   * in order (null where none was). Null before then, and for a FAILED run,
+   * which keeps them in its finish event instead. */
+  messageIds: (string | null)[] | null
 }
 
 interface ResearchRunWire {
@@ -686,6 +692,8 @@ interface ResearchRunWire {
     reason_code: string | null
     question: string | null
   }[]
+  last_event_seq: number
+  result: { parts?: { message_id?: string | null }[] } | null
 }
 
 function fromResearchRunWire(r: ResearchRunWire): ResearchRun {
@@ -702,6 +710,8 @@ function fromResearchRunWire(r: ResearchRunWire): ResearchRun {
       reasonCode: s.reason_code,
       question: s.question,
     })),
+    lastEventSeq: r.last_event_seq,
+    messageIds: r.result?.parts ? r.result.parts.map((p) => p.message_id ?? null) : null,
   }
 }
 
@@ -714,6 +724,30 @@ export const createResearchRun = (conversationId: string, question: string): Pro
 
 export const getResearchRun = (runId: string): Promise<ResearchRun> =>
   apiFetch<ResearchRunWire>(`/api/v1/research/runs/${runId}`).then(fromResearchRunWire)
+
+export interface ResearchRunEvent {
+  seq: number
+  kind: string
+  detail: Record<string, unknown> | null
+}
+
+export interface ResearchRunEventPage {
+  state: ResearchRunState
+  lastEventSeq: number
+  events: ResearchRunEvent[]
+}
+
+/** A run's numbered events after `after` (plan item 2.1; V20 reconnection). */
+export const listResearchRunEvents = (runId: string, after: number): Promise<ResearchRunEventPage> =>
+  apiFetch<{
+    state: ResearchRunState
+    last_event_seq: number
+    events: { seq: number; kind: string; detail: Record<string, unknown> | null }[]
+  }>(`/api/v1/research/runs/${runId}/events?after=${after}&limit=500`).then((r) => ({
+    state: r.state,
+    lastEventSeq: r.last_event_seq,
+    events: r.events.map((e) => ({ seq: e.seq, kind: e.kind, detail: e.detail })),
+  }))
 
 export const cancelResearchRun = (runId: string): Promise<ResearchRun> =>
   apiFetch<ResearchRunWire>(`/api/v1/research/runs/${runId}/cancel`, { method: 'POST' }).then(

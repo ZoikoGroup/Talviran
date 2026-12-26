@@ -459,6 +459,10 @@ async def _finalize(session: AsyncSession, *, run: runs.ResearchRun, dek: bytes)
             "parts": len(parts),
             "answered": sum(1 for p in parts if p["outcome"] == PART_ANSWERED),
             "incomplete_steps": [i["step"] for i in incomplete],
+            # The chat messages this run wrote, one per part in order (None
+            # where the conversation was gone): the client shows exactly
+            # these, never "the last N messages" of the chat (V20).
+            "message_ids": [p.get("message_id") for p in parts],
         },
     )
 
