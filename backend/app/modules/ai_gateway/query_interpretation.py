@@ -45,7 +45,10 @@ _FOLLOW_UP_START = re.compile(
 )
 _FOLLOW_UP_REFERENCE = re.compile(
     r"\b(?:it|its|it's|that one|this one|that|them|they|their|those|these|"
-    r"the same|previous|earlier|above|last one)\b",
+    r"the same|previous|earlier|last one)\b"
+    # "above" points back ("the gilt above"), unless a level follows: "close
+    # above 340" is a threshold, and was restated by a model (2026-12-25 E2E).
+    r"|\babove\b(?!\s*[$£€]?\s*\d)",
     re.I,
 )
 

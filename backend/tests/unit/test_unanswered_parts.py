@@ -100,3 +100,26 @@ def test_uk_us_comparisons_are_recognised_but_gilt_names_are_not_us_treasuries()
     assert _is_uk_us_yield_comparison("Compare 10Y gilts vs 10Y Treasuries")
     assert not _is_uk_us_yield_comparison(f"Compare the {GILT} with the 2037 gilt")
     assert not _is_uk_us_yield_comparison("What is the UK 10-year gilt yield?")
+
+
+US_CURVE = _answer(
+    "US Treasury par yield curve", [("10 Year", "5.04%")],
+    "U.S. Department of the Treasury — daily par yield curve rates",
+)
+GBP_USD = _answer(
+    "GBP/USD exchange rate", [("Currency pair", "GBP/USD"), ("Rate", "1.3412")],
+    "Frankfurter (European Central Bank reference rates)",
+)
+
+
+def test_an_fx_half_joined_by_and_is_named_not_dropped() -> None:
+    """2026-12-25 E2E (D5): the GBP/USD half went unmentioned."""
+    query = "What is the US 10-year par yield and what is the GBP/USD exchange rate?"
+    assert _unanswered_parts(query, US_CURVE) == (
+        "The GBP/USD exchange rate is not in this answer. Ask about it separately.",
+    )
+    assert _unanswered_parts("What is the GBP/USD exchange rate?", GBP_USD) == ()
+    assert _unanswered_parts("What is the GBP/USD rate and the 10-year gilt yield?", GBP_USD) == (
+        "Only the GBP/USD exchange rate is in this answer. Ask about the yields separately.",
+    )
+    assert _unanswered_parts("What is the US 10-year par yield?", US_CURVE) == ()

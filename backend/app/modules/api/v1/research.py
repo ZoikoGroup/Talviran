@@ -610,6 +610,12 @@ async def _try_ai_composed_text(
         # lost both on production (2026-12-17).
         return answer
 
+    if evidence_service.is_scenario_or_hypothesis_answer(answer):
+        # A scenario or hypothesis outcome is stated exactly by the rule-based
+        # sentence; a rewording flipped an INCONCLUSIVE outcome to "No" and
+        # relabelled a price change as a duration (2026-12-25 E2E).
+        return answer
+
     if answer.note is not None and answer.note.startswith("Deterministic convention answer"):
         # Day-count and ex-dividend answers are correctness-critical and
         # have already been contradicted by composition (30/360, "day

@@ -13,6 +13,7 @@ from app.modules.api.v1.research import (
 )
 from app.modules.evidence.service import (
     SEED_GILT_ISIN,
+    Citation,
     FactTable,
     ResearchAnswer,
     _bare_price_ticker,
@@ -46,6 +47,7 @@ from app.modules.evidence.service import (
     _prefers_document_explanation,
     _uncovered_price_symbol,
     is_macro_answer,
+    is_scenario_or_hypothesis_answer,
 )
 from app.modules.policy.allowed_output_type import AllowedOutputType
 
@@ -629,3 +631,19 @@ def test_macro_answers_are_recognised_so_composition_keeps_their_wording() -> No
     assert not is_macro_answer(_answer_with(None))
     fx = FactTable(title="GBP/USD", rows=[("Currency pair", "GBP/USD")])
     assert not is_macro_answer(_answer_with(fx))
+
+
+def test_only_scenario_and_hypothesis_citations_keep_their_wording() -> None:
+    def cited(label: str) -> ResearchAnswer:
+        answer = _answer_with(None)
+        answer.citations.append(Citation(label=label, meta=None, pill="SOURCE", kind="book"))
+        return answer
+
+    assert is_scenario_or_hypothesis_answer(
+        cited("Calculated by Talvrin — gilt_yield_shock_v1 (scenario)"))
+    assert is_scenario_or_hypothesis_answer(
+        cited("Calculated by Talvrin — treasury_yield_shock_v1 (scenario)"))
+    assert is_scenario_or_hypothesis_answer(cited("Tested by Talvrin - hypothesis_test_v1"))
+    assert not is_scenario_or_hypothesis_answer(
+        cited("Calculated by Talvrin — treasury_risk_metrics_v1"))
+    assert not is_scenario_or_hypothesis_answer(_answer_with(None))

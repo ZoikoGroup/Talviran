@@ -273,6 +273,9 @@ async def test_the_chat_tests_a_stated_hypothesis(
     assert rows["Evidence against"] == "0"
     assert "Against" not in rows
     assert answer.evidence_bundle_id is not None
+    # Never reworded by a model: one rewrite turned INCONCLUSIVE into "No"
+    # (2026-12-25 E2E, D1).
+    assert evidence_service.is_scenario_or_hypothesis_answer(answer)
 
     holiday = await _chat(
         ctx,

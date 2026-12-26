@@ -25,7 +25,7 @@ says a question states a complete hypothesis about a share price, and the
 chat resolves the company or ticker to exactly one listing (or asks which)
 before equity_hypothesis builds the request.
 
-"because", "caused by", "due to", "driven by" make it a causal question,
+"because", "cause(d)", "due to", "driven by", "led to" make it a causal question,
 and "correlated", "associated", "moved with" an association question: the
 spec answers both inconclusive, and says why.
 """
@@ -71,7 +71,8 @@ _MONTH_YEAR = re.compile(r"^([A-Za-z]+)(?:\s+(\d{4}))?$")
 _MONTH_DAY = re.compile(r"^([A-Za-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?$")
 
 _CAUSAL = re.compile(
-    r"\bbecause\b|\bcaused\b|\bdue to\b|\bdriven by\b|\bas a result of\b|\bthanks to\b", re.I
+    r"\bbecause\b|\bcaus(?:e|es|ed|ing)\b|\bdue to\b|\bdriven by\b|\bas a result of\b"
+    r"|\bthanks to\b|\bled to\b", re.I
 )
 _ASSOCIATION = re.compile(
     r"\bcorrelat\w*|\bassociated with\b|\bmoved? (?:with|in line with)\b|\btrack(?:ed|s)?\b", re.I
@@ -243,6 +244,23 @@ def parse_hypothesis(text: str) -> HypothesisQuestion | None:
     if series is None or resolved is None:
         return None
     return _question(parts, series, resolved.label, resolved.unit)
+
+
+def untested_relationship(text: str) -> str | None:
+    """The reason Talvrin cannot test it, when the question states a
+    causal or association hypothesis with a date range but names no single
+    series Talvrin holds ("Did the Bank of England cause gilt yields to
+    rise from ... to ...?"); otherwise None. Without this it fell through
+    and was answered with today's curve (2026-12-25 E2E, D3)."""
+    parts = _parts(text)
+    if parts is None or parts.analysis_type == spec.DESCRIPTIVE:
+        return None
+    code = (
+        spec.NO_APPROVED_CAUSAL_METHOD
+        if parts.analysis_type == spec.CAUSAL
+        else spec.NO_APPROVED_ASSOCIATION_METHOD
+    )
+    return _LIMITATION_TEXT[code]
 
 
 def equity_hypothesis_mention(text: str) -> str | None:

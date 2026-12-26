@@ -86,6 +86,7 @@ from app.modules.evidence.hypothesis_question import (
     equity_hypothesis,
     equity_hypothesis_mention,
     parse_hypothesis,
+    untested_relationship,
 )
 from app.modules.evidence.models import (
     CitationLocator,
@@ -1837,9 +1838,17 @@ async def _replay_curve_reply(
     tenor with no value on the date shown, are named with the reason -
     never filled from another date.
     """
-    subject = f"{curve.name} {'public' if mode == replay.MARKET else 'known'} by {cutoff_date}"
     if not await _display_allowed(session, curve.rights_code):
-        return _default_reply(subject)
+        # Not _default_reply: that quotes its argument back as the user's own
+        # words (2026-12-25 E2E, D4).
+        return ResearchAnswer(
+            text=f"The {curve.name} cannot be shown: its source may not be displayed here.",
+            facts=None,
+            citations=[],
+            note=None,
+            allowed_output_type=AllowedOutputType.NEUTRAL_EDUCATION,
+            evidence_bundle_id=None,
+        )
 
     cutoff = dt.datetime.combine(cutoff_date, dt.time.max, tzinfo=dt.UTC)
     left_out: list[tuple[str, str]] = []
@@ -1877,7 +1886,19 @@ async def _replay_curve_reply(
 
     if effective is None:
         if not left_out:
-            return _default_reply(subject)
+            # Never _default_reply here: it would quote a curve name back as
+            # if the user had typed it (2026-12-25 E2E, D4).
+            return ResearchAnswer(
+                text=(
+                    f"Talvrin holds no {curve.name} value for any date up to {cutoff_date}, "
+                    "so there is nothing to replay."
+                ),
+                facts=None,
+                citations=[],
+                note=None,
+                allowed_output_type=AllowedOutputType.NEUTRAL_EDUCATION,
+                evidence_bundle_id=None,
+            )
         return ResearchAnswer(
             text=(
                 f"Nothing from the {curve.name} can be shown "
@@ -2064,6 +2085,23 @@ def _replay_topic(query_text: str) -> str:
     return " ".join(_REPLAY_FRAMING_PATTERN.sub(" ", text_).split())
 
 
+#: Words that only name a sovereign curve or market, so a replay question
+#: made of nothing else asks for the curve itself.
+_REPLAY_CURVE_WORDS = re.compile(
+    r"\b(?:uk|us|u\.s\.|united|kingdom|states|british|american|government|gilts?|treasury"
+    r"|treasuries|nominal|spot|par|yields?|curves?|rates?|interest|market|markets|bank"
+    r"|england|boe|bonds?|show|me|tell|data|values?|figures?|levels?|in|for|and|a|an"
+    r"|then|that|day|date|time|which|how|much|looked|look|like|stood|stand|were|was)\b",
+    re.I,
+)
+
+
+def _replay_topic_beyond_curves(query_text: str) -> bool:
+    """True when a replay question's topic has words beyond naming a
+    curve ("formulae for calculating gilt prices" - not "UK gilts")."""
+    return bool(_REPLAY_CURVE_WORDS.sub(" ", _replay_topic(query_text)).split())
+
+
 async def _replay_chunks(
     session: AsyncSession,
     topic: str,
@@ -2233,6 +2271,15 @@ async def _historical_reply(
         if _mentions_yield_curve(query_text):
             return await _yield_curve_reply(session, query_text, on_date=on_date)
     mode = replay.MARKET if public else replay.SYSTEM
+    if _replay_topic_beyond_curves(query_text):
+        # "What was public by 1 June 2024 about formulae for calculating gilt
+        # prices from yields?" asks about a document topic that happens to
+        # name gilts - it went to the gilt curve (2026-12-25 E2E, D4).
+        document = await _document_replay_reply(
+            session, query_text, mode=mode, cutoff_date=as_of_date, http=http
+        )
+        if document is not None:
+            return document
     if _mentions_treasury(query_text):
         return await _replay_curve_reply(
             session, _us_replay_curve(), mode=mode, cutoff_date=as_of_date
@@ -3074,6 +3121,18 @@ def is_macro_answer(answer: ResearchAnswer) -> bool:
     if answer.facts is None or len(answer.facts.rows) < 2:
         return False
     return answer.facts.rows[0][0] == "Country" and answer.facts.rows[1][0] == "Indicator"
+
+
+def is_scenario_or_hypothesis_answer(answer: ResearchAnswer) -> bool:
+    """A yield-shock scenario or a hypothesis outcome. Both are exact,
+    conditional results whose sentence states the outcome; composition
+    reversed their meaning live (2026-12-25 E2E: "4.98%, which is below the
+    4.9% threshold" beside an INCONCLUSIVE outcome; the price change called
+    the duration estimate) while the number checks still passed."""
+    return any(
+        c.label.endswith("(scenario)") or c.label.endswith("hypothesis_test_v1")
+        for c in answer.citations
+    )
 
 
 #: Plural labels, in the order a reader expects (shortest term first).
@@ -4809,6 +4868,23 @@ def _unanswered_parts(query_text: str, answer: ResearchAnswer) -> tuple[str, ...
                 "The UK gilt side is not in this answer, which covers the US Treasury "
                 "curve only. Ask about the UK gilt curve separately."
             )
+
+    # "What is the US 10-year par yield and what is the GBP/USD exchange
+    # rate?" is one part to the splitters (never at "and"), so one branch
+    # answered and the other half went unmentioned (2026-12-25 E2E, D5).
+    is_fx_answer = _answer_mentions(answer, "exchange rate")
+    if _mentions_fx(query_text) and not is_fx_answer:
+        parts.append(
+            "The GBP/USD exchange rate is not in this answer. Ask about it separately."
+        )
+    elif is_fx_answer and (
+        _mentions_treasury(query_text) or _mentions_gilt(query_text)
+        or _mentions_yield_curve(query_text)
+    ):
+        parts.append(
+            "Only the GBP/USD exchange rate is in this answer. Ask about the yields "
+            "separately."
+        )
     return tuple(parts)
 
 
@@ -5110,6 +5186,10 @@ async def _dispatch_answer(
         # The same, about one share's closing price: the share is resolved
         # to exactly one listing first, or the user is asked which.
         answer = equity_answer
+    elif (relationship := untested_relationship(query_text)) is not None:
+        # A cause or association over a date range, about no one series it
+        # can test: say why, never show today's figures instead (D3).
+        answer = _untested_relationship_reply(relationship)
     elif (historical_cutoff := _mentioned_historical_cutoff(query_text)) is not None:
         # Checked before every other keyword branch: a historical question
         # ("what did Talvrin know on 15 September 2026?") can still mention
@@ -5835,6 +5915,21 @@ async def _hypothesis_reply(
         ),
         allowed_output_type=AllowedOutputType.CALCULATION_RESULT,
         evidence_bundle_id=bundle.id,
+    )
+
+
+def _untested_relationship_reply(reason: str) -> ResearchAnswer:
+    return ResearchAnswer(
+        text=(
+            f"Inconclusive. {reason} To see how one series moved, name it and the dates, "
+            'for example: "Did the 10-year gilt yield rise from 1 December 2026 to '
+            '17 December 2026?"'
+        ),
+        facts=None,
+        citations=[],
+        note=None,
+        allowed_output_type=AllowedOutputType.NEUTRAL_EDUCATION,
+        evidence_bundle_id=None,
     )
 
 

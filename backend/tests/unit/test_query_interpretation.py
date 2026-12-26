@@ -44,8 +44,13 @@ def test_follow_ups_are_recognised_and_standalone_questions_are_not() -> None:
         assert looks_like_follow_up(message), message
     for message in ("what is the latest closing price of AAPL",
                     "show the UK yield curve today",
-                    "how is accrued interest calculated for gilts"):
+                    "how is accrued interest calculated for gilts",
+                    # A threshold, not a back-reference (2026-12-25 E2E).
+                    "Did AAPL close above 340 every day from 1 December 2026 to "
+                    "24 December 2026?",
+                    "Did the 10-year gilt yield stay above 4.5% from 1 May to 5 May 2026?"):
         assert not looks_like_follow_up(message), message
+    assert looks_like_follow_up("what is the duration of the gilt above")
 
 
 def test_history_is_trimmed_to_recent_readable_turns() -> None:

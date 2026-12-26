@@ -279,6 +279,7 @@ async def test_the_treasury_answer_is_in_dollars_and_labelled_conditional(
     assert answer.note is not None and "not a forecast" in answer.note
     assert "treasury_yield_shock_v1" in answer.citations[0].label
     assert "FedInvest" in (answer.citations[0].meta or "")
+    assert evidence_service.is_scenario_or_hypothesis_answer(answer)  # never reworded
     assert answer.evidence_bundle_id is not None
     assert await evidence_service.bundles_permitting(
         db_session, bundle_ids=[answer.evidence_bundle_id], action="display"

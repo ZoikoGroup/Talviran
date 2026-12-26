@@ -335,13 +335,28 @@ async def resolve_account_entitlement(
     )
 
 
+_QUOTA_REACHED = {
+    "verified_research_runs_per_month": (
+        "You have used all {limit} research questions your plan includes this month."
+    ),
+    "active_monitoring_rules": (
+        "You have {current} active monitoring rules; your plan allows {limit}."
+    ),
+    "watchlists": "You have {current} watchlists; your plan allows {limit}.",
+}
+
+
 class QuotaExceededError(Exception):
     """Raised when an operation exceeds the account's plan entitlement quotas."""
 
     def __init__(self, quota_key: str, current: int, limit: int | str):
+        # Shown to the user as is (the chat prints it in place of an answer),
+        # so it never names the internal quota key (2026-12-25 E2E).
+        reached = _QUOTA_REACHED.get(
+            quota_key, "You have reached your plan's limit of {limit} for this."
+        )
         super().__init__(
-            f"Quota exceeded for '{quota_key}': current usage is {current}, limit is {limit}. "
-            "Please upgrade your commercial plan to increase capacity."
+            reached.format(current=current, limit=limit) + " Upgrade your plan to increase it."
         )
         self.quota_key = quota_key
         self.current = current
