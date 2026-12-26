@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, ArrowLeft, Bookmark, ExternalLink, GitBranch, Loader2, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, Bookmark, ExternalLink, FileDown, GitBranch, Loader2, Trash2 } from 'lucide-react'
+import { toast } from 'sonner'
 import {
   ApiError,
   deleteSavedResearch,
+  exportSavedResearch,
   getSavedResearch,
   listSavedResearch,
   updateSavedResearchView,
@@ -11,6 +13,9 @@ import {
   type SavedResearchView,
 } from '@/lib/api'
 import { cn } from '@/lib/utils'
+import { useEntitlement } from '@/context/EntitlementContext'
+import { buildDossierHtml, openPrintableDossier, sha256Hex } from '@/lib/dossier'
+import { parseStoredAnswer } from '@/lib/storedMessage'
 import Message from './Message'
 
 const PANELS: { id: SavedResearchView['panel']; label: string }[] = [
@@ -45,6 +50,8 @@ export default function SavedResearchPage({ onBack, onOpenChat }: Props) {
   const [loadingDetail, setLoadingDetail] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [confirmRemove, setConfirmRemove] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const { checkLimit } = useEntitlement()
   const headingRef = useRef<HTMLHeadingElement>(null)
 
   useEffect(() => {
@@ -92,6 +99,66 @@ export default function SavedResearchPage({ onBack, onOpenChat }: Props) {
       }
       setDetail(previous)
       setNotice(errorText(err, "Couldn't save that view. Please try again."))
+    }
+  }
+
+  /** Prints the saved item exactly at the version on screen: the server
+   * rechecks rights now and returns that one version, and the dossier is
+   * built from what it returned - never from the copy on screen. */
+  const exportDossier = async () => {
+    if (!detail || exporting) return
+    const quota = checkLimit('evidence_dossier_exports_per_month')
+    if (quota.isExceeded) {
+      setNotice(`Export limit reached (${quota.current} / ${quota.max}). Upgrade your plan to export more dossiers.`)
+      return
+    }
+    // The window opens after the server answers; where a pop-up blocker
+    // refuses that, openPrintableDossier prints from a hidden iframe.
+    setExporting(true)
+    setNotice(null)
+    try {
+      const snapshot = await exportSavedResearch(detail.id, detail.version)
+      const parsed = parseStoredAnswer(snapshot.answer)
+      const correction = snapshot.correction
+        ? [
+            snapshot.correction.label,
+            snapshot.correction.oldValue && snapshot.correction.newValue
+              ? `was ${snapshot.correction.oldValue}, now ${snapshot.correction.newValue}`
+              : null,
+            snapshot.correction.explanation,
+          ]
+            .filter(Boolean)
+            .join(' - ')
+        : null
+      const html = buildDossierHtml({
+        findings: parsed.findings,
+        subject: parsed.facts?.title ?? null,
+        model: null,
+        facts: parsed.facts,
+        citations: parsed.citations,
+        note: parsed.note,
+        evidenceBundleId: snapshot.evidenceBundleId,
+        contentSha256: await sha256Hex(parsed.findings),
+        exportedAt: snapshot.exportedAt,
+        saved: { version: snapshot.version, answeredAt: snapshot.answeredAt, question: snapshot.question },
+        correction,
+      })
+      if (openPrintableDossier(html)) {
+        toast.success('Dossier opened for printing')
+      } else {
+        setNotice('Pop-up blocked. Please allow pop-ups for Talvrin to export dossiers.')
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 412) {
+        await open(
+          detail.id,
+          'This saved research changed while you were exporting it, so nothing was exported. The latest version is shown - export again to print it.'
+        )
+        return
+      }
+      setNotice(errorText(err, "Couldn't export this saved research. Please try again."))
+    } finally {
+      setExporting(false)
     }
   }
 
@@ -236,6 +303,22 @@ export default function SavedResearchPage({ onBack, onOpenChat }: Props) {
                 </button>
               ))}
             </div>
+            {detail.displayable && (
+              <button
+                type="button"
+                onClick={exportDossier}
+                disabled={exporting}
+                title="Print this saved answer, its facts and its sources, exactly as saved"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-2.5 py-1 text-[12px] text-primary hover:bg-primary/15 disabled:opacity-60"
+              >
+                {exporting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                {exporting ? 'Exporting...' : 'Export (PDF)'}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onOpenChat(detail.conversationId)}
@@ -267,6 +350,7 @@ export default function SavedResearchPage({ onBack, onOpenChat }: Props) {
                 correction={detail.correction}
                 question={detail.question ?? undefined}
                 panel={detail.view.panel}
+                exportable={false}
               />
             ) : (
               <p className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-[13px]">

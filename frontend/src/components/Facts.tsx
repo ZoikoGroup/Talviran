@@ -14,8 +14,15 @@ import {
 import { ResponsiveContainer, AreaChart, Area, BarChart, Bar, PieChart, Pie, Cell, LineChart, Line, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts'
 import { cn } from '@/lib/utils'
 import type { FactTable } from '@/data/mockReply'
+import { factsCsv } from '@/lib/csv'
 
-export default function Facts({ title, rows }: FactTable) {
+interface FactsProps extends FactTable {
+  /** Asks the server, at the moment of download, whether every source behind
+   * the answer allows export. No CSV is offered without it. */
+  checkExport?: () => Promise<{ permitted: boolean; reason: string | null }>
+}
+
+export default function Facts({ title, rows, checkExport }: FactsProps) {
   const isChartable =
     rows.length >= 3 &&
     rows.every(([_, v]) => !isNaN(parseFloat(v.replace(/[%$,]/g, ''))))
@@ -23,8 +30,19 @@ export default function Facts({ title, rows }: FactTable) {
   const [view, setView] = useState<'table' | 'chart'>(isChartable ? 'chart' : 'table')
   const [chartType, setChartType] = useState<'area' | 'bar' | 'pie' | 'line' | 'radar'>('area')
 
-  const handleDownloadCSV = () => {
-    const csvContent = rows.map(([k, v]) => `"${k}","${v}"`).join('\n')
+  const handleDownloadCSV = async () => {
+    if (!checkExport) return
+    try {
+      const permission = await checkExport()
+      if (!permission.permitted) {
+        toast.error(permission.reason ?? 'This answer cannot be exported.')
+        return
+      }
+    } catch {
+      toast.error("Couldn't check whether this data may be exported. Please try again.")
+      return
+    }
+    const csvContent = factsCsv(rows)
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
@@ -93,6 +111,7 @@ export default function Facts({ title, rows }: FactTable) {
             <HelpCircle className="h-3 w-3 text-primary" />
             <span>Fact Rules</span>
           </Link>
+          {checkExport && (
           <button
             onClick={handleDownloadCSV}
             className="flex items-center gap-1.5 rounded px-2 py-1 text-[10px] font-semibold transition-all duration-200 hover:bg-secondary hover:text-foreground active:scale-95"
@@ -101,6 +120,7 @@ export default function Facts({ title, rows }: FactTable) {
             <Download className="h-3 w-3" />
             CSV
           </button>
+          )}
         </div>
       </div>
       

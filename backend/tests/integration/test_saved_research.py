@@ -16,9 +16,10 @@ from __future__ import annotations
 import uuid
 
 from httpx import AsyncClient
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.audit.models import EventLog
 from app.modules.evidence.service import WITHHELD_FROM_DISPLAY
 from app.modules.rights.models import RightsGrant, RightsProfile
 from tests.integration.test_research_endpoint import (
@@ -238,3 +239,151 @@ async def test_a_view_holds_only_known_settings(
         item_id = (await client.post(_SAVED, json={"message_id": message_id})).json()["id"]
         assert (await client.delete(f"{_SAVED}/{item_id}")).status_code == 204
         assert (await client.get(f"{_SAVED}/{item_id}")).status_code == 404
+
+
+async def _allow_export(db_session: AsyncSession) -> None:
+    """The DMO fixture grants display only; these tests need its data to be
+    exportable too, as the open-licence DMO data is in production."""
+    profile_id = (
+        await db_session.execute(
+            select(RightsProfile.id).where(RightsProfile.code == "uk-dmo.gilts")
+        )
+    ).scalar_one()
+    db_session.add(
+        RightsGrant(rights_profile_id=profile_id, action="export", permission_state="ALLOW")
+    )
+    await db_session.commit()
+
+
+async def _deny(db_session: AsyncSession, action: str) -> None:
+    """The DMO source withdraws `action` for its data."""
+    await db_session.execute(
+        update(RightsGrant)
+        .where(
+            RightsGrant.action == action,
+            RightsGrant.rights_profile_id.in_(
+                RightsProfile.__table__.select()
+                .with_only_columns(RightsProfile.id)
+                .where(RightsProfile.code == "uk-dmo.gilts")
+                .scalar_subquery()
+            ),
+        )
+        .values(permission_state="DENY")
+    )
+    await db_session.commit()
+
+
+async def test_an_export_is_exactly_the_version_being_viewed(
+    make_client: ClientFactory, db_session: AsyncSession  # noqa: F811
+) -> None:
+    """V38: the export is one saved version, its text, facts and citations
+    all from the one stored answer, never kept by a cache."""
+    await _setup(db_session)
+    await _allow_export(db_session)
+    async with make_client() as client:
+        await _signed_in(client)
+        chat_id = await _new_chat(client)
+        message_id, stored = await _answer(client, chat_id)
+        evidence = (await client.get(f"/api/v1/research/{message_id}/evidence")).json()
+        item = (await client.post(_SAVED, json={"message_id": message_id})).json()
+
+        # Without naming a version there is nothing to bind the export to.
+        assert (await client.get(f"{_SAVED}/{item['id']}/export")).status_code == 412
+
+        exported = await client.get(f"{_SAVED}/{item['id']}/export", headers={"If-Match": '"1"'})
+        assert exported.status_code == 200, exported.text
+        assert exported.headers["Cache-Control"] == "no-store"
+        assert exported.headers["ETag"] == '"1"'
+        body = exported.json()
+        assert body["answer"] == stored and body["version"] == 1
+        assert body["message_id"] == message_id
+        assert body["evidence_bundle_id"] == evidence["evidence_bundle_id"] is not None
+        assert body["exported_at"]
+
+
+async def test_a_version_change_during_export_exports_nothing(
+    make_client: ClientFactory, db_session: AsyncSession  # noqa: F811
+) -> None:
+    """The view changes (another tab) after the user opened version 1: the
+    export of version 1 is refused with the current version, and nothing of
+    either version is sent; exporting the current version then works."""
+    await _setup(db_session)
+    await _allow_export(db_session)
+    async with make_client() as client:
+        await _signed_in(client)
+        chat_id = await _new_chat(client)
+        message_id, stored = await _answer(client, chat_id)
+        item_id = (await client.post(_SAVED, json={"message_id": message_id})).json()["id"]
+        changed = await client.put(
+            f"{_SAVED}/{item_id}/view", json={"panel": "facts"}, headers={"If-Match": '"1"'}
+        )
+        assert changed.status_code == 200
+
+        stale = await client.get(f"{_SAVED}/{item_id}/export", headers={"If-Match": '"1"'})
+        assert stale.status_code == 412
+        assert stale.json()["error"]["details"]["current_version"] == 2
+        assert stored not in stale.text and "answer" not in stale.json()
+
+        current = await client.get(f"{_SAVED}/{item_id}/export", headers={"If-Match": '"2"'})
+        assert current.status_code == 200
+        assert current.json()["view"]["panel"] == "facts" and current.json()["version"] == 2
+
+
+async def test_an_export_rechecks_rights_at_that_moment(
+    make_client: ClientFactory, db_session: AsyncSession  # noqa: F811
+) -> None:
+    """The source withdraws export after the answer was saved (and after an
+    export that was allowed): the next export is refused, carries none of
+    the answer, and the denial is audited. Withdrawn display refuses too."""
+    await _setup(db_session)
+    await _allow_export(db_session)
+    async with make_client() as client:
+        await _signed_in(client)
+        chat_id = await _new_chat(client)
+        message_id, stored = await _answer(client, chat_id)
+        item_id = (await client.post(_SAVED, json={"message_id": message_id})).json()["id"]
+        url = f"{_SAVED}/{item_id}/export"
+        assert (await client.get(url, headers={"If-Match": '"1"'})).status_code == 200
+
+        await _deny(db_session, "export")
+        denied = await client.get(url, headers={"If-Match": '"1"'})
+        assert denied.status_code == 403
+        assert denied.json()["error"]["code"] == "RIGHTS_RESTRICTED"
+        assert stored not in denied.text
+        events = (
+            await db_session.execute(
+                select(EventLog.event_type).where(EventLog.subject_id == item_id)
+            )
+        ).scalars().all()
+        assert sorted(events) == ["research.saved_export_denied", "research.saved_exported"]
+
+
+async def test_an_export_needs_display_rights_too(
+    make_client: ClientFactory, db_session: AsyncSession  # noqa: F811
+) -> None:
+    await _setup(db_session)
+    await _allow_export(db_session)
+    async with make_client() as client:
+        await _signed_in(client)
+        chat_id = await _new_chat(client)
+        message_id, stored = await _answer(client, chat_id)
+        item_id = (await client.post(_SAVED, json={"message_id": message_id})).json()["id"]
+        await _deny(db_session, "display")
+        denied = await client.get(f"{_SAVED}/{item_id}/export", headers={"If-Match": '"1"'})
+        assert denied.status_code == 403 and stored not in denied.text
+
+
+async def test_another_account_cannot_export(
+    make_client: ClientFactory, db_session: AsyncSession  # noqa: F811
+) -> None:
+    await _setup(db_session)
+    await _allow_export(db_session)
+    async with make_client() as owner:
+        await _signed_in(owner)
+        chat_id = await _new_chat(owner)
+        message_id, _ = await _answer(owner, chat_id)
+        item_id = (await owner.post(_SAVED, json={"message_id": message_id})).json()["id"]
+    async with make_client() as other:
+        await _signed_in(other)
+        got = await other.get(f"{_SAVED}/{item_id}/export", headers={"If-Match": '"1"'})
+        assert got.status_code == 404

@@ -12,7 +12,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { ApiError, getExportPermission, getResearchEvidence, saveResearch, type EvidenceItem } from '@/lib/api'
-import { buildDossierHtml, sha256Hex } from '@/lib/dossier'
+import { buildDossierHtml, openPrintableDossier, sha256Hex } from '@/lib/dossier'
 import { scenarioTarget } from '@/lib/scenario'
 import ScenarioEditor from './ScenarioEditor'
 import HypothesisView from './HypothesisView'
@@ -294,6 +294,9 @@ interface MessageProps extends ChatMessage {
   /** A saved view's panel (plan item 2.6): the whole answer, or only its
    * facts table or only its evidence. */
   panel?: 'answer' | 'facts' | 'evidence'
+  /** Offers its own dossier export. Off on the Saved research page, whose
+   * export is bound to the saved version instead (V38). */
+  exportable?: boolean
 }
 
 export default function Message({
@@ -312,6 +315,7 @@ export default function Message({
   askDisabled = false,
   saveable = false,
   panel = 'answer',
+  exportable = true,
 }: MessageProps) {
   const { checkLimit } = useEntitlement()
   const [copied, setCopied] = useState(false)
@@ -469,40 +473,10 @@ export default function Message({
         return
       }
       const html = await generateDossierHtml()
-      const printWindow = window.open('', '_blank')
-
-      if (printWindow) {
-        printWindow.document.open()
-        printWindow.document.write(html)
-        printWindow.document.close()
+      if (openPrintableDossier(html)) {
         toast.success('Dossier opened for printing')
       } else {
-        // Fallback: If popup was blocked by browser policy (Safari/Firefox/iOS), use hidden sandboxed iframe
-        const iframe = document.createElement('iframe')
-        iframe.style.position = 'fixed'
-        iframe.style.right = '0'
-        iframe.style.bottom = '0'
-        iframe.style.width = '0'
-        iframe.style.height = '0'
-        iframe.style.border = '0'
-        document.body.appendChild(iframe)
-
-        const doc = iframe.contentWindow?.document || iframe.contentDocument
-        if (doc && iframe.contentWindow) {
-          doc.open()
-          doc.write(html)
-          doc.close()
-          setTimeout(() => {
-            iframe.contentWindow?.focus()
-            iframe.contentWindow?.print()
-            setTimeout(() => {
-              document.body.removeChild(iframe)
-            }, 1000)
-          }, 300)
-          toast.success('Dossier opened for printing')
-        } else {
-          toast.error('Pop-up blocked. Please allow pop-ups for Talvrin to export PDF dossiers.')
-        }
+        toast.error('Pop-up blocked. Please allow pop-ups for Talvrin to export PDF dossiers.')
       }
     } catch (e) {
       console.error('Failed to export PDF dossier', e)
@@ -556,7 +530,7 @@ export default function Message({
               <span>{copied ? 'Copied' : 'Copy'}</span>
             </button>
 
-            {hasEvidence && (
+            {hasEvidence && exportable && (
             <button
               onClick={handleExportPDF}
               disabled={isExporting}
@@ -632,7 +606,10 @@ export default function Message({
               <HypothesisView view={hypothesis} messageId={messageId} />
             ) : (
               <Suspense fallback={<div className="mt-3.5 h-[280px] animate-pulse rounded-xl bg-secondary/30" />}>
-                <Facts {...parsedFacts} />
+                <Facts
+                  {...parsedFacts}
+                  checkExport={exportable && messageId ? () => getExportPermission(messageId) : undefined}
+                />
               </Suspense>
             )
           })()}

@@ -1778,6 +1778,34 @@ export const updateSavedResearchView = (
     headers: { 'If-Match': `"${version}"` },
   }).then(toSavedResearchDetail)
 
+export interface SavedResearchExport extends SavedResearchDetail {
+  /** The evidence bundle behind the answer; null when it cites none. */
+  evidenceBundleId: string | null
+  /** When the server authorized this export (ISO-8601 UTC). */
+  exportedAt: string
+}
+
+interface SavedResearchExportWire extends SavedResearchDetailWire {
+  evidence_bundle_id: string | null
+  exported_at: string
+}
+
+/**
+ * Everything an export of one saved item prints, bound to `version` - the
+ * version on screen (V38). Rights are rechecked by the server now. Throws
+ * ApiError 412 if the item changed since (nothing is exported; reopen and
+ * export again) and 403 if a source no longer allows export. Never cached.
+ */
+export const exportSavedResearch = (id: string, version: number): Promise<SavedResearchExport> =>
+  apiFetch<SavedResearchExportWire>(`/api/v1/research/saved/${encodeURIComponent(id)}/export`, {
+    cache: 'no-store',
+    headers: { 'If-Match': `"${version}"` },
+  }).then((w) => ({
+    ...toSavedResearchDetail(w),
+    evidenceBundleId: w.evidence_bundle_id,
+    exportedAt: w.exported_at,
+  }))
+
 export const deleteSavedResearch = (id: string): Promise<void> =>
   apiFetch<void>(`/api/v1/research/saved/${encodeURIComponent(id)}`, { method: 'DELETE' })
 

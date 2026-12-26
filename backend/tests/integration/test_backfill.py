@@ -32,6 +32,7 @@ from app.modules.market.pipeline.treasury_curve_ingest import (
 )
 from app.modules.rights.models import RightsGrant, RightsProfile
 from scripts import _connector_registry as registry
+from scripts.seed_dev import US_TREASURY_YIELD_CURVE_RIGHTS_PROFILE_CODE
 
 _FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
 _REAL_CLIENT = httpx.AsyncClient
@@ -55,7 +56,7 @@ def _serve(
     def client(*args: object, **kwargs: object) -> httpx.AsyncClient:
         return _REAL_CLIENT(transport=httpx.MockTransport(handler))
 
-    monkeypatch.setattr(registry.httpx, "AsyncClient", client)
+    monkeypatch.setattr(httpx, "AsyncClient", client)
     return requests
 
 
@@ -121,7 +122,7 @@ async def test_without_backfill_the_dev_path_still_takes_only_the_newest_date(
 async def test_a_us_curve_gap_is_filled_and_held_days_are_not_re_read(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    await _allow_store(db_session, registry.US_TREASURY_YIELD_CURVE_RIGHTS_PROFILE_CODE)
+    await _allow_store(db_session, US_TREASURY_YIELD_CURVE_RIGHTS_PROFILE_CODE)
     url = (
         "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml"
     )
