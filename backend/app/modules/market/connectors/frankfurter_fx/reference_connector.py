@@ -14,6 +14,7 @@ connector instances/acquisitions, the same reasoning the DMO connector
 uses for covering many gilts from one feed.
 """
 
+import datetime as dt
 import json
 from typing import Any
 
@@ -45,10 +46,12 @@ class FrankfurterFxConnector:
         *,
         base_currency: str,
         quote_currencies: tuple[str, ...],
+        start: dt.date | None = None,
     ) -> None:
         self._client = client
         self._base_currency = base_currency
         self._quote_currencies = quote_currencies
+        self._start = start
 
     async def discover(self) -> DatasetDescriptor:
         return DatasetDescriptor(
@@ -64,6 +67,7 @@ class FrankfurterFxConnector:
             self._client,
             base_currency=self._base_currency,
             quote_currencies=self._quote_currencies,
+            start=self._start,
         )
         return AcquiredPayload(
             raw_bytes=response.content,

@@ -36,10 +36,15 @@ def _format_date(date: dt.date) -> str:
 
 
 async def fetch_gbp_usd_spot_rates(
-    client: httpx.AsyncClient, *, now: dt.datetime | None = None
+    client: httpx.AsyncClient,
+    *,
+    now: dt.datetime | None = None,
+    lookback_days: int = _LOOKBACK_DAYS,
 ) -> httpx.Response:
+    """lookback_days: the worker passes its back-fill window (92 days,
+    checked live 2026-12-25: one CSV of 64 rates)."""
     today = (now or dt.datetime.now(dt.UTC)).date()
-    date_from = today - dt.timedelta(days=_LOOKBACK_DAYS)
+    date_from = today - dt.timedelta(days=lookback_days)
     return await client.get(
         _IADB_CSV_URL,
         params={

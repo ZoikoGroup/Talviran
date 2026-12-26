@@ -43,10 +43,31 @@ class RecordIssue:
     reason: str
 
 
-def extract_nominal_workbook_bytes(zip_bytes: bytes) -> bytes | RecordIssue:
+#: The archive's newest span ("GLC Nominal daily data_2025 to present.xlsx");
+#: same sheets and layout as the current-month workbook.
+ARCHIVE_WORKBOOK_PREFIX = "GLC Nominal daily data_"
+ARCHIVE_WORKBOOK_SUFFIX = " to present.xlsx"
+
+
+def extract_nominal_workbook_bytes(
+    zip_bytes: bytes, *, archive: bool = False
+) -> bytes | RecordIssue:
+    """The current-month workbook, or with archive=True the archive's one
+    workbook that runs "to present" - never a guess between several."""
     try:
-        with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
-            return archive.read(NOMINAL_WORKBOOK_NAME)
+        with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zipped:
+            if not archive:
+                return zipped.read(NOMINAL_WORKBOOK_NAME)
+            names = [
+                n for n in zipped.namelist()
+                if n.startswith(ARCHIVE_WORKBOOK_PREFIX) and n.endswith(ARCHIVE_WORKBOOK_SUFFIX)
+            ]
+            if len(names) != 1:
+                return RecordIssue(
+                    context="archive",
+                    reason=f"expected one '...{ARCHIVE_WORKBOOK_SUFFIX}' workbook, found {names}",
+                )
+            return zipped.read(names[0])
     except zipfile.BadZipFile as exc:
         return RecordIssue(context="archive", reason=f"not a valid zip archive: {exc}")
     except KeyError:

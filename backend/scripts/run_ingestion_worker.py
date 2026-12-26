@@ -14,9 +14,12 @@ One run does three things, in order:
    Twelve Data, US Treasury end-of-day prices from FedInvest, and UK/US
    GDP and CPI from DBnomics. Each source runs in
    its own session, so one failing (an HTTP error, a quarantined payload,
-   an unexpected exception) never stops the others. Curves re-ingest their
-   last CURVE_RECENT_DATES published days, so a missed run leaves no hole
-   in the history; re-ingesting a day already held is a NO_CHANGE.
+   an unexpected exception) never stops the others. Each source re-ingests
+   its newest few days and back-fills every day of the last
+   backfill.BACKFILL_DAYS (two years for monthly/yearly macro series) that
+   Talvrin holds no value for, so an outage leaves no hole once the worker
+   runs again (market/backfill.py). Until 2026-12-25 only the newest 5
+   curve dates were taken, and longer outages stayed holes for good.
 2. Prices bonds against their curve's newest date, through the
    calculation job queue (never compute_and_persist_* directly): every
    onboarded, unmatured bond its spec can price (conventional gilts;
@@ -97,6 +100,7 @@ from app.modules.calculation.pipeline.treasury_risk_metrics_pricing import (
     METRIC_TREASURY_RISK_METRICS,
     TreasuryRiskMetricsSkipped,
 )
+from app.modules.market import backfill
 from app.modules.market.freshness import DEFAULT_PROFILES
 from app.modules.market.models import AcceptedFact
 from app.modules.market.pipeline.curve_ingest import (
@@ -153,9 +157,19 @@ UK_US_MACRO_SERIES: tuple[tuple[str, str, str, str], ...] = tuple(
     if series[0] == "ONS" or series[2].endswith(("-GBR", "-USA"))
 )
 
-#: A week of business days. The BoE workbook only holds the current month,
-#: so a longer outage can't be back-filled from it anyway.
-CURVE_RECENT_DATES = 5
+#: Newest curve dates re-ingested every run (missed older ones are
+#: back-filled separately, see market/backfill.py).
+CURVE_RECENT_DATES = backfill.RECENT_DATES
+
+
+def _since() -> dt.date:
+    return backfill.backfill_since(dt.datetime.now(dt.UTC).date())
+
+
+def _macro_since() -> dt.date:
+    return backfill.backfill_since(
+        dt.datetime.now(dt.UTC).date(), backfill.MACRO_BACKFILL_DAYS
+    )
 
 # 10 years: published whenever either curve is published at all, so its
 # newest date is the curve's newest date (the same anchor
@@ -175,23 +189,40 @@ class SourceStep:
 
 SOURCE_STEPS: tuple[SourceStep, ...] = (
     SourceStep(
-        "BoE gilt curve", lambda s: ingest_boe_curve_live(s, recent_dates=CURVE_RECENT_DATES)
+        "BoE gilt curve",
+        lambda s: ingest_boe_curve_live(
+            s, recent_dates=CURVE_RECENT_DATES, backfill_since=_since()
+        ),
     ),
     SourceStep(
         "US Treasury curve",
-        lambda s: ingest_treasury_curve_pilot(s, recent_dates=CURVE_RECENT_DATES),
+        lambda s: ingest_treasury_curve_pilot(
+            s, recent_dates=CURVE_RECENT_DATES, backfill_since=_since()
+        ),
     ),
-    SourceStep("Frankfurter FX", lambda s: ingest_fx_pilot(s, queries=UK_US_FX_QUERIES)),
-    SourceStep("BoE FX", ingest_boe_fx_pilot),
-    SourceStep("Twelve Data equities", ingest_equity_pilot),
-    SourceStep("US Treasury prices", ingest_treasury_prices_live),
+    SourceStep(
+        "Frankfurter FX",
+        lambda s: ingest_fx_pilot(s, queries=UK_US_FX_QUERIES, backfill_since=_since()),
+    ),
+    SourceStep("BoE FX", lambda s: ingest_boe_fx_pilot(s, backfill_since=_since())),
+    SourceStep(
+        "Twelve Data equities", lambda s: ingest_equity_pilot(s, backfill_since=_since())
+    ),
+    # After the US Treasury curve: its held dates are the days FedInvest
+    # should have prices for.
+    SourceStep(
+        "US Treasury prices",
+        lambda s: ingest_treasury_prices_live(s, backfill_since=_since()),
+    ),
     # World Bank annual GDP and CPI: new values arrive about twice a year,
     # and DBnomics times out and rate-limits (HTTP 429) often enough that
     # paging on it would be noise - seen on this worker's first live run,
     # 2026-12-05.
     SourceStep(
         "DBnomics macro",
-        lambda s: ingest_macro_pilot(s, series=UK_US_MACRO_SERIES),
+        lambda s: ingest_macro_pilot(
+            s, series=UK_US_MACRO_SERIES, backfill_since=_macro_since()
+        ),
         pages=False,
     ),
     # The two UK DMO PDFs chat's document answers search. Re-fetched every

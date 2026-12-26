@@ -41,9 +41,19 @@ class TwelveDataEquityConnector:
     dataset_code = DATASET_CODE
 
     def __init__(
-        self, client: httpx.AsyncClient, *, symbol: str, exchange: str, api_key: str
+        self,
+        client: httpx.AsyncClient,
+        *,
+        symbol: str,
+        exchange: str,
+        api_key: str,
+        outputsize: int = 1,
     ) -> None:
+        """outputsize: closes returned, newest first. Twelve Data charges one
+        API credit per request whatever its size, so the worker asks for
+        enough days to back-fill an outage (market/backfill.py)."""
         self._client = client
+        self._outputsize = outputsize
         self._symbol = symbol
         self._exchange = exchange
         self._api_key = api_key
@@ -59,7 +69,11 @@ class TwelveDataEquityConnector:
 
     async def acquire(self) -> AcquiredPayload:
         response = await fetch_daily_series(
-            self._client, symbol=self._symbol, exchange=self._exchange, api_key=self._api_key
+            self._client,
+            symbol=self._symbol,
+            exchange=self._exchange,
+            api_key=self._api_key,
+            outputsize=self._outputsize,
         )
         return AcquiredPayload(
             raw_bytes=response.content,

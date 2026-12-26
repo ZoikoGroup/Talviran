@@ -15,13 +15,19 @@ RATES_URL = "https://api.frankfurter.dev/v2/rates"
 
 
 async def fetch_rates(
-    client: httpx.AsyncClient, *, base_currency: str, quote_currencies: tuple[str, ...]
+    client: httpx.AsyncClient,
+    *,
+    base_currency: str,
+    quote_currencies: tuple[str, ...],
+    start: dt.date | None = None,
 ) -> httpx.Response:
-    return await client.get(
-        RATES_URL,
-        params={"base": base_currency, "quotes": ",".join(quote_currencies)},
-        timeout=30.0,
-    )
+    """The latest rates, or with `start` every rate from then to today -
+    the same list of {date, base, quote, rate} rows (checked live
+    2026-12-25), used to back-fill missed days."""
+    params = {"base": base_currency, "quotes": ",".join(quote_currencies)}
+    if start is not None:
+        params |= {"from": start.isoformat(), "to": now_utc().date().isoformat()}
+    return await client.get(RATES_URL, params=params, timeout=30.0)
 
 
 def now_utc() -> dt.datetime:

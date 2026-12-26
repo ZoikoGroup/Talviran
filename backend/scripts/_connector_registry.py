@@ -22,14 +22,17 @@ import asyncio
 import datetime as dt
 import hashlib
 import uuid
-from collections.abc import Iterable
+from collections import defaultdict
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.modules.market import backfill
 from app.modules.market.connectors.base import AcquiredPayload, Quarantined, validate_and_parse
 from app.modules.market.connectors.boe_fx.reference_connector import BoEFxConnector
 from app.modules.market.connectors.boe_yield_curve.mapping import (
@@ -66,17 +69,28 @@ from app.modules.market.connectors.twelve_data_equity.reference_connector import
 )
 from app.modules.market.models import Dataset, Source, SourceArtifact
 from app.modules.market.pipeline.curve_ingest import (
+    METRIC_UK_GILT_NOMINAL_SPOT_CURVE,
     CurveIngestSkipped,
+    curve_point_subject_id,
     ingest_curve_point_candidate,
 )
 from app.modules.market.pipeline.equity_ingest import (
+    ALIAS_TYPE_TICKER,
+    METRIC_EQUITY_EOD_PRICE,
     EquityIngestSkipped,
+    equity_alias_value,
     ingest_equity_eod_price_candidate,
 )
-from app.modules.market.pipeline.fx_ingest import FxIngestSkipped, ingest_fx_rate_candidate
+from app.modules.market.pipeline.fx_ingest import (
+    METRIC_FX_SPOT_RATE,
+    FxIngestSkipped,
+    fx_pair_subject_id,
+    ingest_fx_rate_candidate,
+)
 from app.modules.market.pipeline.macro_ingest import (
     MacroIngestSkipped,
     ingest_macro_observation_candidate,
+    macro_series_subject_id,
 )
 from app.modules.market.pipeline.reconciliation_policy import (
     MACRO_CPI_POLICY,
@@ -84,13 +98,17 @@ from app.modules.market.pipeline.reconciliation_policy import (
     ReconciliationPolicy,
 )
 from app.modules.market.pipeline.treasury_curve_ingest import (
+    METRIC_US_TREASURY_PAR_YIELD_CURVE,
     TreasuryCurveIngestSkipped,
     ingest_treasury_curve_point_candidate,
+    treasury_curve_point_subject_id,
 )
 from app.modules.market.pipeline.treasury_price_ingest import (
+    METRIC_TREASURY_EOD_PRICE,
     TreasuryPriceIngestSkipped,
     ingest_treasury_price_candidate,
 )
+from app.modules.reference.models import InstrumentAlias
 from app.modules.rights.models import RightsProfile
 from scripts.seed_dev import (
     BOE_FX_RIGHTS_PROFILE_CODE,
@@ -182,6 +200,54 @@ def most_recent_dates(dates: Iterable[dt.date], count: int) -> set[dt.date]:
     return set(sorted(set(dates))[-count:])
 
 
+async def _to_ingest[C](
+    session: AsyncSession,
+    candidates: list[C],
+    *,
+    since: dt.date,
+    metric_id: str,
+    subject_of: Callable[[C], uuid.UUID | None] | uuid.UUID | None,
+    date_of: Callable[[C], dt.date],
+) -> list[C]:
+    """The candidates a back-filling run ingests: per subject, the newest
+    few dates plus every date from `since` on that Talvrin holds no value
+    for (market/backfill.py). A subject Talvrin can't name (an equity not
+    onboarded) gets only its newest date, which the pipeline then skips."""
+    by_subject: dict[uuid.UUID | None, list[C]] = defaultdict(list)
+    for candidate in candidates:
+        subject = subject_of(candidate) if callable(subject_of) else subject_of
+        by_subject[subject].append(candidate)
+    kept: list[C] = []
+    for subject_id, items in by_subject.items():
+        dates = [date_of(c) for c in items]
+        if subject_id is None:
+            wanted = most_recent_dates(dates, 1)
+        else:
+            held = await backfill.held_value_dates(
+                session, metric_id=metric_id, since=since, subject_id=subject_id
+            )
+            wanted = backfill.dates_to_ingest(dates, held, since=since)
+        kept.extend(c for c in items if date_of(c) in wanted)
+    return kept
+
+
+def _filled(dates: Iterable[dt.date], newest: set[dt.date]) -> str:
+    """The back-filled dates of a run, for its log line."""
+    older = sorted(set(dates) - newest)
+    return f" (back-filled {len(older)} missed day(s): {older[0]} to {older[-1]})" if older else ""
+
+
+async def _ticker_instrument_id(session: AsyncSession, alias: str) -> uuid.UUID | None:
+    return (
+        await session.execute(
+            select(InstrumentAlias.instrument_id).where(
+                InstrumentAlias.alias_type == ALIAS_TYPE_TICKER,
+                InstrumentAlias.alias_value == alias,
+            )
+        )
+    ).scalar_one_or_none()
+
+
 async def _rights_profile_id(session: AsyncSession, code: str) -> uuid.UUID:
     profile = (
         await session.execute(select(RightsProfile).where(RightsProfile.code == code))
@@ -242,13 +308,18 @@ async def _seed_source_artifact(
 async def ingest_fx_pilot(
     session: AsyncSession,
     queries: tuple[tuple[str, tuple[str, ...]], ...] = FX_PILOT_QUERIES,
+    *,
+    backfill_since: dt.date | None = None,
 ) -> SourceRunReport:
+    """The latest rates, or with backfill_since every rate since then that
+    Talvrin does not hold yet, plus the newest few (market/backfill.py)."""
     report = SourceRunReport(source="Frankfurter FX")
     rights_id = await _rights_profile_id(session, FRANKFURTER_FX_RIGHTS_PROFILE_CODE)
     async with httpx.AsyncClient() as client:
         for base_currency, quotes in queries:
             connector = FrankfurterFxConnector(
-                client, base_currency=base_currency, quote_currencies=quotes
+                client, base_currency=base_currency, quote_currencies=quotes,
+                start=backfill_since,
             )
             try:
                 payload = await connector.acquire()
@@ -276,9 +347,14 @@ async def ingest_fx_pilot(
                 source_modified_at=payload.source_modified_at,
             )
             ingested = 0
-            for candidate in candidates_or_quarantine:
-                if not isinstance(candidate, FxRateCandidate):
-                    continue
+            rates = [c for c in candidates_or_quarantine if isinstance(c, FxRateCandidate)]
+            if backfill_since is not None:
+                rates = await _to_ingest(
+                    session, rates, since=backfill_since, metric_id=METRIC_FX_SPOT_RATE,
+                    subject_of=lambda c: fx_pair_subject_id(c.base_currency, c.quote_currency),
+                    date_of=lambda c: c.as_of,
+                )
+            for candidate in rates:
                 result = await ingest_fx_rate_candidate(
                     session,
                     candidate=candidate,
@@ -302,7 +378,9 @@ async def ingest_fx_pilot(
     return report
 
 
-async def ingest_boe_fx_pilot(session: AsyncSession) -> SourceRunReport:
+async def ingest_boe_fx_pilot(
+    session: AsyncSession, *, backfill_since: dt.date | None = None
+) -> SourceRunReport:
     """The second real FX_SPOT_RATE source (alongside frankfurter) - see
     reconciliation_policy.FX_SPOT_RATE_POLICY's own docstring. Ingests
     every day the feed returns (up to boe_fx.client._LOOKBACK_DAYS back),
@@ -312,7 +390,13 @@ async def ingest_boe_fx_pilot(session: AsyncSession) -> SourceRunReport:
     report = SourceRunReport(source="BoE FX")
     rights_id = await _rights_profile_id(session, BOE_FX_RIGHTS_PROFILE_CODE)
     async with httpx.AsyncClient() as client:
-        connector = BoEFxConnector(client)
+        connector = BoEFxConnector(
+            client,
+            lookback_days=(
+                None if backfill_since is None
+                else (dt.datetime.now(dt.UTC).date() - backfill_since).days
+            ),
+        )
         try:
             payload = await connector.acquire()
         except httpx.HTTPError as exc:
@@ -334,9 +418,14 @@ async def ingest_boe_fx_pilot(session: AsyncSession) -> SourceRunReport:
             raw_bytes=payload.raw_bytes,
             source_modified_at=payload.source_modified_at,
         )
-        for candidate in candidates_or_quarantine:
-            if not isinstance(candidate, FxRateCandidate):
-                continue
+        rates = [c for c in candidates_or_quarantine if isinstance(c, FxRateCandidate)]
+        if backfill_since is not None:
+            rates = await _to_ingest(
+                session, rates, since=backfill_since, metric_id=METRIC_FX_SPOT_RATE,
+                subject_of=lambda c: fx_pair_subject_id(c.base_currency, c.quote_currency),
+                date_of=lambda c: c.as_of,
+            )
+        for candidate in rates:
             result = await ingest_fx_rate_candidate(
                 session,
                 candidate=candidate,
@@ -359,7 +448,12 @@ async def ingest_boe_fx_pilot(session: AsyncSession) -> SourceRunReport:
 async def ingest_macro_pilot(
     session: AsyncSession,
     series: tuple[tuple[str, str, str, str], ...] = MACRO_PILOT_SERIES,
+    *,
+    backfill_since: dt.date | None = None,
 ) -> SourceRunReport:
+    """The latest period of each series, or with backfill_since also every
+    period since then that Talvrin does not hold (ONS CPI months missed in
+    an outage, 2026-12-25 E2E)."""
     report = SourceRunReport(source="DBnomics macro")
     rights_id = await _rights_profile_id(session, DBNOMICS_MACRO_RIGHTS_PROFILE_CODE)
     async with httpx.AsyncClient() as client:
@@ -392,6 +486,14 @@ async def ingest_macro_pilot(
             # series' full history, so picking the latest is this script's
             # job, same as it filters the BoE curve feed to its latest date.
             latest = max(observations, key=lambda c: c.period_start_day)
+            wanted = [latest]
+            if backfill_since is not None:
+                subject_id = macro_series_subject_id(provider_code, dataset_code, series_code)
+                wanted = await _to_ingest(
+                    session, observations, since=backfill_since, metric_id=metric_id,
+                    subject_of=subject_id,
+                    date_of=lambda c: c.period_start_day,
+                )
 
             artifact = await _seed_source_artifact(
                 session,
@@ -403,28 +505,41 @@ async def ingest_macro_pilot(
                 raw_bytes=payload.raw_bytes,
                 source_modified_at=payload.source_modified_at,
             )
-            result = await ingest_macro_observation_candidate(
-                session,
-                candidate=latest,
-                metric_id=metric_id,
-                policy=_MACRO_POLICIES[metric_id],
-                source_artifact_id=artifact.id,
-                source_code="dbnomics",
-                dataset_code=f"{provider_code}.{dataset_code}",
-                rights_profile_id=rights_id,
-                fetched_at=payload.fetched_at,
-            )
+            for observation in sorted(wanted, key=lambda c: c.period_start_day):
+                result = await ingest_macro_observation_candidate(
+                    session,
+                    candidate=observation,
+                    metric_id=metric_id,
+                    policy=_MACRO_POLICIES[metric_id],
+                    source_artifact_id=artifact.id,
+                    source_code="dbnomics",
+                    dataset_code=f"{provider_code}.{dataset_code}",
+                    rights_profile_id=rights_id,
+                    fetched_at=payload.fetched_at,
+                )
+                if isinstance(result, MacroIngestSkipped):
+                    report.skipped += 1
+                    print(
+                        f"DBnomics {series_code} {observation.period}: "
+                        f"skipped ({result.reason})."
+                    )
+                else:
+                    report.ingested += 1
+                    print(
+                        f"DBnomics {series_code}: ingested {observation.period} = "
+                        f"{observation.value}."
+                    )
             await session.commit()
-            if isinstance(result, MacroIngestSkipped):
-                report.skipped += 1
-                print(f"DBnomics {series_code}: skipped ({result.reason}).")
-            else:
-                report.ingested += 1
-                print(f"DBnomics {series_code}: ingested {latest.period} = {latest.value}.")
     return report
 
 
-async def ingest_equity_pilot(session: AsyncSession) -> SourceRunReport:
+#: Closes asked for when back-filling: about 92 days of trading days.
+EQUITY_BACKFILL_CLOSES = 70
+
+
+async def ingest_equity_pilot(
+    session: AsyncSession, *, backfill_since: dt.date | None = None
+) -> SourceRunReport:
     report = SourceRunReport(source="Twelve Data equities")
     settings = get_settings()
     if not settings.twelve_data_api_key:
@@ -439,6 +554,7 @@ async def ingest_equity_pilot(session: AsyncSession) -> SourceRunReport:
                 symbol=symbol,
                 exchange=exchange_code,
                 api_key=settings.twelve_data_api_key.get_secret_value(),
+                outputsize=1 if backfill_since is None else EQUITY_BACKFILL_CLOSES,
             )
             # A failed fetch still waits out the throttle below: it may have
             # counted against the per-minute limit all the same.
@@ -465,9 +581,21 @@ async def ingest_equity_pilot(session: AsyncSession) -> SourceRunReport:
                         source_modified_at=payload.source_modified_at,
                     )
                     ingested = 0
-                    for candidate in candidates_or_quarantine:
-                        if not isinstance(candidate, EquityEodPriceCandidate):
-                            continue
+                    closes = [
+                        c for c in candidates_or_quarantine
+                        if isinstance(c, EquityEodPriceCandidate)
+                    ]
+                    if backfill_since is not None:
+                        instrument_id = await _ticker_instrument_id(
+                            session, equity_alias_value(exchange_code, symbol)
+                        )
+                        closes = await _to_ingest(
+                            session, closes, since=backfill_since,
+                            metric_id=METRIC_EQUITY_EOD_PRICE,
+                            subject_of=instrument_id,
+                            date_of=lambda c: c.trade_date,
+                        )
+                    for candidate in closes:
                         result = await ingest_equity_eod_price_candidate(
                             session,
                             candidate=candidate,
@@ -492,40 +620,68 @@ async def ingest_equity_pilot(session: AsyncSession) -> SourceRunReport:
 
 
 async def ingest_treasury_curve_pilot(
-    session: AsyncSession, recent_dates: int = 1
+    session: AsyncSession, recent_dates: int = 1, *, backfill_since: dt.date | None = None
 ) -> SourceRunReport:
     """Ingests the latest `recent_dates` published dates' points (just the
     latest by default, the dev script's "one acquisition, pick the latest
     day" pattern) - never every day in the feed, which would mean
-    re-walking the whole year's history on every run.
+    re-walking the whole year's history on every run. With backfill_since
+    (the worker) it also ingests every date since then that Talvrin holds
+    no value for, reading last year's feed too when the window starts in
+    it (market/backfill.py).
     """
     report = SourceRunReport(source="US Treasury curve")
     rights_id = await _rights_profile_id(session, US_TREASURY_YIELD_CURVE_RIGHTS_PROFILE_CODE)
+    this_year = dt.datetime.now(dt.UTC).year
+    years = [this_year] if backfill_since is None else list(
+        range(min(backfill_since.year, this_year), this_year + 1)
+    )
+    feeds: list[tuple[AcquiredPayload, list[TreasuryCurvePointCandidate]]] = []
     async with httpx.AsyncClient() as client:
-        connector = TreasuryYieldCurveConnector(client)
-        try:
-            payload = await connector.acquire()
-        except httpx.HTTPError as exc:
-            report.problem(f"live fetch failed ({fetch_error(exc)}).")
-            return report
+        for year in years:
+            connector = TreasuryYieldCurveConnector(
+                client, year=None if year == this_year else year
+            )
+            # A failed year is reported and the other year still ingested.
+            try:
+                payload = await connector.acquire()
+            except httpx.HTTPError as exc:
+                label = "" if year == this_year else f"{year} "
+                report.problem(f"{label}live fetch failed ({fetch_error(exc)}).")
+                continue
+            candidates_or_quarantine = validate_and_parse(connector, payload)
+            if isinstance(candidates_or_quarantine, Quarantined):
+                label = "" if year == this_year else f"{year} "
+                report.problem(f"{label}quarantined ({candidates_or_quarantine.reasons}).")
+                continue
+            feeds.append((payload, [
+                c for c in candidates_or_quarantine if isinstance(c, TreasuryCurvePointCandidate)
+            ]))
 
-        candidates_or_quarantine = validate_and_parse(connector, payload)
-        if isinstance(candidates_or_quarantine, Quarantined):
-            report.problem(f"quarantined ({candidates_or_quarantine.reasons}).")
-            return report
+    all_dates = [p.curve_date for _, points in feeds for p in points]
+    if not all_dates:
+        # The feed is per calendar year, so it is legitimately empty in
+        # the first business days of January. Not a problem on its own:
+        # if it persists, the worker's freshness check alerts.
+        print("US Treasury curve: no points in the feed yet.")
+        return report
+    newest = most_recent_dates(all_dates, recent_dates)
+    wanted_dates = set(newest)
+    if backfill_since is not None:
+        held = await backfill.held_value_dates(
+            session,
+            metric_id=METRIC_US_TREASURY_PAR_YIELD_CURVE,
+            since=backfill_since,
+            subject_id=treasury_curve_point_subject_id("BC_10YEAR"),
+        )
+        wanted_dates |= backfill.dates_to_ingest(
+            all_dates, held, since=backfill_since, recent=recent_dates
+        )
 
-        points = [
-            c for c in candidates_or_quarantine if isinstance(c, TreasuryCurvePointCandidate)
-        ]
-        if not points:
-            # The feed is per calendar year, so it is legitimately empty in
-            # the first business days of January. Not a problem on its own:
-            # if it persists, the worker's freshness check alerts.
-            print("US Treasury curve: no points in the feed yet.")
-            return report
-        wanted_dates = most_recent_dates((p.curve_date for p in points), recent_dates)
+    for payload, points in feeds:
         wanted_points = [p for p in points if p.curve_date in wanted_dates]
-
+        if not wanted_points:
+            continue
         artifact = await _seed_source_artifact(
             session,
             source_code="treasury",
@@ -552,10 +708,10 @@ async def ingest_treasury_curve_pilot(
             else:
                 report.ingested += 1
         await session.commit()
-        print(
-            f"US Treasury curve: ingested {report.ingested} point(s) for "
-            f"{', '.join(d.isoformat() for d in sorted(wanted_dates))}."
-        )
+    print(
+        f"US Treasury curve: ingested {report.ingested} point(s) for "
+        f"{', '.join(d.isoformat() for d in sorted(newest))}{_filled(wanted_dates, newest)}."
+    )
     return report
 
 
@@ -573,11 +729,23 @@ def _previous_weekday(day: dt.date) -> dt.date:
     return day
 
 
-async def ingest_treasury_prices_live(session: AsyncSession) -> SourceRunReport:
+#: Missed FedInvest days fetched per run, newest first: each is its own
+#: TreasuryDirect page flow, so a long outage is filled over a few runs.
+FEDINVEST_BACKFILL_MAX_DATES = 10
+
+
+async def ingest_treasury_prices_live(
+    session: AsyncSession, *, backfill_since: dt.date | None = None
+) -> SourceRunReport:
     """US Treasury end-of-day prices from FedInvest, for the newest date that
     has them. Every marketable CUSIP is in the file; only onboarded ones are
     stored, the rest are counted as skipped (not a problem: Talvrin
-    onboards Notes, Bonds, TIPS and FRNs, not every Bill)."""
+    onboards Notes, Bonds, TIPS and FRNs, not every Bill).
+
+    With backfill_since (the worker), it also fetches older days with no
+    price held. Which days FedInvest should have is taken from the US
+    Treasury curve Talvrin holds (both are published on bond-market days;
+    the curve step runs first), so no calendar is guessed."""
     report = SourceRunReport(source="US Treasury prices (FedInvest)")
     rights_id = await _rights_profile_id(session, TREASURY_FEDINVEST_PRICES_RIGHTS_PROFILE_CODE)
     async with httpx.AsyncClient() as client:
@@ -626,25 +794,17 @@ async def ingest_treasury_prices_live(session: AsyncSession) -> SourceRunReport:
             raw_bytes=payload.raw_bytes,
             source_modified_at=payload.source_modified_at,
         )
-        for price in prices:
-            result = await ingest_treasury_price_candidate(
-                session,
-                candidate=price,
-                source_artifact_id=artifact.id,
-                source_code="fedinvest",
-                dataset_code=FEDINVEST_DATASET_CODE,
-                rights_profile_id=rights_id,
-                fetched_at=payload.fetched_at,
-            )
-            if isinstance(result, TreasuryPriceIngestSkipped):
-                report.skipped += 1
-            else:
-                report.ingested += 1
-        await session.commit()
+        await _ingest_fedinvest_prices(session, artifact.id, payload, prices, rights_id, report)
         print(
             f"US Treasury prices: {report.ingested} onboarded security price(s) for "
             f"{connector.price_date}, {report.skipped} not onboarded (skipped)."
         )
+        assert connector.price_date is not None
+        if backfill_since is not None:
+            await _backfill_fedinvest(
+                session, client, report, rights_id,
+                since=backfill_since, newest=connector.price_date,
+            )
     if prices and report.ingested == 0:
         report.problem(
             f"none of {len(prices)} prices matched an onboarded CUSIP - "
@@ -653,12 +813,103 @@ async def ingest_treasury_prices_live(session: AsyncSession) -> SourceRunReport:
     return report
 
 
-async def ingest_boe_curve_live(session: AsyncSession, recent_dates: int = 1) -> SourceRunReport:
+async def _ingest_fedinvest_prices(
+    session: AsyncSession,
+    artifact_id: uuid.UUID,
+    payload: AcquiredPayload,
+    prices: list[TreasuryPriceCandidate],
+    rights_id: uuid.UUID,
+    report: SourceRunReport,
+) -> None:
+    for price in prices:
+        result = await ingest_treasury_price_candidate(
+            session,
+            candidate=price,
+            source_artifact_id=artifact_id,
+            source_code="fedinvest",
+            dataset_code=FEDINVEST_DATASET_CODE,
+            rights_profile_id=rights_id,
+            fetched_at=payload.fetched_at,
+        )
+        if isinstance(result, TreasuryPriceIngestSkipped):
+            report.skipped += 1
+        else:
+            report.ingested += 1
+    await session.commit()
+
+
+async def _backfill_fedinvest(
+    session: AsyncSession,
+    client: httpx.AsyncClient,
+    report: SourceRunReport,
+    rights_id: uuid.UUID,
+    *,
+    since: dt.date,
+    newest: dt.date,
+) -> None:
+    """Older FedInvest days with no price held, newest first, at most
+    FEDINVEST_BACKFILL_MAX_DATES a run. A day that can't be fetched is
+    printed and left for the next run - the newest prices are already in."""
+    published = await backfill.held_value_dates(
+        session,
+        metric_id=METRIC_US_TREASURY_PAR_YIELD_CURVE,
+        since=since,
+        subject_id=treasury_curve_point_subject_id("BC_10YEAR"),
+    )
+    held = await backfill.held_value_dates(
+        session, metric_id=METRIC_TREASURY_EOD_PRICE, since=since
+    )
+    missed = sorted((d for d in published - held if d < newest), reverse=True)
+    filled: list[dt.date] = []
+    for day in missed[:FEDINVEST_BACKFILL_MAX_DATES]:
+        connector = TreasuryFedInvestConnector(client, price_date=day)
+        try:
+            payload = await connector.acquire()
+        except (httpx.HTTPError, FedInvestFlowError) as exc:
+            print(f"US Treasury prices: back-fill of {day} failed ({exc}); next run retries.")
+            break
+        candidates_or_quarantine = validate_and_parse(connector, payload)
+        if isinstance(candidates_or_quarantine, Quarantined):
+            print(f"US Treasury prices: {day} quarantined ({candidates_or_quarantine.reasons}).")
+            continue
+        prices = [c for c in candidates_or_quarantine if isinstance(c, TreasuryPriceCandidate)]
+        if not prices:
+            print(f"US Treasury prices: FedInvest has no end-of-day prices for {day}.")
+            continue
+        artifact = await _seed_source_artifact(
+            session,
+            source_code="fedinvest",
+            source_name="US Treasury FedInvest (TreasuryDirect)",
+            dataset_code=FEDINVEST_DATASET_CODE,
+            dataset_name="FedInvest end-of-day security prices",
+            media_type="text/csv",
+            raw_bytes=payload.raw_bytes,
+            source_modified_at=payload.source_modified_at,
+        )
+        await _ingest_fedinvest_prices(session, artifact.id, payload, prices, rights_id, report)
+        filled.append(day)
+    if filled:
+        print(
+            f"US Treasury prices: back-filled {len(filled)} missed day(s): "
+            f"{', '.join(d.isoformat() for d in sorted(filled))}"
+            + (f"; {len(missed) - len(filled)} left for later runs." if len(missed) > len(filled)
+               else ".")
+        )
+
+
+async def ingest_boe_curve_live(
+    session: AsyncSession, recent_dates: int = 1, *, backfill_since: dt.date | None = None
+) -> SourceRunReport:
     """The BoE gilt nominal spot curve, live only. Unlike ingest_dev_data.py's
     own BoE block it never falls back to the captured fixture (in production
     that would hide a broken feed behind months-old data), and it records
     the payload under the stable "boe" Source with its real sha256 rather
     than a new random dev Source each run.
+
+    With backfill_since (the worker), it also ingests every date since then
+    that Talvrin holds no value for. The regular file holds the current
+    month only; an England business day before it with no value is read
+    from the BoE archive, fetched only then (market/backfill.py).
     """
     report = SourceRunReport(source="BoE gilt curve")
     rights_id = await _rights_profile_id(session, BOE_CURVE_RIGHTS_PROFILE_CODE)
@@ -678,46 +929,109 @@ async def ingest_boe_curve_live(session: AsyncSession, recent_dates: int = 1) ->
             return report
 
         points = [c for c in candidates_or_quarantine if isinstance(c, BoECurvePointCandidate)]
-        if not points:
+        feeds: list[tuple[AcquiredPayload, list[BoECurvePointCandidate]]] = [(payload, points)]
+        newest = (
+            most_recent_dates((p.curve_date for p in points), recent_dates) if points else set()
+        )
+        wanted_dates = set(newest)
+        if backfill_since is not None:
+            held = await backfill.held_value_dates(
+                session,
+                metric_id=METRIC_UK_GILT_NOMINAL_SPOT_CURVE,
+                since=backfill_since,
+                subject_id=curve_point_subject_id(Decimal(10)),
+            )
+            if points:
+                wanted_dates |= backfill.dates_to_ingest(
+                    (p.curve_date for p in points), held, since=backfill_since,
+                    recent=recent_dates,
+                )
+            month_start = (
+                min(p.curve_date for p in points) if points
+                else dt.datetime.now(dt.UTC).date().replace(day=1)
+            )
+            missed = set(
+                backfill.england_business_days(
+                    backfill_since, month_start - dt.timedelta(days=1)
+                )
+            ) - held
+            if missed:
+                archived = await _boe_curve_archive(client, report, missed)
+                if archived is not None:
+                    feeds.append(archived)
+                    found = {p.curve_date for p in archived[1]}
+                    wanted_dates |= found
+                    if missed - found:
+                        # A day can be missing only around a month change,
+                        # before the archive catches up; the next run retries.
+                        print(
+                            "BoE gilt curve: the archive has no value yet for "
+                            f"{', '.join(d.isoformat() for d in sorted(missed - found))}."
+                        )
+
+        if not wanted_dates:
             # The workbook holds the current month only, so it can be empty
             # right after a month rollover. Not a problem on its own: if it
             # persists, the worker's freshness check alerts.
             print("BoE gilt curve: no points in the feed yet.")
             return report
-        wanted_dates = most_recent_dates((p.curve_date for p in points), recent_dates)
-        wanted_points = [p for p in points if p.curve_date in wanted_dates]
 
-        artifact = await _seed_source_artifact(
-            session,
-            source_code="boe",
-            source_name="Bank of England (dev)",
-            dataset_code="gilt-nominal-spot-curve",
-            dataset_name="Gilt Nominal Spot Curve",
-            media_type="application/x-zip-compressed",
-            raw_bytes=payload.raw_bytes,
-            source_modified_at=payload.source_modified_at,
-        )
-        for point in wanted_points:
-            result = await ingest_curve_point_candidate(
+        for feed_payload, feed_points in feeds:
+            wanted_points = [p for p in feed_points if p.curve_date in wanted_dates]
+            if not wanted_points:
+                continue
+            artifact = await _seed_source_artifact(
                 session,
-                candidate=point,
-                source_artifact_id=artifact.id,
                 source_code="boe",
+                source_name="Bank of England (dev)",
                 dataset_code="gilt-nominal-spot-curve",
-                rights_profile_id=rights_id,
-                fetched_at=payload.fetched_at,
+                dataset_name="Gilt Nominal Spot Curve",
+                media_type="application/x-zip-compressed",
+                raw_bytes=feed_payload.raw_bytes,
+                source_modified_at=feed_payload.source_modified_at,
             )
-            if isinstance(result, CurveIngestSkipped):
-                report.skipped += 1
-                print(f"  {point.curve_date} {point.tenor_years}Y: skipped ({result.reason}).")
-            else:
-                report.ingested += 1
-        await session.commit()
+            for point in wanted_points:
+                result = await ingest_curve_point_candidate(
+                    session,
+                    candidate=point,
+                    source_artifact_id=artifact.id,
+                    source_code="boe",
+                    dataset_code="gilt-nominal-spot-curve",
+                    rights_profile_id=rights_id,
+                    fetched_at=feed_payload.fetched_at,
+                )
+                if isinstance(result, CurveIngestSkipped):
+                    report.skipped += 1
+                    print(f"  {point.curve_date} {point.tenor_years}Y: skipped ({result.reason}).")
+                else:
+                    report.ingested += 1
+            await session.commit()
         print(
             f"BoE gilt curve: ingested {report.ingested} point(s) for "
-            f"{', '.join(d.isoformat() for d in sorted(wanted_dates))}."
+            f"{', '.join(d.isoformat() for d in sorted(newest))}{_filled(wanted_dates, newest)}."
         )
     return report
+
+
+async def _boe_curve_archive(
+    client: httpx.AsyncClient, report: SourceRunReport, missed: set[dt.date]
+) -> tuple[AcquiredPayload, list[BoECurvePointCandidate]] | None:
+    """The archive's points for the missed days, or None (reported) if it
+    could not be read."""
+    connector = BoEYieldCurveConnector(client, archive=True)
+    try:
+        payload = await connector.acquire()
+    except httpx.HTTPError as exc:
+        report.problem(f"archive fetch failed ({fetch_error(exc)}).")
+        return None
+    candidates_or_quarantine = validate_and_parse(connector, payload)
+    if isinstance(candidates_or_quarantine, Quarantined):
+        report.problem(f"archive quarantined ({candidates_or_quarantine.reasons}).")
+        return None
+    return payload, [
+        c for c in candidates_or_quarantine
+        if isinstance(c, BoECurvePointCandidate) and c.curve_date in missed
+    ]
 
 
 async def ingest_all(session: AsyncSession) -> None:
