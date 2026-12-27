@@ -290,6 +290,16 @@ async def test_the_chat_tests_a_stated_hypothesis(
     )
     assert against.text.startswith("Contradicted, for the stated conditions. "), against.text
     assert "an overall move is not a move on every day" in against.text
+    # AT04: the contradiction is shown, not just named - each opposing day
+    # is listed with both values, and each one is a day the yield did not rise.
+    assert against.facts is not None
+    against_rows = [v for k, v in against.facts.rows if k == "Against"]
+    assert against_rows
+    assert dict(against.facts.rows)["Evidence against"] == str(len(against_rows))
+    for row in against_rows:
+        before, after = (part.split()[1].rstrip("%") for part in row.split(" → "))
+        assert Decimal(after) <= Decimal(before), row
+    assert against_rows[0].startswith("2026-01-02 "), against_rows
 
     causal = await _chat(
         ctx,
