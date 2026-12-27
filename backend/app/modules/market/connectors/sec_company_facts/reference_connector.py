@@ -8,6 +8,8 @@ for it, so a mistyped CIK can never attach another company's figures to a
 covered share.
 """
 
+import dataclasses
+
 import httpx
 
 from app.modules.market.connectors.base import (
@@ -25,8 +27,9 @@ from app.modules.market.connectors.sec_company_facts.client import (
 from app.modules.market.connectors.sec_company_facts.mapping import (
     FundamentalCandidate,
     RecordIssue,
+    SubmissionRecord,
     parse_company_facts,
-    submission_tickers,
+    parse_submissions,
 )
 
 DATASET_CODE = "sec.company-facts"
@@ -41,6 +44,7 @@ class SecCompanyFactsConnector:
         self.ticker = ticker.upper()
         #: Why SEC's record did not confirm the CIK, when it did not.
         self.identity_problem: str | None = None
+        self.record: SubmissionRecord | None = None
 
     async def discover(self) -> DatasetDescriptor:
         return DatasetDescriptor(
@@ -50,12 +54,13 @@ class SecCompanyFactsConnector:
 
     async def _confirm_identity(self) -> None:
         response = await fetch_submissions(self._client, self.cik)
-        record = submission_tickers(response.content) if response.status_code == 200 else None
+        record = parse_submissions(response.content) if response.status_code == 200 else None
+        self.record = record
         if record is None:
             self.identity_problem = f"SEC record unreadable (status {response.status_code})"
-        elif record[0] != self.cik:
+        elif record.cik != self.cik:
             self.identity_problem = "SEC record is for a different CIK"
-        elif self.ticker not in record[1]:
+        elif self.ticker not in record.tickers:
             self.identity_problem = f"SEC does not list {self.ticker} for this CIK"
         else:
             self.identity_problem = None
@@ -95,7 +100,16 @@ class SecCompanyFactsConnector:
         wrong = {r.cik for r in rows if isinstance(r, FundamentalCandidate)} - {self.cik}
         if wrong:
             return [RecordIssue(None, "document is for a different CIK")]
-        return rows
+        filings = self.record.filings if self.record is not None else {}
+        enriched: list[FundamentalCandidate | RecordIssue] = []
+        for row in rows:
+            info = filings.get(row.accession) if isinstance(row, FundamentalCandidate) else None
+            if isinstance(row, FundamentalCandidate) and info is not None:
+                row = dataclasses.replace(
+                    row, accepted_at=info.accepted_at, primary_document=info.primary_document
+                )
+            enriched.append(row)
+        return enriched
 
     def checkpoint(self, payload: AcquiredPayload) -> Checkpoint:
         filed = [r.accession for r in self.parse(payload) if isinstance(r, FundamentalCandidate)]

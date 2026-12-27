@@ -179,6 +179,26 @@ TREASURY_EOD_PRICE_FRESHNESS = FreshnessProfile(
     unavailable_after=dt.timedelta(days=30),
 )
 
+# SEC filings (plan item 5.1): a company files once a year, so a figure
+# fetched this quarter is current; measured, like every profile, by when
+# Talvrin last read it, not by the fiscal year's age.
+SEC_FUNDAMENTALS_FRESHNESS = tuple(
+    FreshnessProfile(
+        metric_id=metric_id,
+        freshness_slo=dt.timedelta(days=100),
+        delayed_after=dt.timedelta(days=150),
+        stale_after=dt.timedelta(days=400),
+        unavailable_after=None,
+    )
+    for metric_id in (
+        "SEC_ANNUAL_REVENUE",
+        "SEC_ANNUAL_NET_INCOME_TO_PARENT",
+        "SEC_ANNUAL_DILUTED_EPS",
+        "SEC_ANNUAL_BASIC_EPS",
+        "SEC_YEAR_END_TOTAL_ASSETS",
+    )
+)
+
 DEFAULT_PROFILES: dict[str, FreshnessProfile] = {
     profile.metric_id: profile
     for profile in (
@@ -193,6 +213,7 @@ DEFAULT_PROFILES: dict[str, FreshnessProfile] = {
         US_TREASURY_PAR_YIELD_CURVE_FRESHNESS,
         TREASURY_SECURITY_REFERENCE_TERMS_FRESHNESS,
         TREASURY_EOD_PRICE_FRESHNESS,
+        *SEC_FUNDAMENTALS_FRESHNESS,
     )
 }
 

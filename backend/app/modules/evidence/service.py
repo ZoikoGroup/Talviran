@@ -4597,6 +4597,170 @@ async def _equities_price_reply(
     )
 
 
+# SEC filings (plan item 5.1, G18): annual figures a covered company filed.
+# metric -> (words that ask for it, how it is named in an answer).
+_FUNDAMENTALS: dict[str, tuple[re.Pattern[str], str]] = {
+    "SEC_ANNUAL_REVENUE": (
+        re.compile(r"\b(?:revenues?|sales|turnover)\b", re.IGNORECASE), "Revenue"
+    ),
+    "SEC_ANNUAL_NET_INCOME_TO_PARENT": (
+        re.compile(r"\b(?:net\s+income|net\s+profit|profits?|net\s+earnings)\b", re.IGNORECASE),
+        "Net income attributable to shareholders",
+    ),
+    # Basic and diluted are kept apart (TAL-DATA-REG-003 §5): "basic EPS"
+    # is basic, "diluted EPS" diluted, and a plain "EPS" gets both, labelled.
+    "SEC_ANNUAL_BASIC_EPS": (
+        re.compile(
+            r"\bbasic\s+(?:eps|earnings\s+per\s+share)\b"
+            r"|(?<!diluted\s)\b(?:eps|earnings\s+per\s+share)\b(?!.*\bdiluted\b)",
+            re.IGNORECASE,
+        ),
+        "Basic earnings per share",
+    ),
+    "SEC_ANNUAL_DILUTED_EPS": (
+        re.compile(
+            r"\bdiluted\s+(?:eps|earnings\s+per\s+share)\b"
+            r"|(?<!basic\s)\b(?:eps|earnings\s+per\s+share)\b(?!.*\bbasic\b)",
+            re.IGNORECASE,
+        ),
+        "Diluted earnings per share",
+    ),
+    "SEC_YEAR_END_TOTAL_ASSETS": (
+        re.compile(r"\btotal\s+assets\b|\bassets\b", re.IGNORECASE), "Total assets"
+    ),
+}
+_FISCAL_YEAR = re.compile(r"\b(?:fy|fiscal(?:\s+year)?|year)?\s*'?(20\d{2})\b", re.IGNORECASE)
+
+
+def _fundamental_amount(value: str, unit: str) -> str:
+    amount = Decimal(value)
+    if "/" in unit:  # per share: as filed
+        return f"{amount.normalize():f} {unit.split('/')[0]} per share"
+    return f"{amount:,.0f} {unit}"
+
+
+def _filing_url(cik: str, accession: str) -> str:
+    return f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/"
+
+
+async def _fundamentals_reply(session: AsyncSession, query_text: str) -> ResearchAnswer | None:
+    """A covered company's annual figures as filed with the SEC. None
+    (fall through) unless the question names a figure and exactly one
+    covered company. The year is the fiscal year ending in it (the period's
+    end date, stated in full); a year Talvrin holds no filing for is said
+    so, never answered with another year's figure."""
+    if session is None:
+        return None
+    asked = [m for m, (pattern, _) in _FUNDAMENTALS.items() if pattern.search(query_text)]
+    if not asked:
+        return None
+    match = await _match_equity_instrument(session, query_text)
+    if match is None:
+        return None
+    if isinstance(match, EquityResolution):
+        return _clarify_equity_reply(match)
+    instrument, alias_value = match
+    if not await _display_allowed(session, "sec.edgar"):
+        return _default_reply(f"{instrument.name} filed figures")
+    year_match = _FISCAL_YEAR.search(query_text)
+    year = int(year_match.group(1)) if year_match else None
+
+    now = dt.datetime.now(dt.UTC)
+    rows: list[tuple[str, str]] = [("Company", instrument.name), ("Ticker", alias_value)]
+    sentences: list[str] = []
+    missing: list[str] = []
+    cited: list[AcceptedFact] = []
+    for metric_id in asked:
+        label = _FUNDAMENTALS[metric_id][1]
+        facts = (
+            await session.execute(
+                select(AcceptedFact).where(
+                    AcceptedFact.subject_id == instrument.id,
+                    AcceptedFact.metric_id == metric_id,
+                    AcceptedFact.status == "ACTIVE",
+                )
+            )
+        ).scalars().all()
+        chosen = [
+            f for f in facts
+            if year is None or dt.date.fromisoformat(f.value["period_end"]).year == year
+        ]
+        if not chosen:
+            missing.append(label.lower())
+            continue
+        fact = max(chosen, key=lambda f: f.value["period_end"])
+        v = fact.value
+        amount = _fundamental_amount(v["value"], v["unit"])
+        period = (
+            f"the fiscal year {v['period_start']} to {v['period_end']}" if v["period_start"]
+            else f"the year end {v['period_end']}"
+        )
+        sentences.append(
+            f"{label} {'were' if label == 'Total assets' else 'was'} {amount} for {period}, "
+            "as reported by the company in its "
+            f"{v['form']} filed on {v['filed']}."
+        )
+        rows += [
+            (label, amount),
+            (f"{label} — period", f"{v['period_start'] or '—'} to {v['period_end']}"),
+            (f"{label} — filing", f"{v['form']} {v['accession']}, filed {v['filed']}"),
+            (f"{label} — reported as", f"{v['taxonomy']}:{v['concept']}"),
+        ]
+        cited.append(fact)
+
+    if not cited:
+        when = f" for fiscal {year}" if year else ""
+        return ResearchAnswer(
+            text=(
+                f"Talvrin holds no SEC filing of {', '.join(missing)} for {instrument.name}"
+                f"{when}, so no figure is shown."
+            ),
+            facts=None,
+            citations=[],
+            note=None,
+            allowed_output_type=AllowedOutputType.NEUTRAL_EDUCATION,
+            evidence_bundle_id=None,
+        )
+
+    bundle = EvidenceBundle(
+        purpose_type="FACTUAL_EXPLANATION", knowledge_time=now, status="ASSEMBLING"
+    )
+    session.add(bundle)
+    await session.flush()
+    for fact in cited:
+        session.add(
+            EvidenceMember(evidence_bundle_id=bundle.id, kind="FACT", accepted_fact_id=fact.id)
+        )
+    text = f"{instrument.name} ({alias_value}): " + " ".join(sentences)
+    if missing:
+        when = f" for fiscal {year}" if year else ""
+        text += f" Talvrin holds no SEC filing of {', '.join(missing)}{when}."
+    newest = max(cited, key=lambda f: f.knowledge_range.lower or now)
+    known = newest.knowledge_range.lower or now
+    pill = compute_freshness(metric_id=newest.metric_id, knowledge_time=known, now=now)
+    return ResearchAnswer(
+        text=text,
+        facts=FactTable(title=f"{instrument.name} — figures as filed with the SEC", rows=rows),
+        citations=[
+            Citation(
+                label=f"SEC EDGAR — {f.value['form']} {f.value['accession']}",
+                meta=(
+                    f"Filed {f.value['filed']}"
+                    + (f", accepted {f.value['accepted_at']}" if f.value.get("accepted_at") else "")
+                    + "; figures as reported by the company"
+                ),
+                pill=pill,
+                kind="link",
+                url=f.value.get("source_url") or _filing_url(f.value["cik"], f.value["accession"]),
+            )
+            for f in {f.value["accession"]: f for f in cited}.values()
+        ],
+        note=None,
+        allowed_output_type=AllowedOutputType.FACTUAL_EVIDENCE,
+        evidence_bundle_id=bundle.id,
+    )
+
+
 async def _equity_price_reply(session: AsyncSession, query_text: str) -> ResearchAnswer | None:
     """Returns None (never a reply) when the query doesn't deterministically
     match exactly one onboarded equity - the caller falls through to the
@@ -4997,6 +5161,9 @@ _FUNDAMENTAL_TERMS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+_FILED_FUNDAMENTALS = frozenset({"revenue", "earnings per share"})
+
+
 def _join_terms(terms: list[str]) -> str:
     """"P/E ratio", "P/E ratio and revenue", "a, b and c" - with the first
     letter capitalised, since it starts a sentence."""
@@ -5046,11 +5213,21 @@ def _unanswered_parts(query_text: str, answer: ResearchAnswer) -> tuple[str, ...
         name for name, pattern in _FUNDAMENTAL_TERMS
         if pattern.search(query_text) and not _answer_mentions(answer, name)
     ]
-    if fundamentals:
+    # Revenue and diluted EPS are held as filed with the SEC (plan item 5.1)
+    # for the covered shares; the rest are not held at all.
+    filed = [name for name in fundamentals if name in _FILED_FUNDAMENTALS]
+    unheld = [name for name in fundamentals if name not in _FILED_FUNDAMENTALS]
+    if filed:
         parts.append(
-            f"{_join_terms(fundamentals)} {'is' if len(fundamentals) == 1 else 'are'} not "
-            "available: Talvrin holds daily closing prices for equities, not company "
-            "fundamentals."
+            f"{_join_terms(filed)} {'is' if len(filed) == 1 else 'are'} not in this answer: "
+            "ask for it on its own, for example \"Apple revenue for fiscal 2026\"."
+        )
+    if unheld:
+        parts.append(
+            f"{_join_terms(unheld)} {'is' if len(unheld) == 1 else 'are'} not available: "
+            "Talvrin holds daily closing prices and, for the shares it covers, annual "
+            "revenue, net income, basic and diluted earnings per share and total assets as filed "
+            "with the SEC."
         )
 
     if _names_uk_and_us_yields(query_text):
@@ -5507,6 +5684,10 @@ async def _dispatch_answer(
         answer = await _fx_rate_reply(session)
     elif (macro_match := _mentioned_macro_series(query_text)) is not None:
         answer = await _macro_reply(session, *macro_match)
+    elif (fundamentals := await _fundamentals_reply(session, query_text)) is not None:
+        # Before the price branch: "Apple revenue 2026" names a covered
+        # share too, and must not be answered with a closing price.
+        answer = fundamentals
     elif (equity_answer := await _equity_price_reply(session, query_text)) is not None:
         answer = equity_answer
     elif (isin := _mentioned_isin(query_text)) is not None:

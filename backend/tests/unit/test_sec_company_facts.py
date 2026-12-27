@@ -155,3 +155,175 @@ async def test_a_document_for_another_company_is_refused() -> None:
         connector = SecCompanyFactsConnector(client, cik=320193, ticker="AAPL")
         result = validate_and_parse(connector, await connector.acquire())
     assert result == [RecordIssue(None, "document is for a different CIK")]
+
+
+# --- which filings become facts ----------------------------------------------
+
+import dataclasses  # noqa: E402
+
+from app.modules.market.freshness import DEFAULT_PROFILES  # noqa: E402
+from app.modules.market.pipeline.reconciliation_policy import DEFAULT_POLICIES  # noqa: E402
+from app.modules.market.pipeline.sec_fundamentals_ingest import (  # noqa: E402
+    COVERED_COMPANIES,
+    collapse_filings,
+)
+
+
+def _candidates(name: str) -> list[FundamentalCandidate]:
+    return [r for r in _read(name) if isinstance(r, FundamentalCandidate)]
+
+
+def test_an_unchanged_comparative_is_not_a_second_fact() -> None:
+    kept = collapse_filings(_candidates("sec_companyfacts_CIK0000320193.json"))
+    fy2025 = [
+        c for c in kept
+        if c.metric_id == METRIC_REVENUE and c.period_end == dt.date(2025, 9, 27)
+    ]
+    # Filed in the FY2025 10-K and again, unchanged, in the FY2026 10-K:
+    # one fact, sourced from the filing that first stated it.
+    assert [(c.accession, c.value) for c in fy2025] == [
+        ("0000320193-25-000079", Decimal("416161000000"))
+    ]
+
+
+def test_a_restated_figure_is_kept_after_the_original_in_filing_order() -> None:
+    [original] = [
+        c for c in _candidates("sec_companyfacts_CIK0000320193.json")
+        if c.metric_id == METRIC_REVENUE and c.accession == "0000320193-25-000079"
+        and c.period_end == dt.date(2025, 9, 27)
+    ]
+    restated = dataclasses.replace(
+        original, accession="later", filed=dt.date(2026, 11, 3), value=Decimal("416000000000")
+    )
+    again = dataclasses.replace(restated, accession="later-still", filed=dt.date(2027, 11, 1))
+    assert [c.accession for c in collapse_filings([again, restated, original])] == [
+        original.accession, "later"
+    ]
+
+
+def test_one_unit_per_period_the_newest_filings() -> None:
+    eur = _candidates("sec_companyfacts_CIK0000839923.json")[0]
+    usd = dataclasses.replace(eur, unit="USD", filed=eur.filed - dt.timedelta(days=400))
+    assert collapse_filings([usd, eur]) == [eur]
+
+
+def test_every_sec_metric_ships_with_freshness_and_a_policy() -> None:
+    for metric in (METRIC_REVENUE, METRIC_NET_INCOME, METRIC_DILUTED_EPS, METRIC_TOTAL_ASSETS):
+        assert metric in DEFAULT_PROFILES and metric in DEFAULT_POLICIES
+    assert {c.cik for c in COVERED_COMPANIES} == {320193, 789019, 839923, 313807, 901832}
+
+
+# --- access rules (TAL-DATA-REG-003 §4.1) ----------------------------------
+
+import pytest  # noqa: E402
+
+from app.modules.market.connectors.sec_company_facts import client as sec_client  # noqa: E402
+from app.modules.market.connectors.sec_company_facts.mapping import (  # noqa: E402
+    BASIS_ISSUER_REPORTED,
+    METRIC_BASIC_EPS,
+    parse_submissions,
+)
+from app.modules.market.pipeline.sec_fundamentals_ingest import fundamental_value  # noqa: E402
+
+
+class _Script:
+    """A fake SEC answering a fixed sequence of statuses, counting calls."""
+
+    def __init__(
+        self, *answers: int | type[httpx.TransportError], retry_after: str | None = None
+    ) -> None:
+        self.answers = list(answers)
+        self.calls = 0
+        self.retry_after = retry_after
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.calls += 1
+        answer = self.answers.pop(0) if self.answers else 200
+        if isinstance(answer, type):
+            raise answer("boom", request=request)
+        headers = {"content-type": "application/json"}
+        if self.retry_after and answer == 429:
+            headers["retry-after"] = self.retry_after
+        return httpx.Response(answer, content=b"{}", headers=headers)
+
+
+async def _get(script: _Script, slept: list[float]) -> httpx.Response:
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(script)) as client:
+        return await sec_client.sec_get(client, "https://data.sec.gov/x", sleep=sleep)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_access() -> None:
+    sec_client.reset_access()
+
+
+async def test_a_429_or_5xx_is_retried_with_backoff_and_retry_after() -> None:
+    slept: list[float] = []
+    script = _Script(503, 429, 200, retry_after="7")
+    response = await _get(script, slept)
+    assert response.status_code == 200 and script.calls == 3
+    backoffs = [s for s in slept if s >= 1]
+    assert backoffs == [1.0, 7.0]  # 2**0 after the 503; Retry-After after the 429
+
+
+async def test_a_timeout_is_retried_then_raised() -> None:
+    slept: list[float] = []
+    script = _Script(*([httpx.ReadTimeout] * sec_client.MAX_ATTEMPTS))
+    with pytest.raises(httpx.ReadTimeout):
+        await _get(script, slept)
+    assert script.calls == sec_client.MAX_ATTEMPTS
+
+
+async def test_a_403_stops_every_further_request_without_contacting_sec() -> None:
+    script = _Script(403)
+    with pytest.raises(sec_client.SecAccessStopped):
+        await _get(script, [])
+    assert sec_client.access_stopped() is not None
+    with pytest.raises(sec_client.SecAccessStopped):
+        await _get(script, [])
+    assert script.calls == 1
+
+
+async def test_a_429_that_outlasts_the_retries_stops_access() -> None:
+    script = _Script(*([429] * sec_client.MAX_ATTEMPTS))
+    with pytest.raises(sec_client.SecAccessStopped):
+        await _get(script, [])
+    assert script.calls == sec_client.MAX_ATTEMPTS
+
+
+async def test_requests_are_spaced_by_the_shared_throttle() -> None:
+    slept: list[float] = []
+    script = _Script(200, 200)
+    await _get(script, slept)
+    await _get(script, slept)
+    assert slept and max(slept) <= sec_client.MIN_INTERVAL
+    assert sec_client.MIN_INTERVAL >= 0.1  # never more than 10 a second
+
+
+def test_each_filing_carries_secs_acceptance_time_and_main_document() -> None:
+    record = parse_submissions((_FIXTURES / "sec_submissions_CIK0000320193.json").read_bytes())
+    assert record is not None
+    info = record.filings["0000320193-26-000026"]
+    assert info.form == "10-K"
+    assert info.accepted_at == dt.datetime(2026, 11, 3, 13, 5, 15, tzinfo=dt.UTC)
+    assert info.primary_document == "aapl-20260926.htm"
+
+
+async def test_figures_carry_the_filings_acceptance_link_and_issuer_basis() -> None:
+    async with httpx.AsyncClient(transport=_transport(
+        "sec_submissions_CIK0000320193.json", "sec_companyfacts_CIK0000320193.json"
+    )) as client:
+        connector = SecCompanyFactsConnector(client, cik=320193, ticker="AAPL")
+        rows = validate_and_parse(connector, await connector.acquire())
+    assert not isinstance(rows, Quarantined)
+    basic = _of(rows, METRIC_BASIC_EPS, "2026-09-26", "0000320193-26-000026")
+    assert (basic.value, basic.unit) == (Decimal("9.01"), "USD/shares")  # as filed
+    value = fundamental_value(basic)
+    assert value["accepted_at"] == "2026-11-03T13:05:15+00:00"
+    assert value["source_url"] == (
+        "https://www.sec.gov/Archives/edgar/data/320193/000032019326000026/aapl-20260926.htm"
+    )
+    assert value["basis"] == BASIS_ISSUER_REPORTED

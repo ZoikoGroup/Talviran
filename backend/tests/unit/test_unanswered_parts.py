@@ -66,11 +66,15 @@ def test_a_yield_shock_is_flagged_as_not_calculated() -> None:
 
 def test_fundamentals_are_flagged_for_an_equity_close() -> None:
     assert _unanswered_parts("What is Apple's P/E ratio?", AAPL_CLOSE) == (
-        "P/E ratio is not available: Talvrin holds daily closing prices for equities, "
-        "not company fundamentals.",
+        "P/E ratio is not available: Talvrin holds daily closing prices and, for the "
+        "shares it covers, annual revenue, net income, basic and diluted earnings per "
+        "share and "
+        "total assets as filed with the SEC.",
     )
-    [part] = _unanswered_parts("Apple revenue and market cap", AAPL_CLOSE)
-    assert part.startswith("Revenue and market capitalisation are not available")
+    # Revenue is held (SEC filings), just not in a price answer.
+    filed, unheld = _unanswered_parts("Apple revenue and market cap", AAPL_CLOSE)
+    assert filed.startswith("Revenue is not in this answer: ask for it on its own")
+    assert unheld.startswith("Market capitalisation is not available")
 
 
 def test_a_one_sided_answer_to_a_two_market_question_says_so() -> None:

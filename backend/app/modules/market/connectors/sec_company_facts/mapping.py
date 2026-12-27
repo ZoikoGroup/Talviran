@@ -41,6 +41,7 @@ _ANNUAL_DAYS = range(350, 380)
 METRIC_REVENUE = "SEC_ANNUAL_REVENUE"
 METRIC_NET_INCOME = "SEC_ANNUAL_NET_INCOME_TO_PARENT"
 METRIC_DILUTED_EPS = "SEC_ANNUAL_DILUTED_EPS"
+METRIC_BASIC_EPS = "SEC_ANNUAL_BASIC_EPS"
 METRIC_TOTAL_ASSETS = "SEC_YEAR_END_TOTAL_ASSETS"
 
 #: metric -> (taxonomy, concept) in order of preference, and whether the
@@ -68,8 +69,20 @@ _CONCEPTS: dict[str, tuple[tuple[tuple[str, str], ...], bool]] = {
         ),
         False,
     ),
+    METRIC_BASIC_EPS: (
+        (
+            ("us-gaap", "EarningsPerShareBasic"),
+            ("ifrs-full", "BasicEarningsLossPerShare"),
+        ),
+        False,
+    ),
     METRIC_TOTAL_ASSETS: ((("us-gaap", "Assets"), ("ifrs-full", "Assets")), True),
 }
+
+#: Every figure here is as the issuer filed it - never normalised, scaled,
+#: converted or adjusted (TAL-DATA-REG-003 §4.1: flag issuer-reported facts
+#: apart from normalised analytics).
+BASIS_ISSUER_REPORTED = "ISSUER_REPORTED"
 
 
 @dataclass(frozen=True)
@@ -89,6 +102,19 @@ class FundamentalCandidate:
     #: When the filing was made public on EDGAR: its publication time.
     filed: dt.date
     fiscal_year: int | None
+    #: EDGAR's acceptance time and the filing's main document, from SEC's
+    #: company record (submissions); None when that record does not list
+    #: the filing (it holds the newest 1,000) - stated, never guessed.
+    accepted_at: dt.datetime | None = None
+    primary_document: str | None = None
+
+    @property
+    def filing_url(self) -> str:
+        folder = (
+            f"https://www.sec.gov/Archives/edgar/data/{self.cik}/"
+            f"{self.accession.replace('-', '')}/"
+        )
+        return folder + (self.primary_document or "")
 
 
 @dataclass(frozen=True)
@@ -178,10 +204,36 @@ def parse_company_facts(raw: bytes) -> list[FundamentalCandidate | RecordIssue]:
     return out
 
 
-def submission_tickers(raw: bytes) -> tuple[int, frozenset[str]] | None:
-    """(cik, tickers) from data.sec.gov/submissions/CIK##########.json, the
-    deterministic identity check: a CIK is used for a covered share only when
-    SEC itself lists that share's symbol for it (never matched by name)."""
+@dataclass(frozen=True)
+class FilingInfo:
+    form: str
+    accepted_at: dt.datetime | None
+    primary_document: str | None
+
+
+@dataclass(frozen=True)
+class SubmissionRecord:
+    cik: int
+    tickers: frozenset[str]
+    #: accession -> what SEC's record says of that filing.
+    filings: dict[str, FilingInfo]
+
+
+def _accepted(raw: object) -> dt.datetime | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def parse_submissions(raw: bytes) -> SubmissionRecord | None:
+    """data.sec.gov/submissions/CIK##########.json: the identity check (a
+    CIK is used for a covered share only when SEC itself lists that share's
+    symbol for it, never matched by name) and each recent filing's
+    acceptance time and main document."""
     try:
         document = json.loads(raw)
     except ValueError:
@@ -195,11 +247,41 @@ def submission_tickers(raw: bytes) -> tuple[int, frozenset[str]] | None:
         number = int(str(cik))
     except ValueError:
         return None
-    return number, frozenset(t.upper() for t in tickers)
+    filings: dict[str, FilingInfo] = {}
+    recent = document.get("filings", {}).get("recent", {}) if isinstance(
+        document.get("filings"), dict
+    ) else {}
+    accessions = recent.get("accessionNumber") if isinstance(recent, dict) else None
+    if isinstance(accessions, list):
+        forms = recent.get("form") or []
+        accepted = recent.get("acceptanceDateTime") or []
+        documents = recent.get("primaryDocument") or []
+        for i, accession in enumerate(accessions):
+            if not isinstance(accession, str):
+                continue
+            form = forms[i] if i < len(forms) and isinstance(forms[i], str) else ""
+            doc = documents[i] if i < len(documents) and isinstance(documents[i], str) else None
+            filings[accession] = FilingInfo(
+                form=form,
+                accepted_at=_accepted(accepted[i]) if i < len(accepted) else None,
+                primary_document=doc or None,
+            )
+    return SubmissionRecord(cik=number, tickers=frozenset(t.upper() for t in tickers),
+                            filings=filings)
+
+
+def submission_tickers(raw: bytes) -> tuple[int, frozenset[str]] | None:
+    record = parse_submissions(raw)
+    return None if record is None else (record.cik, record.tickers)
 
 
 __all__ = [
     "ANNUAL_FORMS",
+    "BASIS_ISSUER_REPORTED",
+    "METRIC_BASIC_EPS",
+    "FilingInfo",
+    "SubmissionRecord",
+    "parse_submissions",
     "METRIC_DILUTED_EPS",
     "METRIC_NET_INCOME",
     "METRIC_REVENUE",
