@@ -286,11 +286,13 @@ async def test_an_open_conflict_is_shown_with_the_fact_until_a_correction_closes
         ("frankfurter", True), ("boe", False)
     }
 
-    bundle = EvidenceBundle(purpose_type="RESEARCH_ANSWER", knowledge_time=t0, status="READY")
+    bundle = EvidenceBundle(purpose_type="RESEARCH_ANSWER", knowledge_time=t0)
     db_session.add(bundle)
     await db_session.flush()
     db_session.add(EvidenceMember(evidence_bundle_id=bundle.id, kind="FACT",
                                   accepted_fact_id=fact_id))
+    await db_session.flush()
+    bundle.status = "READY"  # members first, then sealed (migration 0056)
     await db_session.flush()
 
     items = await evidence_service.get_evidence_bundle_items(db_session, bundle_id=bundle.id)
@@ -408,11 +410,10 @@ async def test_a_revised_figure_becomes_a_new_version_and_lists_everything_it_af
         role=research_service.ROLE_ASSISTANT, content="UK CPI for August 2026 was 2.6%.", dek=dek,
     )
     answer_bundle = EvidenceBundle(
-        purpose_type="RESEARCH_ANSWER", knowledge_time=t0, status="READY",
+        purpose_type="RESEARCH_ANSWER", knowledge_time=t0,
         research_message_id=message.id,
     )
-    alert_bundle = EvidenceBundle(purpose_type="MONITORING_ALERT", knowledge_time=t0,
-                                  status="READY")
+    alert_bundle = EvidenceBundle(purpose_type="MONITORING_ALERT", knowledge_time=t0)
     db_session.add_all([answer_bundle, alert_bundle])
     await db_session.flush()
     db_session.add_all([
@@ -421,6 +422,9 @@ async def test_a_revised_figure_becomes_a_new_version_and_lists_everything_it_af
         EvidenceMember(evidence_bundle_id=alert_bundle.id, kind="FACT",
                        accepted_fact_id=old_fact_id),
     ])
+    await db_session.flush()
+    # members first, then sealed (migration 0056)
+    answer_bundle.status = alert_bundle.status = "READY"
     rule = MonitoringRule(account_id=account_id)
     db_session.add(rule)
     await db_session.flush()

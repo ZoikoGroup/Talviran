@@ -187,11 +187,13 @@ async def _build_alice_estate(
     ids["fact"] = str(fact.id)
     bundle = EvidenceBundle(
         purpose_type="FACTUAL_EXPLANATION", knowledge_time=dt.datetime.now(dt.UTC),
-        status="READY", research_message_id=uuid.UUID(answer["id"]),
+        research_message_id=uuid.UUID(answer["id"]),
     )
     db.add(bundle)
     await db.flush()
     db.add(EvidenceMember(evidence_bundle_id=bundle.id, kind="FACT", accepted_fact_id=fact.id))
+    await db.flush()
+    bundle.status = "READY"  # members first, then sealed (migration 0056)
     await db.commit()
 
     share = await _ok(await alice.post(f"/api/v1/chats/{chat['id']}/share", json={}), 201)

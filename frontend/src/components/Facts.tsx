@@ -15,6 +15,7 @@ import { ResponsiveContainer, AreaChart, Area, BarChart, Bar, PieChart, Pie, Cel
 import { cn } from '@/lib/utils'
 import type { FactTable } from '@/data/mockReply'
 import { factsCsv } from '@/lib/csv'
+import { chartPoints } from '@/lib/chartPoints'
 
 interface FactsProps extends FactTable {
   /** Asks the server, at the moment of download, whether every source behind
@@ -23,9 +24,8 @@ interface FactsProps extends FactTable {
 }
 
 export default function Facts({ title, rows, checkExport }: FactsProps) {
-  const isChartable =
-    rows.length >= 3 &&
-    rows.every(([_, v]) => !isNaN(parseFloat(v.replace(/[%$,]/g, ''))))
+  const points = chartPoints(rows)
+  const isChartable = points !== null
 
   const [view, setView] = useState<'table' | 'chart'>(isChartable ? 'chart' : 'table')
   const [chartType, setChartType] = useState<'area' | 'bar' | 'pie' | 'line' | 'radar'>('area')
@@ -54,12 +54,7 @@ export default function Facts({ title, rows, checkExport }: FactsProps) {
     toast.success('CSV downloaded successfully')
   }
 
-  const chartData = isChartable
-    ? rows.map(([k, v]) => ({
-        name: k,
-        value: parseFloat(v.replace(/[%$,]/g, '')),
-      }))
-    : []
+  const chartData = points ?? []
 
   const minValue = isChartable ? Math.min(...chartData.map(d => d.value)) : 0
   const maxValue = isChartable ? Math.max(...chartData.map(d => d.value)) : 0

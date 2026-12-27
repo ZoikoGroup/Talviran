@@ -146,7 +146,6 @@ async def test_evidence_bundle_chain_round_trips(db_session: AsyncSession) -> No
     bundle = EvidenceBundle(
         purpose_type="FACTUAL_EXPLANATION",
         knowledge_time=dt.datetime.now(dt.UTC),
-        status="READY",
     )
     db_session.add(bundle)
     await db_session.flush()
@@ -159,6 +158,7 @@ async def test_evidence_bundle_chain_round_trips(db_session: AsyncSession) -> No
     )
     db_session.add(member)
     await db_session.flush()
+    bundle.status = "READY"  # members first, then sealed (migration 0056)
     await db_session.commit()
 
     fetched = (

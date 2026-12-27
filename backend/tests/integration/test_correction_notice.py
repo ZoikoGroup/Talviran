@@ -37,13 +37,15 @@ async def _cite(
 ) -> None:
     bundle = EvidenceBundle(
         purpose_type="RESEARCH_ANSWER", knowledge_time=dt.datetime.now(dt.UTC),
-        status="READY", research_message_id=message_id,
+        research_message_id=message_id,
     )
     session.add(bundle)
     await session.flush()
     for member in members:
         member.evidence_bundle_id = bundle.id
         session.add(member)
+    await session.flush()
+    bundle.status = "READY"  # members first, then sealed (migration 0056)
     await session.flush()
 
 

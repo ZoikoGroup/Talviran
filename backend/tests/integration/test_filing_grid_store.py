@@ -213,7 +213,6 @@ async def test_a_restatement_keeps_both_readings_and_names_the_answers_that_cite
     bundle = EvidenceBundle(
         purpose_type="FACTUAL_EXPLANATION",
         knowledge_time=dt.datetime.now(dt.UTC),
-        status="READY",
         research_message_id=message_id,
     )
     db_session.add(bundle)
@@ -225,6 +224,8 @@ async def test_a_restatement_keeps_both_readings_and_names_the_answers_that_cite
             grid_cell_id=await _cell_id(db_session, old.id, "revenue"),
         )
     )
+    await db_session.flush()
+    bundle.status = "READY"  # members first, then sealed (migration 0056)
     await db_session.flush()
 
     changes = await record_comparison(db_session, old.id, new.id, rule=None)

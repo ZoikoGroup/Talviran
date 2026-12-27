@@ -6724,7 +6724,7 @@ async def bundle_for_calculation(
     are checked like any answer's (a re-tested saved hypothesis)."""
     bundle = EvidenceBundle(
         purpose_type="FACTUAL_EXPLANATION", knowledge_time=dt.datetime.now(dt.UTC),
-        status="READY",
+        status="ASSEMBLING",
     )
     session.add(bundle)
     await session.flush()
@@ -6734,6 +6734,10 @@ async def bundle_for_calculation(
             calculation_result_id=calculation_result_id,
         )
     )
+    await session.flush()
+    # Sealed only once its member is in (migration 0056 refuses a member
+    # added to a READY bundle).
+    bundle.status = "READY"
     await session.flush()
     return bundle.id
 
