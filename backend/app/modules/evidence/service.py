@@ -36,6 +36,7 @@ needs the exact same value - one shared constant, not two literals that
 could silently drift apart.
 """
 
+import calendar
 import dataclasses
 import datetime as dt
 import logging
@@ -376,7 +377,12 @@ _DECADE_PATTERN = re.compile(r"\b((?:19|20)\d0)s\b", re.I)
 _YIELD_CURVE_PATTERN = re.compile(
     r"yield curve|spot curve|interest rates?\b|bank of england|\bboe\b"
     r"|\bgilt yields?\b"
-    r"|\b\d{1,3}\s*[- ]?\s*years?\b[^.?!]{0,40}\byields?\b",
+    r"|\b\d{1,3}\s*[- ]?\s*years?\b[^.?!]{0,40}\b(?:yields?|spot\s+rates?)\b"
+    # "UK 10Y gilt spot rate on 2026-12-01" matched none of the above and
+    # was answered with one gilt's terms (2.8 holdout run, 2026-12-27).
+    # Bare "spot rate" stays out: "GBP/USD spot rate" is an FX question.
+    r"|\bgilts?\b[^.?!]{0,40}\bspot\s+rates?\b"
+    r"|\b\d{1,2}\s*y(?:rs?)?\b[^.?!]{0,40}\b(?:yields?|spot\s+rates?)\b",
     re.I,
 )
 # Requires either the unambiguous phrase "exchange rate", or BOTH a
@@ -4670,8 +4676,49 @@ _UK_TREASURY_NAME_PATTERN = re.compile(r"\btreasury\s+(?:stock|gilt)\b", re.I)
 
 def _mentions_us_treasury_anywhere(text: str) -> bool:
     """_TREASURY_PATTERN without _mentions_treasury's "not if gilts are
-    mentioned too" guard, which is what a two-market question needs."""
-    return bool(_TREASURY_PATTERN.search(_UK_TREASURY_NAME_PATTERN.sub(" ", text)))
+    mentioned too" guard, which is what a two-market question needs. A bare
+    "10Y" does not count here: beside a gilt it is the gilt's tenor ("UK 10Y
+    gilt spot rate" was told its US side was missing, 2026-12-27)."""
+    return bool(_US_TREASURY_ANYWHERE_PATTERN.search(_UK_TREASURY_NAME_PATTERN.sub(" ", text)))
+
+
+_US_TREASURY_ANYWHERE_PATTERN = re.compile(
+    r"\bus\s*treasur(?:y|ies)\b|\btreasury\s*(?:yield|note|bill|bond)s?\b"
+    r"|\bus\s*10y\b|\bus\s*10[- ]?year\b|\bt-note\b|\bconstant maturity\b"
+    r"|\btreasuries\b|\b\d{1,2}\s*-?\s*(?:y|years?)\s+treasury\b",
+    re.I,
+)
+
+
+# "over 90 days", "over the last 3 months", "in the past 6 weeks". A
+# comparison asked over a window used to get the single-day spread with the
+# window silently dropped (2.8 holdout run, 2026-12-27).
+_COMPARISON_WINDOW_PATTERN = re.compile(
+    r"\b(?:over|in|during|for)\s+(?:the\s+)?(?:last\s+|past\s+|previous\s+)?"
+    r"(\d{1,4})\s*(days?|weeks?|months?|years?)\b",
+    re.I,
+)
+
+
+def _comparison_window_days(text: str, today: dt.date | None = None) -> int | None:
+    """The window a comparison names, in calendar days back from today; None
+    when it names none. Months and years count exact calendar days."""
+    match = _COMPARISON_WINDOW_PATTERN.search(text)
+    if match is None:
+        return None
+    count, unit = int(match.group(1)), match.group(2).lower()
+    if count < 1:
+        return None
+    if unit.startswith("day"):
+        return count
+    if unit.startswith("week"):
+        return count * 7
+    today = today or dt.datetime.now(dt.UTC).date()
+    months = count if unit.startswith("month") else count * 12
+    year, month = divmod(today.year * 12 + today.month - 1 - months, 12)
+    month += 1
+    day = min(today.day, calendar.monthrange(year, month)[1])
+    return (today - dt.date(year, month, day)).days
 
 
 def _is_uk_us_yield_comparison(text: str) -> bool:
@@ -5228,6 +5275,19 @@ async def _dispatch_answer(
         # The same for a named US Treasury Note or Bond, before the Treasury
         # security branch, which only shows current data.
         answer = await _chat_treasury_scenario_reply(session, query_text, shock)
+    elif (
+        _is_uk_us_yield_comparison(query_text)
+        and (window_days := _comparison_window_days(query_text)) is not None
+        and window_days <= series_service.MAX_DAYS
+        and (tenor := _requested_tenor_years(query_text)) is not None
+        and f"UK {tenor}Y Gilt" in benchmark_service.BENCHMARKS_BY_SYMBOL
+        and f"US {tenor}Y Treasury" in benchmark_service.BENCHMARKS_BY_SYMBOL
+    ):
+        # The two yields over the window the question names, not one day's
+        # spread with the window dropped.
+        answer = await series_comparison_reply(
+            session, left=f"UK {tenor}Y Gilt", right=f"US {tenor}Y Treasury", days=window_days
+        )
     elif _SPREAD_TRIGGER_PATTERN.search(query_text) and (
         _mentions_treasury(query_text) or _mentions_gilt(query_text)
     ):
@@ -6072,6 +6132,14 @@ async def series_comparison_answer(
     principal_id: uuid.UUID | None,
     account_id: uuid.UUID | None,
 ) -> ResearchAnswer:
+    """series_comparison_reply, gated (the run operator compare_series)."""
+    answer = await series_comparison_reply(session, left=left, right=right, days=days)
+    return await _gated(session, answer, principal_id=principal_id, account_id=account_id)
+
+
+async def series_comparison_reply(
+    session: AsyncSession, *, left: str, right: str, days: int
+) -> ResearchAnswer:
     """Two series side by side over the last `days`: each one's latest
     value, its change over the window, and the gap between the two when
     they share a unit. Keys are what series_service accepts (a benchmark
@@ -6080,15 +6148,10 @@ async def series_comparison_answer(
     series = await series_service.get_series(session, keys=[left, right], days=days)
     missing = [k for k in (left, right) if series.get(k) is None]
     if missing:
-        return await _gated(
-            session,
-            _step_no_data(
-                "No comparison is available: no data for "
-                + " or ".join(f'"{k}"' for k in missing)
-                + f" in the last {days} days."
-            ),
-            principal_id=principal_id,
-            account_id=account_id,
+        return _step_no_data(
+            "No comparison is available: no data for "
+            + " or ".join(f'"{k}"' for k in missing)
+            + f" in the last {days} days."
         )
     now = dt.datetime.now(dt.UTC)
     bundle = EvidenceBundle(
@@ -6148,7 +6211,7 @@ async def series_comparison_answer(
         allowed_output_type=AllowedOutputType.FACTUAL_EVIDENCE,
         evidence_bundle_id=bundle.id,
     )
-    return await _gated(session, answer, principal_id=principal_id, account_id=account_id)
+    return answer
 
 
 # ------------------------------------------------------------------ GET evidence

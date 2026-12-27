@@ -87,8 +87,14 @@ async def _ask(
 
 
 async def run(
-    tasks: list[holdout.HoldoutTask], *, account_id: uuid.UUID, principal_id: uuid.UUID
+    tasks: list[holdout.HoldoutTask],
+    *,
+    account_id: uuid.UUID,
+    principal_id: uuid.UUID,
+    answers: dict[tuple[str, int], dict[str, object]] | None = None,
 ) -> list[holdout.Attempt]:
+    """`answers`, when given, receives every attempt's answer as shown in the
+    chat, so reviewers judge exactly what was produced (all attempts kept)."""
     from app.modules.research.runs.planner import split_question
 
     attempts: list[holdout.Attempt] = []
@@ -115,6 +121,12 @@ async def run(
                 )
                 continue
             attempts.append(holdout.grade(task, answer, attempt))
+            if answers is not None:
+                answers[(task.task_id, attempt)] = {
+                    "text": answer.text,
+                    "fact_rows": [list(row) for row in answer.fact_rows],
+                    "citation_count": answer.citation_count,
+                }
             print(
                 f"[{attempts[-1].status}] {task.task_id} #{attempt}"
                 + (f": {'; '.join(attempts[-1].reasons)}" if attempts[-1].reasons else "")
@@ -153,7 +165,10 @@ def main() -> None:
     digest = holdout.corpus_hash(args.tasks)
     started = dt.datetime.now(dt.UTC)
     print(f"Corpus {digest[:16]}: {len(tasks)} tasks, started {started.isoformat()}")
-    attempts = asyncio.run(run(tasks, account_id=args.account_id, principal_id=args.principal_id))
+    answers: dict[tuple[str, int], dict[str, object]] = {}
+    attempts = asyncio.run(
+        run(tasks, account_id=args.account_id, principal_id=args.principal_id, answers=answers)
+    )
     report = holdout.score(tasks, attempts)
     print()
     print(holdout.render(report))
@@ -165,7 +180,10 @@ def main() -> None:
                     "corpus_sha256": digest,
                     "started_at": started.isoformat(),
                     "finished_at": dt.datetime.now(dt.UTC).isoformat(),
-                    "attempts": [dataclasses.asdict(a) for a in attempts],
+                    "attempts": [
+                        {**dataclasses.asdict(a), "answer": answers.get((a.task_id, a.attempt))}
+                        for a in attempts
+                    ],
                     "gates": report.gates,
                     "qualifying_corpus": report.qualifying_corpus,
                     "corpus_shortfalls": list(report.corpus_shortfalls),
