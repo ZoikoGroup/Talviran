@@ -108,7 +108,9 @@ from app.modules.market.freshness import STATE_CURRENT, compute_freshness
 from app.modules.market.instrument_resolver import (
     EquityResolution,
     ResolutionStatus,
+    find_equities_in_text,
     find_equity_in_text,
+    resolve_equity_symbol,
 )
 from app.modules.market.models import (
     AcceptedFact,
@@ -4472,6 +4474,129 @@ def _clarify_equity_reply(resolution: EquityResolution) -> ResearchAnswer:
     )
 
 
+def _ticker_words(text: str) -> list[str]:
+    """Words a question uses as tickers: every cashtag, and in a plain price
+    question every bare upper-case word that is not a common abbreviation
+    (the same reading _mentioned_cashtag_ticker and _bare_price_ticker give
+    a single one)."""
+    words = [m.group(1).upper() for m in _CASHTAG_PATTERN.finditer(text)]
+    if (
+        text.upper() != text
+        and not _FUNDAMENTALS_PATTERN.search(text)
+        and _PRICE_WORDING.search(text)
+    ):
+        words += [
+            m.group(1) for m in _BARE_TICKER_PATTERN.finditer(text)
+            if m.group(1) not in _NOT_TICKERS
+        ]
+    return list(dict.fromkeys(words))
+
+
+async def _equities_price_reply(
+    session: AsyncSession, query_text: str
+) -> ResearchAnswer | None:
+    """A question naming more than one share ("AAPL and MSFT", "Apple and
+    ZZZQ"). Each is decided by the resolver Markets uses, so each gets the
+    decision Markets gives it: a covered share its latest close, an
+    uncovered or unpriced one named as such, an ambiguous one a question -
+    never dropped, never mistaken for another (V02; live 2026-12-27 "AAPL
+    and MSFT" was told AAPL is not covered, and "AAPL and ZZZQ" answered
+    AAPL with ZZZQ unmentioned). None when the question names one or none."""
+    resolutions = await find_equities_in_text(session, query_text)
+    named = {
+        token.upper()
+        for r in resolutions
+        for c in r.candidates
+        for token in (c.ticker.split(":")[-1], c.issuer_name.split()[0], c.ticker)
+    }
+    uncovered: list[str] = []
+    for word in _ticker_words(query_text):
+        if word.upper() in named:
+            continue
+        resolution = await resolve_equity_symbol(session, word)
+        if resolution.status == ResolutionStatus.UNRESOLVED:
+            uncovered.append(word)
+    if len(resolutions) + len(uncovered) < 2:
+        return None
+    if not await _display_allowed(session, "twelve-data.equity"):
+        return _default_reply("share prices")
+
+    now = dt.datetime.now(dt.UTC)
+    bundle: EvidenceBundle | None = None
+    sentences: list[str] = []
+    rows: list[tuple[str, str]] = []
+    citations: list[Citation] = []
+    notes: list[str] = []
+    for resolution in resolutions:
+        candidate = resolution.resolved
+        if candidate is None and not resolution.priced_candidates:
+            sentences.append(
+                f"“{resolution.mention}” names listings Talvrin covers, but none has a "
+                "price recorded yet."
+            )
+            continue
+        if candidate is None:
+            listed = "; ".join(f"{c.instrument.name} ({c.ticker})" for c in resolution.candidates)
+            sentences.append(
+                f"“{resolution.mention}” matches more than one listing ({listed}); ask again "
+                "with the exchange and ticker to see its price."
+            )
+            continue
+        fact = await latest_accepted_fact(
+            session, subject_id=candidate.instrument.id, metric_id=METRIC_EQUITY_EOD_PRICE
+        )
+        if fact is None:
+            sentences.append(
+                f"{candidate.instrument.name} ({candidate.ticker}) is covered, but Talvrin "
+                "has no price recorded for it yet."
+            )
+            continue
+        assert fact.knowledge_range.lower is not None  # our own rows always set this
+        knowledge_time = fact.knowledge_range.lower
+        price = f"{_format_equity_price(fact.value['close_price'])} {fact.value['currency_code']}"
+        trade_day = fact.valid_range.lower
+        on_date = f" on {trade_day.date().isoformat()}" if trade_day is not None else ""
+        sentences.append(f"{candidate.instrument.name} ({candidate.ticker}) closed at {price}{on_date}.")
+        rows.append((f"{candidate.instrument.name} ({candidate.ticker})", f"{price}{on_date}"))
+        if bundle is None:
+            bundle = EvidenceBundle(
+                purpose_type="FACTUAL_EXPLANATION", knowledge_time=now, status="ASSEMBLING"
+            )
+            session.add(bundle)
+            await session.flush()
+        session.add(
+            EvidenceMember(evidence_bundle_id=bundle.id, kind="FACT", accepted_fact_id=fact.id)
+        )
+        pill = compute_freshness(
+            metric_id=METRIC_EQUITY_EOD_PRICE, knowledge_time=knowledge_time, now=now
+        )
+        citations.append(
+            Citation(
+                label=f"Twelve Data — end-of-day price, {candidate.ticker}",
+                meta=f"As of {knowledge_time.isoformat()}",
+                pill=pill,
+                kind="link",
+                url="https://twelvedata.com/",
+            )
+        )
+        if (note := _staleness_note(pill=pill, recorded_at=knowledge_time, now=now)) is not None:
+            notes.append(f"{candidate.ticker}: {note}")
+    for word in uncovered:
+        sentences.append(
+            f"{word} is not in Talvrin's covered equities, so no price is shown for it."
+        )
+    return ResearchAnswer(
+        text=" ".join(sentences),
+        facts=FactTable(title="End-of-day share prices", rows=rows) if rows else None,
+        citations=citations,
+        note=" ".join(notes) or None,
+        allowed_output_type=(
+            AllowedOutputType.FACTUAL_EVIDENCE if rows else AllowedOutputType.NEUTRAL_EDUCATION
+        ),
+        evidence_bundle_id=bundle.id if bundle is not None else None,
+    )
+
+
 async def _equity_price_reply(session: AsyncSession, query_text: str) -> ResearchAnswer | None:
     """Returns None (never a reply) when the query doesn't deterministically
     match exactly one onboarded equity - the caller falls through to the
@@ -4480,6 +4605,8 @@ async def _equity_price_reply(session: AsyncSession, query_text: str) -> Researc
     """
     if session is None:
         return None
+    if (several := await _equities_price_reply(session, query_text)) is not None:
+        return several
     match = await _match_equity_instrument(session, query_text)
     if match is None:
         return None

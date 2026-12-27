@@ -234,6 +234,49 @@ async def find_equity_in_text(session: AsyncSession, text: str) -> EquityResolut
     return await _decide(session, matched, mention=mention)
 
 
+async def find_equities_in_text(session: AsyncSession, text: str) -> list[EquityResolution]:
+    """Every company a free-text question names ("AAPL and MSFT", "Apple vs
+    BP"), one resolution each, in the order they first appear. Listings that
+    share a mention ("VOD" on two exchanges, or "Apple" and "AAPL" for one
+    listing) are one company, decided as find_equity_in_text decides one:
+    resolved, or ambiguous with its candidates. Used where a question names
+    several (V02: each gets the decision Markets would give it)."""
+    rows = await _equity_rows(session)
+    # An exchange-qualified ticker names that listing only; the rest of the
+    # text is read as usual, minus those qualified mentions ("BP vs
+    # LSE:VOD" is BP, decided as usual, and LSE:VOD).
+    qualified = [row for row in rows if re.search(rf"\b{re.escape(row.ticker)}\b", text, re.I)]
+    groups: list[tuple[list[_Row], str]] = [([row], row.ticker) for row in qualified]
+    rest = text
+    for row in qualified:
+        rest = re.sub(rf"\b{re.escape(row.ticker)}\b", " ", rest, flags=re.I)
+    qualified_symbols = {row.symbol.upper() for row in qualified}
+    by_tokens: list[tuple[list[_Row], set[str]]] = []
+    for row in rows:
+        if row.symbol.upper() in qualified_symbols:
+            continue
+        tokens = _mentions(row, rest)
+        if not tokens:
+            continue
+        merged = [g for g in by_tokens if g[1] & tokens]
+        group_rows = [row] + [r for g in merged for r in g[0]]
+        group_tokens = tokens.union(*(g[1] for g in merged))
+        by_tokens = [g for g in by_tokens if g not in merged] + [(group_rows, group_tokens)]
+    groups += [(group_rows, sorted(tokens)[0]) for group_rows, tokens in by_tokens]
+
+    def first_seen(group: tuple[list[_Row], str]) -> int:
+        positions = [
+            m.start()
+            for row in group[0]
+            for token in (row.ticker, row.symbol, _issuer_word(row))
+            if (m := re.search(rf"\b{re.escape(token)}\b", text, re.I)) is not None
+        ]
+        return min(positions, default=len(text))
+
+    ordered = sorted(groups, key=first_seen)
+    return [await _decide(session, g_rows, mention=mention) for g_rows, mention in ordered]
+
+
 @dataclass(frozen=True)
 class IdentifiedInstrument:
     instrument_id: uuid.UUID

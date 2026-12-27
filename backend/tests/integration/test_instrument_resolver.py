@@ -3,6 +3,8 @@ Compare (market/instrument_resolver.py). Symbols and issuer names carry a
 random suffix so rows other tests committed can never collide with them."""
 
 import datetime as dt
+import random
+import string
 import uuid
 
 from sqlalchemy.dialects.postgresql import Range
@@ -197,3 +199,65 @@ async def test_chat_asks_which_listing_then_answers_the_one_named(
     )
     assert answer.facts is not None
     assert dict(answer.facts.rows)["Ticker"] == f"NASDAQ:{symbol}"
+
+
+async def test_v02_one_question_naming_several_shares_gets_the_markets_decision_for_each(
+    db_session: AsyncSession,
+) -> None:
+    """V02: a price allowed for one share and not another. Chat and Markets
+    make the same decision for every share, and chat labels the missing ones
+    rather than dropping them or naming the wrong one (live 2026-12-27:
+    "AAPL and MSFT" was told AAPL is not covered; "AAPL and ZZZQ" answered
+    AAPL and never mentioned ZZZQ)."""
+    from app.modules.market.quote_service import get_equity_quotes
+
+    await _allow_research(db_session)
+    db_session.add(
+        CapabilityStatus(
+            capability_code="market.quotes.read", jurisdiction_code=None, status="AVAILABLE"
+        )
+    )
+    covered, unpriced, dual = _symbol(), _symbol(), _symbol()
+    # Never onboarded; letters only, as a real ticker is.
+    uncovered = "Q" + "".join(random.choice(string.ascii_uppercase) for _ in range(3))
+    await _equity(
+        db_session, issuer=f"Covco{covered}", symbol=covered, exchange="NYSE", priced=True
+    )
+    await _equity(
+        db_session, issuer=f"Nopco{unpriced}", symbol=unpriced, exchange="NYSE", priced=False
+    )
+    for exchange in ("LSE", "NASDAQ"):
+        await _equity(
+            db_session, issuer=f"Dualco{dual}", symbol=dual, exchange=exchange, priced=True
+        )
+    await db_session.commit()
+
+    markets = await get_equity_quotes(
+        db_session, tickers=[covered, unpriced, dual, uncovered]
+    )
+    available = {ticker: quote is not None for ticker, quote in markets.items()}
+    assert available == {covered: True, unpriced: False, dual: False, uncovered: False}
+
+    answer = await assemble_research_answer(
+        db_session,
+        query_text=f"What are the share prices of {covered}, {unpriced}, {dual} and {uncovered}?",
+        principal_id=None,
+        account_id=None,
+    )
+    assert answer.facts is not None
+    assert [label for label, _ in answer.facts.rows] == [f"Covco{covered} (NYSE:{covered})"]
+    assert "101.50 USD on 2026-12-04" in answer.text
+    assert f"Nopco{unpriced} (NYSE:{unpriced}) is covered, but Talvrin has no price" in answer.text
+    assert f"LSE:{dual}" in answer.text and f"NASDAQ:{dual}" in answer.text
+    assert f"{uncovered} is not in Talvrin's covered equities" in answer.text
+    assert len(answer.citations) == 1
+
+    two_covered = await assemble_research_answer(
+        db_session,
+        query_text=f"{covered} vs LSE:{dual} price",
+        principal_id=None,
+        account_id=None,
+    )
+    assert two_covered.facts is not None
+    assert len(two_covered.facts.rows) == 2
+    assert "not in Talvrin's covered equities" not in two_covered.text
