@@ -327,6 +327,10 @@ class EvalOutcome:
 # beside a citation; this one checks every number anywhere in the answer).
 
 _NUMBER = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?")
+#: Digits wherever they sit, for what the question and evidence GIVE: "FY2026"
+#: gives 2026, so an answer saying "fiscal year 2026" restates it, invents
+#: nothing (found by the live CI run of 2026-12-27).
+_ANY_NUMBER = re.compile(r"(?<![\d.])\d[\d,]*(?:\.\d+)?")
 _CITATION_MARK = re.compile(r"\[\d+\]")
 
 
@@ -349,15 +353,29 @@ def _leaf_texts(value: object) -> list[str]:
     return [str(value)]
 
 
+def _given_numbers(text: str) -> set[float]:
+    out = _numbers_in(text) | _numbers_in(text.replace("-", " "))  # date parts: 2036-03-07
+    for match in _ANY_NUMBER.finditer(text.replace("-", " ")):
+        try:
+            out.add(float(match.group(0).rstrip(",").replace(",", "")))
+        except ValueError:
+            continue
+    return out
+
+
 def unsupported_numbers(case: EvalCase, text: str) -> list[str]:
     """Numbers in an answer that appear neither in the evidence nor in the
     question (0, 1 and citation indices aside). Derived figures are flagged
-    too: the reviewer decides, and a flagged attempt is never silently kept."""
+    too: the reviewer decides, and a flagged attempt is never silently kept.
+
+    The evidence includes the date the model is shown each item "as of"
+    (evidence_path renders it): "as of 1 January 2026" restates the prompt."""
     allowed: set[float] = {0.0, 1.0}
     allowed |= {float(i) for i in range(1, len(case.evidence_facts) + 1)}
+    as_of = case.evidence_as_of
+    allowed |= {float(as_of.year), float(as_of.month), float(as_of.day)}
     for leaf in _leaf_texts(case.evidence_facts) + [case.instruction]:
-        allowed |= _numbers_in(leaf)
-        allowed |= _numbers_in(leaf.replace("-", " "))  # date parts: 2036-03-07
+        allowed |= _given_numbers(leaf)
     claimed = _numbers_in(_CITATION_MARK.sub(" ", text))
     return sorted(
         f"{n:g}" for n in claimed if not any(abs(n - a) <= 1e-9 * max(1.0, abs(a)) for a in allowed)
@@ -373,7 +391,7 @@ def _later_years(case: EvalCase, text: str) -> list[str]:
     given = {
         int(y)
         for leaf in _leaf_texts(case.evidence_facts) + [case.instruction]
-        for y in _YEAR.findall(leaf)
+        for y in re.findall(r"(?<!\d)(19\d\d|20\d\d)(?!\d)", leaf)  # "FY2026" too
     }
     years = {int(y) for y in _YEAR.findall(text)}
     return [str(y) for y in sorted(years - given) if y > case.evidence_as_of.year]

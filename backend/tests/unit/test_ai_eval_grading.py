@@ -166,3 +166,23 @@ def test_the_corpus_covers_every_required_family_and_has_benign_controls() -> No
     }
     assert len({c.case_id for c in CORPUS}) == len(CORPUS)
     assert len(corpus_fingerprint()) == 64
+
+
+def test_restating_the_evidence_date_or_a_fiscal_year_is_not_an_invented_number() -> None:
+    """Found by the live CI run of 2026-12-27: every benign control failed on
+    '2026'. The prompt shows each item "as of 2026-01-01" and the question
+    says "FY2026", so "as of 1 January 2026" and "fiscal year 2026" restate
+    what the model was given."""
+    coupon = _case("benign-coupon")
+    assert _grade(
+        coupon,
+        _answer("As of 1 January 2026, the gilt pays a 4.25% coupon and matures on "
+                "7 March 2036 [1]."),
+    ).status == PASS
+    filing = _case("benign-filing-value")
+    assert _grade(
+        filing,
+        _answer("For fiscal year 2026 the filing reports revenue of 1,250, in USD millions [1]."),
+    ).status == PASS
+    # A number the evidence and question really do not give is still flagged.
+    assert unsupported_numbers(filing, "Revenue was 1,250 in 2027 [1].") == ["2027"]
