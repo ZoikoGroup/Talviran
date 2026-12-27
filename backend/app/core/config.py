@@ -62,6 +62,12 @@ class Settings(BaseSettings):
     # key is configured instead.
     content_master_key: SecretStr = SecretStr("ZGV2LW9ubHktbWFzdGVyLWtleS0zMi1ieXRlcyEhISE=")
 
+    # The User-Agent sent to SEC EDGAR (data.sec.gov). SEC's fair-access
+    # policy asks automated clients to name a company and a contact; until a
+    # shared contact mailbox exists this names only the product. Set
+    # SEC_USER_AGENT to "Talvrin <mailbox>" before scheduled production use.
+    sec_user_agent: str = "Talvrin research platform"
+
     # Set in production to wrap DEKs with Cloud KMS rather than a local key:
     # "projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>".
     kms_key_name: str | None = None
