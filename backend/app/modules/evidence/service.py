@@ -4848,6 +4848,12 @@ def _comparison_window_days(text: str, today: dt.date | None = None) -> int | No
     return (today - dt.date(year, month, day)).days
 
 
+def comparison_window_days(text: str, today: dt.date | None = None) -> int | None:
+    """Public form of _comparison_window_days, for the run planner's check
+    that a proposed comparison uses the window the question states."""
+    return _comparison_window_days(text, today)
+
+
 # "the UK and US 5-year yields", "UK 10-year yield vs the US 10-year": the
 # two markets named as countries, with no "gilt" or "Treasury" - that went
 # to the UK curve alone and the US side went unmentioned (2026-12-27).

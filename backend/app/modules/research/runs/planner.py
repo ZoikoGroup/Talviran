@@ -60,13 +60,13 @@ def _add_part(chunk: str, parts: list[str], seen: set[str]) -> None:
     parts.append(text)
 
 
-def _part_step(key: str, part: str) -> PlanStep:
+def hypothesis_inputs(part: str) -> dict[str, str] | None:
+    """The evaluate_hypothesis inputs a part states, read deterministically
+    from the user's words; None when the part is not a complete hypothesis.
+    A model-proposed plan must use exactly these (planning.check_faithful)."""
     hypothesis = parse_hypothesis(part)
     if hypothesis is None:
-        return PlanStep(
-            key=key, operator_id=RETRIEVE_EVIDENCE, operator_version=1,
-            inputs={"question": part},
-        )
+        return None
     request = hypothesis.request
     inputs = {
         "question": part,
@@ -79,6 +79,16 @@ def _part_step(key: str, part: str) -> PlanStep:
     }
     if request.threshold is not None:
         inputs["threshold"] = str(request.threshold)
+    return inputs
+
+
+def _part_step(key: str, part: str) -> PlanStep:
+    inputs = hypothesis_inputs(part)
+    if inputs is None:
+        return PlanStep(
+            key=key, operator_id=RETRIEVE_EVIDENCE, operator_version=1,
+            inputs={"question": part},
+        )
     return PlanStep(
         key=key, operator_id=EVALUATE_HYPOTHESIS, operator_version=1, inputs=inputs
     )
@@ -101,4 +111,4 @@ def plan_question(question: str) -> list[PlanStep]:
     return steps
 
 
-__all__ = ["VALIDATE_KEY", "plan_question", "split_question"]
+__all__ = ["VALIDATE_KEY", "hypothesis_inputs", "plan_question", "split_question"]
