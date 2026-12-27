@@ -6253,7 +6253,7 @@ async def series_comparison_reply(
             )
 
     answer = ResearchAnswer(
-        text=" ".join(sentences),
+        text=f"Over the last {days} days: " + " ".join(sentences),
         facts=FactTable(title=f"{left} and {right}, last {days} days", rows=rows),
         citations=citations,
         note=None,
