@@ -469,3 +469,37 @@ async def test_a_job_nobody_drains_is_reported_and_a_live_one_is_left_alone(
     recovered = await jobs_service.recover_stale_jobs(db_session)
     await db_session.commit()
     assert recovered == jobs_service.RecoveredJobs(requeued=0, quarantined=0, canceled=0)
+
+
+async def test_one_account_with_a_long_queue_does_not_hold_back_another(
+    db_session: AsyncSession, supabase_http: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V36: queued jobs are taken one per account per round, so the second
+    account's only question is answered before the first account's backlog
+    is cleared."""
+    busy = await _setup(db_session, supabase_http)
+    quiet = await _setup(db_session, supabase_http)
+    for (account_id, principal_id, conversation_id, dek), count in ((busy, 3), (quiet, 1)):
+        await identity_service.apply_rls_context(
+            db_session, account_id=account_id, principal_id=principal_id
+        )
+        for _ in range(count):
+            await jobs_service.create_job(
+                db_session, account_id=account_id, principal_id=principal_id,
+                conversation_id=conversation_id, query=_QUERY, model=None, dek=dek,
+                idempotency_key=f"test-{uuid.uuid4()}",
+            )
+        await db_session.commit()
+
+    order: list[uuid.UUID] = []
+
+    async def _record(session: AsyncSession, job: jobs_service.ResearchJob) -> None:
+        order.append(job.account_id)
+
+    monkeypatch.setattr(worker_module, "_process_one_job", _record)
+    processed = await worker_module._sweep_accounts(
+        db_session, [(busy[0], busy[1]), (quiet[0], quiet[1])]
+    )
+
+    assert processed == 4
+    assert order == [busy[0], quiet[0], busy[0], busy[0]]
