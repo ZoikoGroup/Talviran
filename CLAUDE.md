@@ -28,6 +28,7 @@ uv run python -m scripts.seed_ai_gateway   # seed the AI provider/model registry
 uv run python -m scripts.ingest_dev_data   # run real connectors against live sources into accepted_fact
 uv run python -m scripts.run_ingestion_worker   # one production-style refresh (exit 1 + PAGE: lines on a problem)
 uv run python -m scripts.run_ingestion_worker --test-alert   # send one test alert email (SMTP from .env) and exit
+uv run python -m scripts.verify_restore --hash   # after a restore: schema at head, stored files match, job queues, checkpoint/RPO (read-only, exit 1 on a problem)
 uv run uvicorn app.main:app --port 8000 --reload   # GET /healthz -> {"status": "ok"}
 
 # Both of these are separate, manually-started background processes - uvicorn alone does not
