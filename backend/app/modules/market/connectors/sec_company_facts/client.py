@@ -84,8 +84,8 @@ def cik10(cik: int) -> str:
     return f"{cik:010d}"
 
 
-def _headers() -> dict[str, str]:
-    return {"User-Agent": get_settings().sec_user_agent, "Accept": "application/json"}
+def _headers(accept: str) -> dict[str, str]:
+    return {"User-Agent": get_settings().sec_user_agent, "Accept": accept}
 
 
 def _retry_after(response: httpx.Response) -> float | None:
@@ -103,6 +103,7 @@ async def sec_get(
     url: str,
     *,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    accept: str = "application/json",
 ) -> httpx.Response:
     """GET under the shared throttle, retrying what a retry can cure and
     stopping for good on a refusal."""
@@ -112,7 +113,7 @@ async def sec_get(
             raise SecAccessStopped(_GATE.stopped)
         await _GATE.wait_turn(sleep)
         try:
-            response = await client.get(url, headers=_headers(), timeout=_TIMEOUT)
+            response = await client.get(url, headers=_headers(accept), timeout=_TIMEOUT)
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             last_error = exc
             response = None
@@ -144,6 +145,22 @@ async def fetch_company_facts(client: httpx.AsyncClient, cik: int) -> httpx.Resp
 
 async def fetch_submissions(client: httpx.AsyncClient, cik: int) -> httpx.Response:
     return await sec_get(client, f"{BASE_URL}/submissions/CIK{cik10(cik)}.json")
+
+
+#: A filing's own folder in EDGAR's archive (FilingSummary.xml, R pages).
+ARCHIVE_URL = "https://www.sec.gov/Archives/edgar/data"
+
+
+def filing_file_url(cik: int, accession: str, name: str) -> str:
+    return f"{ARCHIVE_URL}/{cik}/{accession.replace('-', '')}/{name}"
+
+
+async def fetch_filing_file(
+    client: httpx.AsyncClient, cik: int, accession: str, name: str
+) -> httpx.Response:
+    """One file of a filing (www.sec.gov answers only a declared contact,
+    settings.sec_user_agent), under the same throttle and stop rules."""
+    return await sec_get(client, filing_file_url(cik, accession, name), accept="*/*")
 
 
 def now_utc() -> dt.datetime:

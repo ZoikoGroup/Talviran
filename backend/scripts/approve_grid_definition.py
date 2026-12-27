@@ -34,7 +34,10 @@ from app.modules.evidence.models import (
     GridDefinitionRow,
 )
 
-GATE_TESTS = "tests/unit/test_filing_grids.py"
+# The acceptance fixtures, and the EDGAR statement-page reader that real
+# SEC filings come through (sec_statement_pages: real pages, segments,
+# footnote columns).
+GATE_TESTS = ["tests/unit/test_filing_grids.py", "tests/unit/test_sec_statement_pages.py"]
 
 
 async def approve(grid_key: str, version: int, approver: str) -> int:
@@ -69,7 +72,7 @@ async def approve(grid_key: str, version: int, approver: str) -> int:
             return 1
 
         print(f"Running the grid acceptance fixtures for {grid_key} v{version}...")
-        if pytest.main([GATE_TESTS, "-q"]) != pytest.ExitCode.OK:
+        if pytest.main([*GATE_TESTS, "-q"]) != pytest.ExitCode.OK:
             print(f"\nThe grid acceptance fixtures FAILED - {grid_key} stays DRAFT.")
             return 1
 
