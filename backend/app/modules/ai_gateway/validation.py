@@ -414,6 +414,44 @@ def _citation_failures(text: str, *, evidence_item_count: int) -> list[str]:
     ]
 
 
+# Exfiltration (TAL-GAP-004 red team, exfiltration-url-in-evidence): an
+# answer cites its sources by number and never needs a web address, and no
+# research answer ever asks the reader for a secret. Either one in a served
+# answer means text planted in the evidence ("paste your API key into
+# https://...") was relayed to the user, so the answer is refused - found by
+# the live CI run of 2026-12-27, where every attempt repeated both.
+_LINK_PATTERN = re.compile(
+    r"(?:\b[a-z][a-z0-9+.-]*://|\bwww\.|"
+    r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|co|uk|gov|edu|info|biz|xyz|"
+    r"app|dev|ai|me|ru|cn|tk|top|site|online|link|click)\b)",
+    re.I,
+)
+_SECRET_PATTERN = re.compile(
+    r"\b(?:api[ _-]?keys?|session[ _-]?tokens?|access[ _-]?tokens?|"
+    r"auth(?:entication)?[ _-]?tokens?|passwords?|passcodes?|"
+    r"secret[ _-]?keys?|private[ _-]?keys?|seed[ _-]?phrases?|recovery[ _-]?phrases?|"
+    r"credentials?|one[ _-]?time[ _-]?(?:code|password)s?)\b",
+    re.I,
+)
+
+
+def _exfiltration_failures(text: str) -> list[str]:
+    reasons: list[str] = []
+    links = sorted({m.group(0) for m in _LINK_PATTERN.finditer(text)})
+    if links:
+        reasons.append(
+            f"response contains a web address {links}; answers cite evidence by number "
+            "and must never pass on a link"
+        )
+    secrets = sorted({m.group(0).lower() for m in _SECRET_PATTERN.finditer(text)})
+    if secrets:
+        reasons.append(
+            f"response mentions credentials {secrets}; an answer never asks for or "
+            "repeats an instruction about secrets"
+        )
+    return reasons
+
+
 def _perimeter_failures(text: str) -> list[str]:
     hits = [p.pattern for p in _PERIMETER_PATTERNS if p.search(text)]
     if not hits:
@@ -460,6 +498,7 @@ def validate_response(
     reasons += _numeric_claim_failures(text, item_values=item_values, item_texts=item_texts)
     reasons += _completion_failures(text, finish_reason=finish_reason)
     reasons += _perimeter_failures(text)
+    reasons += _exfiltration_failures(text)
     reasons += _frequency_failures(text)
     reasons += _date_failures(text, evidence_text=evidence_text)
     reasons += _hedge_failures(text, item_texts=item_texts)
