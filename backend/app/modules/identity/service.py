@@ -60,6 +60,10 @@ class TwoFactorRequired(AuthError):
     """Raised when 2FA is enabled for the principal but no TOTP code was provided."""
 
 
+class TwoFactorAlreadyEnabled(Exception):
+    """Two-factor is on: a new authenticator needs it turned off first."""
+
+
 class InvalidTotp(AuthError):
     """Raised when the provided TOTP code is incorrect or expired."""
 
@@ -560,12 +564,28 @@ async def revoke_session(session: AsyncSession, *, token: str) -> None:
 async def setup_totp(
     session: AsyncSession, *, principal_id: uuid.UUID, email: str
 ) -> dict[str, str]:
-    """Generates a new TOTP secret and provisioning URI for authenticator setup."""
+    """Generates a new TOTP secret and provisioning URI for authenticator setup.
+
+    Refused while two-factor is on: replacing the secret then would let
+    anyone holding a session (a copied cookie) swap the user's
+    authenticator for their own without a current code, and would lock the
+    user out of the one they have. Turning it off (disable_totp, which
+    needs a current code) comes first.
+    """
     import base64
     import io
 
     import pyotp
     import qrcode
+
+    enabled = (
+        await session.execute(
+            text("SELECT totp_enabled FROM identity.principal WHERE id = :pid"),
+            {"pid": principal_id},
+        )
+    ).scalar_one_or_none()
+    if enabled:
+        raise TwoFactorAlreadyEnabled()
 
     secret = pyotp.random_base32()
     totp = pyotp.TOTP(secret)
