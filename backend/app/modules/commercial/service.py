@@ -30,7 +30,9 @@ from app.modules.commercial.models import (
 )
 from app.modules.monitoring.models import STATUS_ARMED, MonitoringRule, MonitoringRuleVersion
 
-# Official Price Book according to Chapter 5
+# Official Price Book according to Chapter 5. included_features must be true
+# of the running product (V40) and match frontend/src/data/pricing.ts; a
+# capability that is not live is not listed (claims checked 2026-12-27).
 PRICE_BOOK: dict[PlanTier, PlanDefinition] = {
     PlanTier.EXPLORER: PlanDefinition(
         id=PlanTier.EXPLORER,
@@ -53,19 +55,18 @@ PRICE_BOOK: dict[PlanTier, PlanDefinition] = {
             seat_count=1,
         ),
         included_features=[
-            "Deterministic Sovereign Calculation Engine",
-            "Bitemporal Manifest Verification (Point-in-Time)",
-            "Multi-Asset Institutional Compare Dashboard",
-            "Statutory EDGAR & Companies House Search",
+            "Versioned, golden-tested calculation engine",
+            "Point-in-time replay (what was known, what was public)",
+            "Compare dashboard for curves, FX and covered shares",
+            "Monitoring alerts in-app, by email and web push",
+            "Evidence dossier export (printable, fingerprinted)",
         ],
     ),
     PlanTier.RESEARCH: PlanDefinition(
         id=PlanTier.RESEARCH,
         name="Research",
         badge="Serious Private Investor",
-        tagline=(
-            "Deep sovereign forensic analysis, expanded filings, and continuous alert monitoring."
-        ),
+        tagline="More research runs, monitoring rules and dossier exports for regular use.",
         seats_included=1,
         monthly_price_usd=29,
         annual_price_per_month_usd=24,
@@ -82,12 +83,11 @@ PRICE_BOOK: dict[PlanTier, PlanDefinition] = {
             seat_count=1,
         ),
         included_features=[
-            "Deterministic Sovereign Calculation Engine",
-            "Bitemporal Manifest Verification (Point-in-Time)",
-            "Multi-Asset Institutional Compare Dashboard",
-            "Statutory EDGAR & Companies House Search",
-            "Real-time Alerting (Telegram, Webhook, Email)",
-            "Audit-Grade Evidence Dossier Export (PDF/MD)",
+            "Versioned, golden-tested calculation engine",
+            "Point-in-time replay (what was known, what was public)",
+            "Compare dashboard for curves, FX and covered shares",
+            "Monitoring alerts in-app, by email and web push",
+            "Evidence dossier export (printable, fingerprinted)",
         ],
     ),
     PlanTier.PROFESSIONAL: PlanDefinition(
@@ -95,7 +95,7 @@ PRICE_BOOK: dict[PlanTier, PlanDefinition] = {
         name="Professional",
         badge="Most Popular",
         tagline=(
-            "High-frequency institutional research, sovereign audit trails, and priority queues."
+            "Heavy research use, with multi-part research runs and a large monitoring allowance."
         ),
         seats_included=1,
         monthly_price_usd=79,
@@ -114,22 +114,19 @@ PRICE_BOOK: dict[PlanTier, PlanDefinition] = {
             seat_count=1,
         ),
         included_features=[
-            "Deterministic Sovereign Calculation Engine",
-            "Bitemporal Manifest Verification (Point-in-Time)",
-            "Multi-Asset Institutional Compare Dashboard",
-            "Statutory EDGAR & Companies House Search",
-            "Real-time Alerting with custom condition DSL",
-            "Unlimited Audit-Grade Dossiers (PDF, MD, JSON)",
-            "Priority Research Execution Queue & Dedicated Node",
+            "Versioned, golden-tested calculation engine",
+            "Point-in-time replay (what was known, what was public)",
+            "Compare dashboard for curves, FX and covered shares",
+            "Monitoring alerts in-app, by email and web push",
+            "Evidence dossier export (printable, fingerprinted)",
+            "Multi-part research runs with step-by-step evidence",
         ],
     ),
     PlanTier.TEAMS: PlanDefinition(
         id=PlanTier.TEAMS,
         name="Teams",
         badge="Multi-Seat Pod",
-        tagline=(
-            "Shared institutional evidence archives, collaborative pods, and pooled quota capacity."
-        ),
+        tagline="Three seats on one account, with quotas pooled across the team.",
         seats_included=3,
         monthly_price_usd=249,
         annual_price_per_month_usd=207,
@@ -146,22 +143,18 @@ PRICE_BOOK: dict[PlanTier, PlanDefinition] = {
             seat_count=3,
         ),
         included_features=[
-            "All Professional Plan Entitlements Included",
-            "3 Team Seats Included with Role-Based Access Control",
-            "Shared Institutional Workspace & Dossier Library",
-            "Pooled Team Monitoring Quotas & Shared Webhooks",
-            "Audit-Grade Evidence Cryptographic Chain-of-Custody",
-            "Centralized Team Billing & Seat Management",
-            "Business-Hours Priority SLA & Onboarding Session",
+            "All Professional plan entitlements",
+            "3 team seats included on one account",
+            "Quotas pooled across the team account",
+            "Content-hashed sources and immutable evidence bundles",
+            "One bill for the team",
         ],
     ),
     PlanTier.ENTERPRISE: PlanDefinition(
         id=PlanTier.ENTERPRISE,
         name="Enterprise",
         badge="Bespoke Institutional",
-        tagline=(
-            "Custom institutional deployments, private VPC/on-prem, SCIM SSO, and tailored SLAs."
-        ),
+        tagline="Contracted seats and capacity, scoped with our team.",
         seats_included=10,
         monthly_price_usd=0,  # Custom contracted
         annual_price_per_month_usd=0,
@@ -179,11 +172,8 @@ PRICE_BOOK: dict[PlanTier, PlanDefinition] = {
         ),
         included_features=[
             "Custom seat volume & negotiated capacity",
-            "SAML 2.0 / Okta / Azure AD SSO & SCIM Directory Sync",
-            "Dedicated VPC or On-Premises Bitemporal Node",
-            "Custom Data Connectors (FactSet, Bloomberg, Refinitiv)",
-            "24/7 Dedicated Support Engineer & 99.99% Financial SLA",
-            "Institutional Master Services Agreement (MSA) & Invoicing",
+            "Master services agreement & invoicing",
+            "Single sign-on, deployment and data needs scoped per contract",
         ],
     ),
 }
