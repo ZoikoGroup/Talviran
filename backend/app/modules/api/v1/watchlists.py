@@ -1,6 +1,6 @@
 import uuid
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Response, status
 
 from app.modules.api.v1.deps import IdentityDep, SessionDep
 from app.modules.research import watchlist_service
@@ -109,14 +109,17 @@ async def add_item(
     body: WatchlistItemIn,
     session: SessionDep,
     identity: IdentityDep,
+    response: Response,
 ) -> WatchlistItemOut:
     try:
-        item = await watchlist_service.add_watchlist_item(
+        item, created = await watchlist_service.add_or_get_watchlist_item(
             session,
             watchlist_id=watchlist_id,
             account_id=identity.account_id,
             item_in=body,
         )
+        if not created:
+            response.status_code = status.HTTP_200_OK  # already on the list
         return WatchlistItemOut.model_validate(item)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e

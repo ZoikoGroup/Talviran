@@ -238,7 +238,10 @@ async def resolve_account_entitlement(
     watchlists_count = 0
     try:
         from app.modules.research.watchlist_models import Watchlist
-        watchlists_stmt = select(func.count(Watchlist.id)).where(Watchlist.account_id == account_id)
+        # The starter lists every account is given are not the user's own.
+        watchlists_stmt = select(func.count(Watchlist.id)).where(
+            Watchlist.account_id == account_id, Watchlist.is_starter.is_(False)
+        )
         watchlists_count = (await db.execute(watchlists_stmt)).scalar() or 0
     except Exception:
         watchlists_count = 2

@@ -268,9 +268,13 @@ export default function WatchlistsPage({
         name: itemName.trim(),
         assetClass: itemAssetClass,
       })
+      // A symbol already on the list comes back as the entry it has
+      // (the server keeps one), so it is never shown twice.
       setWatchlists((prev) =>
         prev.map((w) =>
-          w.id === currentList.id ? { ...w, items: [...w.items, added] } : w
+          w.id === currentList.id && !w.items.some((it) => it.id === added.id)
+            ? { ...w, items: [...w.items, added] }
+            : w
         )
       )
       setItemSymbol('')
@@ -446,6 +450,14 @@ export default function WatchlistsPage({
                 {currentList.isDefault && (
                   <span className="rounded bg-primary/15 px-2 py-0.5 text-[10px] font-semibold text-primary">
                     DEFAULT
+                  </span>
+                )}
+                {currentList.isStarter && (
+                  <span
+                    className="rounded bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground"
+                    title="Every account starts with this list. It does not count toward your plan's watchlist limit."
+                  >
+                    STARTER
                   </span>
                 )}
               </div>

@@ -45,6 +45,7 @@ class WatchlistOut(BaseModel):
     name: str
     description: str | None = None
     is_default: bool
+    is_starter: bool = False
     created_at: dt.datetime
     updated_at: dt.datetime
     items: list[WatchlistItemOut] = Field(default_factory=list)

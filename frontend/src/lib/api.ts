@@ -1065,6 +1065,8 @@ export interface Watchlist {
   name: string
   description?: string | null
   isDefault: boolean
+  /** One of the lists every account is given; not counted in the plan's quota. */
+  isStarter: boolean
   createdAt: string
   updatedAt: string
   items: WatchlistItem[]
@@ -1086,6 +1088,7 @@ interface WatchlistWire {
   name: string
   description: string | null
   is_default: boolean
+  is_starter?: boolean
   created_at: string
   updated_at: string
   items: WatchlistItemWire[]
@@ -1107,6 +1110,7 @@ const toWatchlist = (w: WatchlistWire): Watchlist => ({
   name: w.name,
   description: w.description,
   isDefault: w.is_default,
+  isStarter: w.is_starter ?? false,
   createdAt: w.created_at,
   updatedAt: w.updated_at,
   items: (w.items || []).map(toWatchlistItem),
