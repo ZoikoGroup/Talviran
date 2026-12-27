@@ -21,7 +21,7 @@ import asyncio
 import sys
 
 from app.core.db import get_session_factory
-from app.modules.calculation.pipeline.job_queue import run_next_job
+from app.modules.calculation.pipeline.job_queue import recover_stale_jobs, run_next_job
 
 
 async def drain_once() -> int:
@@ -31,6 +31,13 @@ async def drain_once() -> int:
     back another's already-committed result.
     """
     factory = get_session_factory()
+    async with factory() as session:
+        recovered = await recover_stale_jobs(session)
+    if recovered.requeued or recovered.quarantined:
+        print(
+            f"  recovered {recovered.requeued} job(s) left by a stopped worker; "
+            f"quarantined {recovered.quarantined} poison job(s)"
+        )
     processed = 0
     while True:
         async with factory() as session:

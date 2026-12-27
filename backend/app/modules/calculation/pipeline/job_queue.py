@@ -75,6 +75,14 @@ from app.modules.calculation.pipeline.treasury_risk_metrics_pricing import (
 #: (e.g. "gilt_risk_metrics_v1.test.ab12cd34") - matching on this prefix,
 #: not an exact string, is what makes dispatch work identically in both
 #: a seeded-dev spec row and a test's own throwaway spec row.
+#: A CLAIMED job untouched this long lost its worker mid-job (a crash, a
+#: kill, a deploy): one computation takes seconds.
+STALE_CLAIM_AFTER = dt.timedelta(minutes=15)
+#: Claims a job may use before it is quarantined as poison (V34).
+MAX_ATTEMPTS = 3
+#: last_error of a quarantined job; scripts/_job_health.py reports these.
+QUARANTINED_PREFIX = "QUARANTINED"
+
 _GILT_RISK_METRICS_SPEC_PREFIX = "gilt_risk_metrics_v1"
 _TREASURY_PRICE_SPEC_PREFIX = "treasury_price_from_curve_v1"
 _TREASURY_RISK_METRICS_SPEC_PREFIX = "treasury_risk_metrics_v1"
@@ -218,6 +226,52 @@ async def claim_next_job(session: AsyncSession) -> CalculationJob | None:
     job.attempts += 1
     await session.flush()
     return job
+
+
+@dataclass(frozen=True)
+class RecoveredJobs:
+    requeued: int
+    quarantined: int
+
+
+async def recover_stale_jobs(
+    session: AsyncSession,
+    *,
+    now: dt.datetime | None = None,
+    stale_after: dt.timedelta = STALE_CLAIM_AFTER,
+    max_attempts: int = MAX_ATTEMPTS,
+) -> RecoveredJobs:
+    """A job left CLAIMED by a worker that stopped mid-way goes back to
+    PENDING; one that has already used MAX_ATTEMPTS claims is poison and is
+    FAILED as quarantined, so it cannot stop the worker every run (V34).
+    Rows another worker holds are skipped. Commits."""
+    cutoff = (now or dt.datetime.now(dt.UTC)) - stale_after
+    stale = (
+        await session.execute(
+            select(CalculationJob)
+            .where(
+                CalculationJob.status == STATUS_JOB_CLAIMED,
+                CalculationJob.claimed_at < cutoff,
+            )
+            .with_for_update(skip_locked=True)
+        )
+    ).scalars().all()
+    requeued = quarantined = 0
+    for job in stale:
+        if job.attempts >= max_attempts:
+            job.status = STATUS_JOB_FAILED
+            job.last_error = (
+                f"{QUARANTINED_PREFIX}: the worker stopped during this job on each of its "
+                f"{job.attempts} attempts"
+            )
+            job.completed_at = dt.datetime.now(dt.UTC)
+            quarantined += 1
+        else:
+            job.status = STATUS_JOB_PENDING
+            job.claimed_at = None
+            requeued += 1
+    await session.commit()
+    return RecoveredJobs(requeued=requeued, quarantined=quarantined)
 
 
 JobOutcome = (

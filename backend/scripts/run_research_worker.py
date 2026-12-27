@@ -131,6 +131,17 @@ async def _process_one_job(session: AsyncSession, job: jobs_service.ResearchJob)
 async def _sweep_account(
     session: AsyncSession, *, account_id: uuid.UUID, principal_id: uuid.UUID
 ) -> int:
+    # A job a stopped worker left RUNNING goes back to the queue, or is
+    # quarantined after jobs_service.MAX_ATTEMPTS claims (V34).
+    await apply_rls_context(session, account_id=account_id, principal_id=principal_id)
+    recovered = await jobs_service.recover_stale_jobs(session)
+    await session.commit()
+    if recovered.requeued or recovered.quarantined or recovered.canceled:
+        logger.warning(
+            "account %s: requeued %d research job(s) left by a stopped worker, "
+            "quarantined %d, canceled %d",
+            account_id, recovered.requeued, recovered.quarantined, recovered.canceled,
+        )
     processed = 0
     while True:
         # Re-applied every iteration, not just once per account: each

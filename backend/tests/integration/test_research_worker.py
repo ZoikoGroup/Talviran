@@ -19,6 +19,7 @@ import uuid
 
 import httpx
 import pytest
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import scripts.run_research_worker as worker_module
@@ -27,6 +28,7 @@ from app.modules.policy.models import ActivationRecord, CapabilityStatus
 from app.modules.research import jobs_service
 from app.modules.research import service as research_service
 from app.modules.research.crypto import DEK_BYTES, LocalKeyWrapper
+from scripts._job_health import _research_account
 
 _PASSWORD = "correct-horse-9"
 _QUERY = "should I buy this gilt?"
@@ -319,3 +321,151 @@ async def test_two_jobs_in_one_sweep_are_both_processed_exactly_once(
         db_session, conversation_id=conversation_id, dek=dek
     )
     assert len(messages) == 4  # 2 USER + 2 ASSISTANT, one pair per job
+
+
+async def _lose_the_worker(session: AsyncSession, job_id: uuid.UUID) -> None:
+    """The job was claimed and its worker died: still RUNNING, 20 minutes on."""
+    await session.execute(
+        text(
+            "UPDATE research.research_job SET started_at = now() - interval '20 minutes' "
+            "WHERE id = :id"
+        ),
+        {"id": job_id},
+    )
+    await session.commit()
+
+
+async def test_a_job_left_running_by_a_stopped_worker_is_answered_once(
+    db_session: AsyncSession, supabase_http: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V34: crash after claim, before the answer was committed. The next
+    sweep requeues and answers it, with exactly one question and one reply
+    in the conversation - nothing duplicated, nothing half-written."""
+    monkeypatch.setattr(worker_module, "get_key_wrapper", lambda: _WRAPPER)
+    account_id, principal_id, conversation_id, dek = await _setup(db_session, supabase_http)
+    job = await jobs_service.create_job(
+        db_session, account_id=account_id, principal_id=principal_id,
+        conversation_id=conversation_id, query=_QUERY, model=None, dek=dek,
+        idempotency_key=f"test-{uuid.uuid4()}",
+    )
+    await db_session.commit()
+    await identity_service.apply_rls_context(
+        db_session, account_id=account_id, principal_id=principal_id
+    )
+    claimed = await jobs_service.claim_next_queued_job(db_session)
+    assert claimed is not None and claimed.id == job.id
+    await db_session.commit()
+    await identity_service.apply_rls_context(
+        db_session, account_id=account_id, principal_id=principal_id
+    )
+    await _lose_the_worker(db_session, job.id)
+
+    processed = await worker_module._sweep_account(
+        db_session, account_id=account_id, principal_id=principal_id
+    )
+    await identity_service.apply_rls_context(
+        db_session, account_id=account_id, principal_id=principal_id
+    )
+
+    assert processed == 1
+    finished = await jobs_service.get_job(db_session, job_id=job.id)
+    assert finished is not None and finished.status == jobs_service.STATUS_COMPLETED
+    attempts = (
+        await db_session.execute(
+            text("SELECT attempts FROM research.research_job WHERE id = :id"), {"id": job.id}
+        )
+    ).scalar_one()
+    assert attempts == 2
+    messages = await research_service.list_messages(
+        db_session, conversation_id=conversation_id, dek=dek
+    )
+    assert [m.role for m in messages] == ["USER", "ASSISTANT"]
+
+
+async def test_a_job_that_stops_its_worker_every_time_is_quarantined_and_reported(
+    db_session: AsyncSession, supabase_http: httpx.AsyncClient
+) -> None:
+    account_id, principal_id, conversation_id, dek = await _setup(db_session, supabase_http)
+    job = await jobs_service.create_job(
+        db_session, account_id=account_id, principal_id=principal_id,
+        conversation_id=conversation_id, query=_QUERY, model=None, dek=dek,
+        idempotency_key=f"test-{uuid.uuid4()}",
+    )
+    await db_session.commit()
+
+    for _ in range(jobs_service.MAX_ATTEMPTS):
+        await identity_service.apply_rls_context(
+            db_session, account_id=account_id, principal_id=principal_id
+        )
+        claimed = await jobs_service.claim_next_queued_job(db_session)
+        assert claimed is not None and claimed.id == job.id
+        await db_session.commit()
+        await identity_service.apply_rls_context(
+            db_session, account_id=account_id, principal_id=principal_id
+        )
+        await _lose_the_worker(db_session, job.id)
+        await identity_service.apply_rls_context(
+            db_session, account_id=account_id, principal_id=principal_id
+        )
+        await jobs_service.recover_stale_jobs(db_session)
+        await db_session.commit()
+
+    await identity_service.apply_rls_context(
+        db_session, account_id=account_id, principal_id=principal_id
+    )
+    quarantined = await jobs_service.get_job(db_session, job_id=job.id)
+    assert quarantined is not None
+    assert quarantined.status == jobs_service.STATUS_FAILED
+    assert quarantined.error_message == jobs_service.QUARANTINED_MESSAGE
+    assert await jobs_service.claim_next_queued_job(db_session) is None
+    assert await research_service.list_messages(
+        db_session, conversation_id=conversation_id, dek=dek
+    ) == []
+
+    now = dt.datetime.now(dt.UTC)
+    problems = await _research_account(
+        db_session, account_id=account_id, since=now - dt.timedelta(hours=7), now=now
+    )
+    await db_session.commit()
+    assert len(problems) == 1 and "quarantined" in problems[0]
+
+
+async def test_a_job_nobody_drains_is_reported_and_a_live_one_is_left_alone(
+    db_session: AsyncSession, supabase_http: httpx.AsyncClient
+) -> None:
+    """No research worker running: the chat spins with no error anywhere
+    (incident 2026-12-03). A long-QUEUED job is paged; a job a worker is
+    on right now is not touched by recovery."""
+    account_id, principal_id, conversation_id, dek = await _setup(db_session, supabase_http)
+    waiting = await jobs_service.create_job(
+        db_session, account_id=account_id, principal_id=principal_id,
+        conversation_id=conversation_id, query=_QUERY, model=None, dek=dek,
+        idempotency_key=f"test-{uuid.uuid4()}",
+    )
+    await db_session.execute(
+        text(
+            "UPDATE research.research_job SET created_at = now() - interval '25 minutes' "
+            "WHERE id = :id"
+        ),
+        {"id": waiting.id},
+    )
+    await db_session.commit()
+
+    await identity_service.apply_rls_context(
+        db_session, account_id=account_id, principal_id=principal_id
+    )
+    now = dt.datetime.now(dt.UTC)
+    problems = await _research_account(
+        db_session, account_id=account_id, since=now - dt.timedelta(hours=7), now=now
+    )
+    assert len(problems) == 1 and "is the research worker running?" in problems[0]
+
+    claimed = await jobs_service.claim_next_queued_job(db_session)
+    assert claimed is not None and claimed.id == waiting.id
+    await db_session.commit()
+    await identity_service.apply_rls_context(
+        db_session, account_id=account_id, principal_id=principal_id
+    )
+    recovered = await jobs_service.recover_stale_jobs(db_session)
+    await db_session.commit()
+    assert recovered == jobs_service.RecoveredJobs(requeued=0, quarantined=0, canceled=0)

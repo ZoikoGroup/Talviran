@@ -13,5 +13,12 @@ def get_redis() -> Redis:
     """
     global _redis
     if _redis is None:
-        _redis = from_url(get_settings().redis_url, decode_responses=True)
+        # Bounded timeouts: a hung Redis must fail a request quickly (a 503
+        # via app.core.errors), never hold it open (V34).
+        _redis = from_url(
+            get_settings().redis_url,
+            decode_responses=True,
+            socket_connect_timeout=2,
+            socket_timeout=2,
+        )
     return _redis

@@ -18,6 +18,13 @@ AI Gateway call already issued cannot be un-issued from here), so
 request_cancel() only ever sets CANCEL_REQUESTED and the worker is
 responsible for noticing it and transitioning to CANCELED at a safe
 checkpoint (see run_research_worker.py's own docstring for exactly where).
+A worker that dies mid-job leaves it RUNNING (or CANCEL_REQUESTED) with
+nobody to finish it. recover_stale_jobs, called at the start of every
+worker sweep, returns such a job to QUEUED, or cancels it if a cancel was
+asked; after MAX_ATTEMPTS claims it is FAILED as quarantined instead, so a
+job that kills its worker every time cannot stall the queue (V34,
+migration 0055).
+
 A job already COMPLETED/FAILED/CANCELED is left alone - cancelling is
 idempotent, not an error, matching this codebase's "a failed transaction
 is safely retryable" doctrine elsewhere (support.py's idempotency key).
@@ -44,6 +51,20 @@ STATUS_COMPLETED = "COMPLETED"
 STATUS_FAILED = "FAILED"
 STATUS_CANCEL_REQUESTED = "CANCEL_REQUESTED"
 STATUS_CANCELED = "CANCELED"
+
+#: A RUNNING job whose worker has said nothing for this long is taken to be
+#: orphaned (the worker crashed, was killed or redeployed mid-job): an
+#: answer is bounded well inside this by its own model and request timeouts.
+STALE_RUNNING_AFTER = dt.timedelta(minutes=15)
+#: Claims a job may use. A job that has stopped its worker this many times is
+#: poison: it is quarantined (FAILED), never claimed again (V34).
+MAX_ATTEMPTS = 3
+#: Shown to the user on a quarantined job, and how the job health check
+#: (scripts/_job_health.py) recognises one. Safe to show: no internals.
+QUARANTINED_MESSAGE = (
+    "This research request stopped unexpectedly several times and was not retried "
+    "again. Please ask the question again."
+)
 
 @dataclass(frozen=True)
 class ResearchJob:
@@ -207,7 +228,8 @@ async def claim_next_queued_job(session: AsyncSession) -> ResearchJob | None:
         await session.execute(
             text(
                 f"""
-                UPDATE research.research_job SET status = :running, started_at = now()
+                UPDATE research.research_job
+                SET status = :running, started_at = now(), attempts = attempts + 1
                 WHERE id = (
                     SELECT id FROM research.research_job
                     WHERE status = :queued
@@ -342,6 +364,57 @@ async def mark_canceled(session: AsyncSession, *, job_id: uuid.UUID) -> None:
     )
 
 
+@dataclass(frozen=True)
+class RecoveredJobs:
+    requeued: int
+    quarantined: int
+    canceled: int
+
+
+async def recover_stale_jobs(
+    session: AsyncSession,
+    *,
+    now: dt.datetime | None = None,
+    stale_after: dt.timedelta = STALE_RUNNING_AFTER,
+    max_attempts: int = MAX_ATTEMPTS,
+) -> RecoveredJobs:
+    """Resolves the jobs, in the account set in this session's RLS context,
+    that a worker claimed and then stopped working on (module docstring).
+    Locks each row it changes (SKIP LOCKED), so a live worker's job and a
+    second recovering worker are both left alone. Does not commit."""
+    cutoff = (now or dt.datetime.now(dt.UTC)) - stale_after
+    params = {"cutoff": cutoff, "running": STATUS_RUNNING}
+
+    async def _apply(sql: str, extra: dict[str, Any]) -> int:
+        rows = (await session.execute(text(sql), {**params, **extra})).all()
+        return len(rows)
+
+    stale = (
+        "SELECT id FROM research.research_job WHERE status = {status} "
+        "AND started_at < :cutoff {extra} FOR UPDATE SKIP LOCKED"
+    )
+    quarantined = await _apply(
+        "UPDATE research.research_job SET status = :failed, error_message = :msg, "
+        "completed_at = now() WHERE id IN ("
+        + stale.format(status=":running", extra="AND attempts >= :max")
+        + ") RETURNING id",
+        {"failed": STATUS_FAILED, "msg": QUARANTINED_MESSAGE, "max": max_attempts},
+    )
+    requeued = await _apply(
+        "UPDATE research.research_job SET status = :queued, started_at = NULL "
+        "WHERE id IN ("
+        + stale.format(status=":running", extra="AND attempts < :max")
+        + ") RETURNING id",
+        {"queued": STATUS_QUEUED, "max": max_attempts},
+    )
+    canceled = await _apply(
+        "UPDATE research.research_job SET status = :canceled, completed_at = now() "
+        "WHERE id IN (" + stale.format(status=":cancel_requested", extra="") + ") RETURNING id",
+        {"canceled": STATUS_CANCELED, "cancel_requested": STATUS_CANCEL_REQUESTED},
+    )
+    return RecoveredJobs(requeued=requeued, quarantined=quarantined, canceled=canceled)
+
+
 async def get_job(session: AsyncSession, *, job_id: uuid.UUID) -> ResearchJob | None:
     row = (
         await session.execute(
@@ -353,6 +426,11 @@ async def get_job(session: AsyncSession, *, job_id: uuid.UUID) -> ResearchJob | 
 
 
 __all__ = [
+    "MAX_ATTEMPTS",
+    "QUARANTINED_MESSAGE",
+    "STALE_RUNNING_AFTER",
+    "RecoveredJobs",
+    "recover_stale_jobs",
     "STATUS_CANCEL_REQUESTED",
     "STATUS_CANCELED",
     "STATUS_COMPLETED",
