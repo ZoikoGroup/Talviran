@@ -142,3 +142,97 @@ async def test_every_verdict_is_logged_to_policy_decision(db_session: AsyncSessi
     assert [row.decision for row in rows] == ["DENY", "PERMIT"]
     assert rows[0].reason_codes == ["CAPABILITY_UNKNOWN"]
     assert rows[1].allowed_output_type == AllowedOutputType.FACTUAL_EVIDENCE.value
+
+
+# ---- V32: the policy service failing, not denying, still fails closed ----
+
+
+async def _failing_sql(session: AsyncSession, ctx: PolicyContext) -> None:
+    """The policy store errors mid-check (a lost table, a bad row): a real
+    SQL error, which aborts the surrounding Postgres transaction."""
+    from sqlalchemy import text
+
+    await session.execute(text("SELECT * FROM governance.no_such_policy_table"))
+
+
+async def test_a_check_that_raises_denies_and_is_logged(
+    db_session: AsyncSession, monkeypatch: object
+) -> None:
+    import pytest
+
+    from app.modules.policy import pdp
+
+    assert isinstance(monkeypatch, pytest.MonkeyPatch)
+    await _activate_capability(db_session)
+
+    async def _boom(session: AsyncSession, ctx: PolicyContext) -> None:
+        raise RuntimeError("policy check bug")
+
+    monkeypatch.setattr(pdp, "_check_kill_switches", _boom)
+    decision = await evaluate(db_session, _ctx())
+    assert decision.is_permit is False
+    assert decision.reason_codes == ["PDP_EVALUATION_ERROR"]
+    assert decision.allowed_output_type is None
+
+
+async def test_a_policy_store_error_denies_and_leaves_the_caller_usable(
+    db_session: AsyncSession, monkeypatch: object
+) -> None:
+    """V32: before, the aborted transaction also broke the DENY's log write
+    and everything after it, surfacing as a 500. Now the failed check rolls
+    back to a savepoint: the DENY is logged and the caller's own pending
+    work still commits."""
+    import pytest
+
+    from app.modules.policy import pdp
+
+    assert isinstance(monkeypatch, pytest.MonkeyPatch)
+    await _activate_capability(db_session)
+    kept = RightsProfile(code="pdp-v32-caller-work", status="ACTIVE")
+    db_session.add(kept)
+    await db_session.flush()
+
+    monkeypatch.setattr(pdp, "_check_kill_switches", _failing_sql)
+    decision = await evaluate(db_session, _ctx())
+    await db_session.commit()
+
+    assert decision.is_permit is False
+    assert decision.reason_codes == ["PDP_EVALUATION_ERROR"]
+    logged = (
+        await db_session.execute(
+            select(PolicyDecisionRow).where(PolicyDecisionRow.reason_codes.contains(["PDP_EVALUATION_ERROR"]))
+        )
+    ).scalars().all()
+    assert logged and all(row.decision == "DENY" for row in logged)
+    assert await db_session.get(RightsProfile, kept.id) is not None
+
+
+async def test_protected_reads_are_refused_when_the_policy_store_errors(
+    db_session: AsyncSession, monkeypatch: object
+) -> None:
+    """End to end: Markets quotes answer POLICY_BLOCKED and a chat answer is
+    the policy refusal - no value reaches the caller."""
+    import pytest
+
+    from app.core.errors import ErrorCode, TalvrinAPIError
+    from app.modules.evidence import service as evidence_service
+    from app.modules.market.quote_service import get_equity_quotes
+    from app.modules.policy import pdp
+
+    assert isinstance(monkeypatch, pytest.MonkeyPatch)
+    for code in ("market.quotes.read", "research.answer"):
+        db_session.add(
+            CapabilityStatus(capability_code=code, jurisdiction_code=None, status="AVAILABLE")
+        )
+    await _activate_capability(db_session)
+    monkeypatch.setattr(pdp, "_check_kill_switches", _failing_sql)
+
+    with pytest.raises(TalvrinAPIError) as refused:
+        await get_equity_quotes(db_session, tickers=["BP"])
+    assert refused.value.code == ErrorCode.POLICY_BLOCKED
+
+    answer = await evidence_service.assemble_research_answer(
+        db_session, query_text="What is the GBP/USD exchange rate?",
+        principal_id=None, account_id=None,
+    )
+    assert answer == evidence_service._POLICY_BLOCKED_REPLY
