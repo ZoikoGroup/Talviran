@@ -43,6 +43,9 @@ async def make_client(supabase_http: AsyncClient) -> AsyncIterator[ClientFactory
 
     app.dependency_overrides[get_session] = _session_override
     app.dependency_overrides[get_redis] = lambda: redis_client
+    # Sign-in reads Redis through auth's own dependency; without this it falls
+    # back to the process singleton, bound to an earlier test's event loop.
+    app.dependency_overrides[auth_module._redis] = lambda: redis_client
     app.dependency_overrides[auth_module._http] = lambda: supabase_http
 
     @asynccontextmanager

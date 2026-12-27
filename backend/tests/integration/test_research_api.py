@@ -14,6 +14,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from redis.asyncio import from_url as redis_from_url
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
@@ -23,6 +24,7 @@ from sqlalchemy.ext.asyncio import (
 
 from app.core.config import get_settings
 from app.core.db import get_session
+from app.core.redis_client import get_redis
 from app.main import app
 from app.modules.api.v1.chats import WITHHELD_FROM_SHARE
 from app.modules.evidence.models import EvidenceBundle, EvidenceMember
@@ -60,6 +62,10 @@ async def make_client(supabase_http: AsyncClient) -> AsyncIterator[ClientFactory
     settings = get_settings()
     engine = create_async_engine(settings.test_database_url)
     factory = async_sessionmaker(engine, expire_on_commit=False)
+    # A per-test Redis, never the process singleton: that one is bound to the
+    # event loop of whichever test first used it, and a sign-in on a later
+    # test's loop then fails with "attached to a different loop".
+    redis_client = redis_from_url(settings.redis_url, decode_responses=True)
 
     async def _session_override() -> AsyncIterator[AsyncSession]:
         async with factory() as session:
@@ -68,6 +74,8 @@ async def make_client(supabase_http: AsyncClient) -> AsyncIterator[ClientFactory
     app.dependency_overrides[get_session] = _session_override
     app.dependency_overrides[deps.key_wrapper] = lambda: TEST_WRAPPER
     app.dependency_overrides[auth_module._http] = lambda: supabase_http
+    app.dependency_overrides[get_redis] = lambda: redis_client
+    app.dependency_overrides[auth_module._redis] = lambda: redis_client
 
     @asynccontextmanager
     async def _client() -> AsyncIterator[AsyncClient]:
@@ -79,6 +87,7 @@ async def make_client(supabase_http: AsyncClient) -> AsyncIterator[ClientFactory
 
     app.dependency_overrides.clear()
     await engine.dispose()
+    await redis_client.aclose()
 
 
 async def _signed_in(client: AsyncClient) -> str:
