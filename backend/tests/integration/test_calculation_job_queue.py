@@ -288,6 +288,7 @@ async def test_a_job_left_claimed_by_a_stopped_worker_is_requeued_then_quarantin
             assert job.status == STATUS_JOB_PENDING
             assert job.claimed_at is None
 
+    assert job is not None
     assert job.status == STATUS_JOB_FAILED
     assert job.last_error is not None and job.last_error.startswith(QUARANTINED_PREFIX)
     assert job.completed_at is not None

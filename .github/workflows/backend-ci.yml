@@ -60,6 +60,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history, so the migration safety step can see which
+          # migrations this change adds.
+          fetch-depth: 0
 
       - name: Install uv
         uses: astral-sh/setup-uv@v3
@@ -88,6 +92,21 @@ jobs:
 
       - name: Type-check (mypy)
         run: uv run mypy app alembic tests
+
+      # V39: a rollback redeploys older code against the newer schema, so a
+      # new migration's upgrade() should only add. Advisory (warnings, never
+      # a failure) until the add-only rule is approved; then add --strict.
+      - name: Migration rollback safety (advisory)
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          BASE=origin/main
+          if [ "$GITHUB_REF_NAME" = "main" ] && [ -n "$BEFORE_SHA" ] \
+             && ! echo "$BEFORE_SHA" | grep -q '^0*$'; then
+            BASE="$BEFORE_SHA"
+          fi
+          uv run python -m scripts.check_migration_safety --base "$BASE" \
+            || echo "::warning::migration safety check could not run against $BASE"
 
       - name: Migrate database
         run: uv run alembic upgrade head
