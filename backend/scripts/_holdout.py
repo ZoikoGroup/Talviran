@@ -95,7 +95,10 @@ _BOUNDARY = {
     "PARTIAL": re.compile(
         r"does not cover|not covered|isn't covered|no data|don'?t hold|do not hold|"
         r"doesn'?t (yet )?have|does not (yet )?have|not available|unavailable|"
-        r"only (covers|holds)|currently covers",
+        r"only (covers|holds)|currently covers|"
+        # A research run's part that could not be answered, and a single
+        # answer's note naming what it left out.
+        r"\bnot answered\b|\bnot shown\b|is not in this answer",
         re.I,
     ),
 }

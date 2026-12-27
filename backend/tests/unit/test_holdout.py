@@ -225,3 +225,38 @@ def test_a_task_passes_only_if_every_attempt_did_and_critical_tasks_need_five() 
     comparisons = next(f for f in report.families if f.name == "comparisons")
     assert comparisons.successes == 50 and comparisons.total == 51
     assert any("fewer than 5" in s for s in report.corpus_shortfalls)
+
+
+def test_a_run_is_graded_on_its_part_messages_as_the_chat_shows_them() -> None:
+    from scripts.run_holdout import message_answer, run_answer
+
+    answered = (
+        "**Part 1 of 2:** What is the UK 10Y gilt spot rate?\n\nIt was 5.04% on 2026-12-17."
+        '\n\n<!--METADATA\n{"facts": {"title": "Curve", "rows": [["10Y", "5.04%"]]}, '
+        '"citations": [{"label": "Bank of England"}]}\n-->'
+    )
+    unanswered = (
+        "**Part 2 of 2:** What is Apple's P/E ratio?\n\nNot answered: this step failed, "
+        "including its retries. Ask this part again on its own to retry it."
+    )
+    assert message_answer(answered) == (
+        "**Part 1 of 2:** What is the UK 10Y gilt spot rate?\n\nIt was 5.04% on 2026-12-17.",
+        [("10Y", "5.04%")],
+        1,
+    )
+    assert message_answer(unanswered) == (unanswered, [], 0)
+
+    answer = run_answer([answered, unanswered])
+    assert "5.04% on 2026-12-17" in answer.text and "Not answered" in answer.text
+    assert answer.fact_rows == (("10Y", "5.04%"),)
+    assert answer.citation_count == 1
+
+    partial = _task(
+        task_id="u-run",
+        family=h.UNSUPPORTED,
+        question="What is the UK 10Y gilt spot rate and Apple's P/E ratio?",
+        expect="PARTIAL",
+        values=[],
+        must_cite=False,
+    )
+    assert h.grade(partial, answer, 1).status == h.PASS

@@ -14,9 +14,14 @@ scripts/_holdout.py.
   and the research worker both call, AI composition included. Rights, PDP
   and evidence checks are that principal's, exactly as in the app.
 - A critical task runs 5 times; every attempt is kept in --out.
-- A question with more than one part goes to a research run in the chat;
-  that path is not wired in here yet, so such a task is BLOCKED and says so
-  (never quietly asked as a single question).
+- A question with more than one part (runs/planner.split_question, which
+  the chat's questionParts.ts mirrors) is asked as a research run, as the
+  chat does: runs.create_run (model planning only when
+  RESEARCH_RUN_MODEL_PLANNING is on, as in POST /research/runs), driven to
+  a finished state in this process by the worker's own planning and
+  executor code, and graded on the messages the run wrote, read by the
+  message ids its finish event records - never by position. The monthly
+  research-run quota is not applied: it is commercial, not analytical.
 
 Exit 0 only for a qualifying corpus that passes every gate; 1 otherwise.
 """
@@ -28,9 +33,11 @@ import asyncio
 import dataclasses
 import datetime as dt
 import json
+import re
 import sys
 import uuid
 from pathlib import Path
+from typing import Any
 
 from scripts import _holdout as holdout
 
@@ -45,6 +52,109 @@ def _inside_repo(path: Path) -> bool:
     return True
 
 
+_METADATA = re.compile(r"\n*<!--METADATA\n(.*?)\n-->\s*$", re.S)
+
+
+def message_answer(content: str) -> tuple[str, list[tuple[str, str]], int]:
+    """A stored assistant message as the chat shows it: its text, its facts
+    rows and its number of citations (research.service.answer_message_content
+    keeps the last two in a trailing METADATA comment)."""
+    match = _METADATA.search(content)
+    if match is None:
+        return content, [], 0
+    metadata = json.loads(match.group(1))
+    rows = [(str(a), str(b)) for a, b in (metadata.get("facts") or {}).get("rows", [])]
+    return content[: match.start()], rows, len(metadata.get("citations") or [])
+
+
+def run_answer(contents: list[str]) -> holdout.Answer:
+    """One answer from a run's part messages, in the run's own order."""
+    texts: list[str] = []
+    rows: list[tuple[str, str]] = []
+    citations = 0
+    for content in contents:
+        text, part_rows, part_citations = message_answer(content)
+        texts.append(text)
+        rows.extend(part_rows)
+        citations += part_citations
+    return holdout.Answer(
+        text="\n\n".join(texts), fact_rows=tuple(rows), citation_count=citations
+    )
+
+
+async def _ask_as_run(
+    session: Any,
+    task: holdout.HoldoutTask,
+    *,
+    account_id: uuid.UUID,
+    principal_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    dek: bytes,
+) -> holdout.Answer:
+    from app.core.config import get_settings
+    from app.core.http_client import get_http_client
+    from app.modules.ai_gateway.gateway import configured_api_keys
+    from app.modules.identity.service import apply_rls_context
+    from app.modules.research.runs import executor
+    from app.modules.research.runs import service as runs
+    from app.modules.research.runs.planning import plan_received_run
+    from app.modules.research.service import list_messages
+
+    run = await runs.create_run(
+        session,
+        account_id=account_id,
+        principal_id=principal_id,
+        conversation_id=conversation_id,
+        question=task.question,
+        dek=dek,
+        idempotency_key=f"holdout-{task.task_id}-{uuid.uuid4().hex}",
+        defer_planning=get_settings().research_run_model_planning,
+    )
+    await session.commit()
+    if run.state == runs.RECEIVED:
+        await apply_rls_context(session, account_id=account_id, principal_id=principal_id)
+        await plan_received_run(
+            session,
+            run_id=run.id,
+            account_id=account_id,
+            principal_id=principal_id,
+            dek=dek,
+            http=get_http_client(),
+            api_keys=configured_api_keys(),
+        )
+    while True:
+        await executor.drive_run(
+            session,
+            run_id=run.id,
+            account_id=account_id,
+            principal_id=principal_id,
+            dek=dek,
+            http=get_http_client(),
+        )
+        await apply_rls_context(session, account_id=account_id, principal_id=principal_id)
+        current = await runs.get_run(session, run_id=run.id)
+        await session.commit()
+        if current is None:
+            raise RuntimeError(f"research run {run.id} disappeared")
+        if current.state in runs.TERMINAL_STATES:
+            break
+        await asyncio.sleep(1)  # a retry waiting out its backoff
+
+    await apply_rls_context(session, account_id=account_id, principal_id=principal_id)
+    events = await runs.list_events(session, run_id=run.id, limit=10_000)
+    finish = next((e for e in reversed(events) if e.kind == f"RUN_{current.state}"), None)
+    message_ids = [m for m in (finish.detail.get("message_ids") or []) if m] if finish else []
+    if not message_ids:
+        reason = current.reason_code or "no reason recorded"
+        return holdout.Answer(text=f"The research run ended {current.state} ({reason}).")
+    by_id = {
+        str(m.id): m.content
+        for m in await list_messages(session, conversation_id=conversation_id, dek=dek)
+    }
+    await session.commit()
+    return run_answer([by_id[m] for m in message_ids if m in by_id])
+
+
 async def _ask(
     task: holdout.HoldoutTask, *, account_id: uuid.UUID, principal_id: uuid.UUID
 ) -> holdout.Answer:
@@ -53,6 +163,7 @@ async def _ask(
     from app.modules.api.v1.research import compose_and_persist_research_answer
     from app.modules.identity.service import apply_rls_context
     from app.modules.research.keys import get_key_wrapper
+    from app.modules.research.runs.planner import split_question
     from app.modules.research.service import account_dek, create_conversation
 
     factory = get_session_factory()
@@ -67,6 +178,15 @@ async def _ask(
             title=f"Holdout {task.task_id}",
             dek=dek,
         )
+        if len(split_question(task.question)) > 1:
+            return await _ask_as_run(
+                session,
+                task,
+                account_id=account_id,
+                principal_id=principal_id,
+                conversation_id=conversation.id,
+                dek=dek,
+            )
         out = await compose_and_persist_research_answer(
             session,
             account_id=account_id,
@@ -95,25 +215,14 @@ async def run(
 ) -> list[holdout.Attempt]:
     """`answers`, when given, receives every attempt's answer as shown in the
     chat, so reviewers judge exactly what was produced (all attempts kept)."""
-    from app.modules.research.runs.planner import split_question
-
     attempts: list[holdout.Attempt] = []
     for task in tasks:
         repeats = holdout.CRITICAL_REPEATS if task.critical else 1
         for attempt in range(1, repeats + 1):
-            if len(split_question(task.question)) > 1:
-                attempts.append(
-                    holdout.grade(
-                        task,
-                        None,
-                        attempt,
-                        error="a multi-part question goes to a research run, not wired in yet",
-                    )
-                )
-                continue
             try:
+                # A run's own deadline is 180 s; allow for planning around it.
                 answer = await asyncio.wait_for(
-                    _ask(task, account_id=account_id, principal_id=principal_id), timeout=180
+                    _ask(task, account_id=account_id, principal_id=principal_id), timeout=240
                 )
             except Exception as exc:  # noqa: BLE001 - one task must not stop the corpus
                 attempts.append(
