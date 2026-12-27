@@ -144,3 +144,73 @@ def test_a_page_that_is_not_a_statement_is_refused() -> None:
 
 def test_the_same_page_always_gives_the_same_table() -> None:
     assert _page(_AAPL, "R3.htm") == _page(_AAPL, "R3.htm")
+
+
+# ---- independent reconciliation: companyfacts vs the printed statement ------
+
+import dataclasses  # noqa: E402
+import datetime as dt  # noqa: E402
+
+from app.modules.evidence.grids.crosscheck import (  # noqa: E402
+    CrossCheckOutcome,
+    HeldFigure,
+    crosscheck,
+    header_end_date,
+)
+from app.modules.market.connectors.sec_company_facts.mapping import (  # noqa: E402
+    FundamentalCandidate,
+    parse_company_facts,
+)
+from app.modules.market.pipeline.sec_fundamentals_ingest import collapse_filings  # noqa: E402
+
+
+def _held_from_companyfacts() -> list[HeldFigure]:
+    raw = (_FIXTURES / "sec_companyfacts_CIK0000320193.json").read_bytes()
+    rows = parse_company_facts(raw)
+    kept = collapse_filings(r for r in rows if isinstance(r, FundamentalCandidate))
+    return [
+        HeldFigure(c.metric_id, f"{c.taxonomy}:{c.concept}", c.period_start, c.period_end,
+                   c.value, c.unit)
+        for c in kept
+    ]
+
+
+def test_every_figure_held_for_the_printed_years_agrees_with_the_statement() -> None:
+    checks = crosscheck(_page(_AAPL, "R3.htm"), _held_from_companyfacts())
+    # Revenue, net income, basic and diluted EPS for each of the 3 printed
+    # years; total assets (a balance) is not checked against an income
+    # statement, and years the page does not print are left out.
+    assert len(checks) == 12
+    assert {c.outcome for c in checks} == {CrossCheckOutcome.AGREES}
+    [revenue] = [
+        c for c in checks
+        if c.figure.metric_id == "SEC_ANNUAL_REVENUE"
+        and c.figure.period_end == dt.date(2025, 9, 27)
+    ]
+    assert (revenue.page_value, revenue.page_text) == (Decimal("416161000000"), "$ 416,161")
+    assert revenue.locator is not None and revenue.locator["row"] == 1
+
+
+def test_a_figure_that_does_not_match_the_page_is_shown_never_resolved() -> None:
+    held = [f for f in _held_from_companyfacts() if f.period_end == dt.date(2025, 9, 27)]
+    wrong = dataclasses.replace(
+        next(f for f in held if f.metric_id == "SEC_ANNUAL_REVENUE"), value=Decimal("416000000000")
+    )
+    [check] = crosscheck(_page(_AAPL, "R3.htm"), [wrong])
+    assert check.outcome is CrossCheckOutcome.DIFFERS
+    assert (check.figure.value, check.page_value) == (
+        Decimal("416000000000"), Decimal("416161000000")
+    )
+
+
+def test_a_concept_the_page_only_shows_for_a_segment_is_not_on_page() -> None:
+    held = HeldFigure("X", "us-gaap:Revenues", dt.date(2024, 9, 29), dt.date(2025, 9, 27),
+                      Decimal("1"), "USD")
+    [check] = crosscheck(_page(_AAPL, "R3.htm"), [held])
+    assert check.outcome is CrossCheckOutcome.NOT_ON_PAGE
+
+
+def test_printed_period_headers_are_read_as_dates() -> None:
+    assert header_end_date("12 Months Ended Sep. 27, 2025") == dt.date(2025, 9, 27)
+    assert header_end_date("May 31, 2025") == dt.date(2025, 5, 31)
+    assert header_end_date("12 Months Ended") is None

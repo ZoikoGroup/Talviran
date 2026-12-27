@@ -6,7 +6,8 @@ version, ready for a filing grid (plan item 2.7, INT-03.2). Manual only:
     uv run python -m scripts.read_sec_statement AAPL 0000320193-25-000079 \\
         --statement "CONSOLIDATED STATEMENTS OF OPERATIONS" [--definition grid.json]
         stores that statement page and prints its rows; with --definition,
-        stores the definition (DRAFT) and the grid read from the page
+        stores the definition (DRAFT) and the grid read from the page; with
+        --crosscheck, compares Talvrin's stored SEC figures with the page
 
 Only the covered shares (sec_fundamentals_ingest.COVERED_COMPANIES), and
 only a filing SEC's own company record lists for that CIK - never a
@@ -23,20 +24,24 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import datetime as dt
 import json
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 import httpx
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session_factory
+from app.modules.evidence.grids.crosscheck import CrossCheckOutcome, HeldFigure, crosscheck
 from app.modules.evidence.grids.edgar import (
     StatementPageError,
     parse_filing_summary,
     parse_statement_page,
 )
-from app.modules.evidence.grids.model import definition_from_json
+from app.modules.evidence.grids.model import ParsedTable, definition_from_json
 from app.modules.evidence.grids.store import extract_and_store, load_result
 from app.modules.evidence.pipeline.acquire import AcquisitionRejected, acquire_document
 from app.modules.market.connectors.sec_company_facts.client import (
@@ -47,6 +52,12 @@ from app.modules.market.connectors.sec_company_facts.client import (
     now_utc,
 )
 from app.modules.market.connectors.sec_company_facts.mapping import parse_submissions
+from app.modules.market.models import AcceptedFact
+from app.modules.market.pipeline.equity_ingest import ALIAS_TYPE_TICKER
+from app.modules.market.pipeline.identity_resolution import (
+    ResolvedIdentity,
+    resolve_instrument_by_alias,
+)
 from app.modules.market.pipeline.sec_fundamentals_ingest import (
     COVERED_COMPANIES,
     RIGHTS_PROFILE_CODE,
@@ -57,7 +68,47 @@ from app.modules.rights.models import RightsProfile
 DATASET_CODE = "filing-statements"
 
 
-async def run(ticker: str, accession: str, statement: str | None, definition: Path | None) -> int:
+async def _crosscheck(session: AsyncSession, alias: str, table: ParsedTable) -> int:
+    """Talvrin's stored SEC figures for this share against the page; 1 if
+    any differs (shown, never resolved)."""
+    identity = await resolve_instrument_by_alias(
+        session, alias_type=ALIAS_TYPE_TICKER, alias_value=alias
+    )
+    if not isinstance(identity, ResolvedIdentity):
+        print(f"{alias} is not held: nothing to cross-check")
+        return 0
+    facts = (
+        await session.execute(
+            select(AcceptedFact).where(
+                AcceptedFact.subject_id == identity.instrument_id,
+                AcceptedFact.metric_id.like("SEC_%"),
+                AcceptedFact.status == "ACTIVE",
+            )
+        )
+    ).scalars()
+    figures = [
+        HeldFigure(
+            f.metric_id, f"{f.value['taxonomy']}:{f.value['concept']}",
+            dt.date.fromisoformat(f.value["period_start"]) if f.value["period_start"] else None,
+            dt.date.fromisoformat(f.value["period_end"]), Decimal(f.value["value"]),
+            f.value["unit"],
+        )
+        for f in facts
+    ]
+    checks = crosscheck(table, figures)
+    for c in checks:
+        print(
+            f"  {c.outcome}: {c.figure.metric_id} {c.figure.period_end} held "
+            f"{c.figure.value:,f} {c.figure.unit}, page {c.page_text!r}"
+        )
+    print(f"Cross-check: {len(checks)} figure(s) on this page.")
+    return 1 if any(c.outcome != CrossCheckOutcome.AGREES for c in checks) else 0
+
+
+async def run(
+    ticker: str, accession: str, statement: str | None, definition: Path | None,
+    check: bool = False,
+) -> int:
     company = next((c for c in COVERED_COMPANIES if c.sec_ticker == ticker.upper()), None)
     if company is None:
         print(f"{ticker} is not a covered share", file=sys.stderr)
@@ -145,6 +196,8 @@ async def run(ticker: str, accession: str, statement: str | None, definition: Pa
                 value = "-" if cell.value is None else f"{cell.value:,f}"
                 print(f"  {cell.row_id}/{cell.column_id}: {cell.state} {value} {cell.unit}")
         await session.commit()
+        if check:
+            return await _crosscheck(session, company.ticker_alias, table)
     return 0
 
 
@@ -154,8 +207,13 @@ def main() -> None:
     parser.add_argument("accession")
     parser.add_argument("--statement")
     parser.add_argument("--definition", type=Path)
+    parser.add_argument(
+        "--crosscheck", action="store_true",
+        help="compare Talvrin's stored SEC figures for the share with the page",
+    )
     args = parser.parse_args()
-    sys.exit(asyncio.run(run(args.ticker, args.accession, args.statement, args.definition)))
+    sys.exit(asyncio.run(run(args.ticker, args.accession, args.statement, args.definition,
+                                 args.crosscheck)))
 
 
 if __name__ == "__main__":
