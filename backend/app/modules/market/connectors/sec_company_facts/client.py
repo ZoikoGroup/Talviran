@@ -19,9 +19,8 @@ Access rules (TAL-DATA-REG-003 §4.1):
   never keeps knocking after being refused. A 429 that outlasts the
   retries stops access the same way.
 
-The User-Agent is settings.sec_user_agent; it must name the requester and a
-monitored contact (Zoiko Markets Inc. and the regulatory mailbox) before
-any scheduled use.
+The User-Agent is settings.sec_user_agent: the requester (Zoiko Markets
+Inc.) and its monitored regulatory-data mailbox, as the directive names.
 """
 
 from __future__ import annotations

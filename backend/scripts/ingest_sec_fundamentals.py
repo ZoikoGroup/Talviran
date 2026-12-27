@@ -3,9 +3,9 @@ accepted_fact (plan item 5.1, G18). Manual for now:
 
     uv run python -m scripts.ingest_sec_fundamentals
 
-Not on the ingestion timer yet: SEC's fair-access policy asks scheduled
-clients to name a contact, so settings.sec_user_agent should carry the
-shared mailbox before this runs unattended. Ten requests a run (two per
+Not on the ingestion timer: TAL-DATA-REG-003 approves setup and controlled
+testing only, not production activation. Requests name Zoiko Markets Inc.
+and its regulatory-data mailbox (settings.sec_user_agent). Ten requests a run (two per
 company) under the client's shared throttle (5 a second, half SEC's limit),
 with backoff on 429/5xx; a 403 stops every further SEC request at once
 (TAL-DATA-REG-003 §4.1). A response identical to one already stored (same
