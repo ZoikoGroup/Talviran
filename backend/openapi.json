@@ -5054,6 +5054,11 @@
             "title": "Is Default",
             "type": "boolean"
           },
+          "is_starter": {
+            "default": false,
+            "title": "Is Starter",
+            "type": "boolean"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/WatchlistItemOut"
