@@ -151,6 +151,32 @@ async def test_different_curve_dates_are_both_recorded_honestly(db_session: Asyn
     assert row.as_of_date == dt.date(2026, 10, 21)  # the more recent of the two
 
 
+async def test_the_latest_date_both_curves_have_is_used(db_session: AsyncSession) -> None:
+    """UK 17 Dec minus US 24 Dec is not a spread (2.8 holdout run,
+    2026-12-27): when both curves have a recent shared date, that day's two
+    values are compared, even though the US curve has a newer point."""
+    spec_id = await _seed_spec(db_session)
+    await _seed_uk_curve_point(
+        db_session, tenor_years=10, rate="5.0402", valid_day=dt.date(2026, 12, 17)
+    )
+    await _seed_treasury_curve_point(
+        db_session, tenor_field="BC_10YEAR", rate="4.9900", valid_day=dt.date(2026, 12, 17)
+    )
+    await _seed_treasury_curve_point(
+        db_session, tenor_field="BC_10YEAR", rate="5.0400", valid_day=dt.date(2026, 12, 24)
+    )
+
+    result = await compute_and_persist_gilt_treasury_spread(
+        db_session, tenor_years=10, calculation_specification_id=spec_id
+    )
+    await db_session.commit()
+
+    assert isinstance(result, SpreadComputed)
+    assert result.uk_as_of == result.us_as_of == dt.date(2026, 12, 17)
+    assert result.us_yield_pct == Decimal("4.9900")
+    assert result.spread_bp == Decimal("5.02")
+
+
 async def test_recompute_with_same_inputs_is_no_change(db_session: AsyncSession) -> None:
     spec_id = await _seed_spec(db_session)
     await _seed_uk_curve_point(

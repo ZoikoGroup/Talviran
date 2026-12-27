@@ -15,6 +15,12 @@ a bug — see accepted_fact_as_of's own docstring for the same lag
 observation). Both underlying dates are recorded in the result's own
 value dict, never silently conflated into one, so a reader can see
 exactly how stale either side is.
+
+Since 2026-12-27 it first takes the latest date BOTH curves have (among
+each one's newest 31 points): backfill keeps both daily now, and a spread
+across two different days (UK 17 December minus US 24 December) is not a
+spread. Each curve's own latest point is the fallback only when the two
+share no recent date.
 """
 
 import datetime as dt
@@ -37,6 +43,7 @@ from app.modules.calculation.specs.gilt_treasury_spread_v1.implementation import
     SpreadInputs,
     compute_spread,
 )
+from app.modules.market.models import AcceptedFact
 from app.modules.market.pipeline.curve_ingest import (
     METRIC_UK_GILT_NOMINAL_SPOT_CURVE,
     curve_point_subject_id,
@@ -45,7 +52,7 @@ from app.modules.market.pipeline.treasury_curve_ingest import (
     METRIC_US_TREASURY_PAR_YIELD_CURVE,
     treasury_curve_point_subject_id,
 )
-from app.modules.market.queries import latest_accepted_fact
+from app.modules.market.queries import latest_accepted_fact, latest_shared_date_facts
 
 METRIC_GILT_TREASURY_SPREAD = "GILT_TREASURY_SPREAD"
 
@@ -120,19 +127,28 @@ async def compute_and_persist_gilt_treasury_spread(
             reason=f"{tenor_years}Y is not one of the comparable tenors {comparable}"
         )
 
-    uk_fact = await latest_accepted_fact(
-        session,
-        subject_id=curve_point_subject_id(Decimal(tenor_years)),
-        metric_id=METRIC_UK_GILT_NOMINAL_SPOT_CURVE,
+    uk_series = (
+        curve_point_subject_id(Decimal(tenor_years)),
+        METRIC_UK_GILT_NOMINAL_SPOT_CURVE,
     )
+    us_series = (
+        treasury_curve_point_subject_id(treasury_field),
+        METRIC_US_TREASURY_PAR_YIELD_CURVE,
+    )
+    shared = await latest_shared_date_facts(session, left=uk_series, right=us_series)
+    uk_fact: AcceptedFact | None
+    us_fact: AcceptedFact | None
+    if shared is not None:
+        uk_fact, us_fact = shared
+    else:
+        uk_fact = await latest_accepted_fact(
+            session, subject_id=uk_series[0], metric_id=uk_series[1]
+        )
+        us_fact = await latest_accepted_fact(
+            session, subject_id=us_series[0], metric_id=us_series[1]
+        )
     if uk_fact is None:
         return SpreadSkipped(reason=f"no UK gilt curve point published yet for {tenor_years}Y")
-
-    us_fact = await latest_accepted_fact(
-        session,
-        subject_id=treasury_curve_point_subject_id(treasury_field),
-        metric_id=METRIC_US_TREASURY_PAR_YIELD_CURVE,
-    )
     if us_fact is None:
         return SpreadSkipped(
             reason=f"no US Treasury curve point published yet for {tenor_years}Y"

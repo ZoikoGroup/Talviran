@@ -693,3 +693,16 @@ def test_a_comparison_window_is_read_in_calendar_days() -> None:
     assert _comparison_window_days("for 1 month", dt.date(2026, 3, 31)) == 31  # to 2026-02-28
     assert _comparison_window_days("over 0 days", today) is None
     assert _comparison_window_days("Compare UK and US 10Y yields", today) is None
+
+
+def test_uk_and_us_named_as_countries_is_a_two_market_question() -> None:
+    from app.modules.evidence.service import _is_uk_us_yield_comparison, _names_uk_and_us_yields
+
+    assert _is_uk_us_yield_comparison("Compare the UK and US 5-year yields")
+    assert _is_uk_us_yield_comparison("UK 10-year yield vs the US 10-year")
+    assert _names_uk_and_us_yields("What are the UK and US 10 year yields?")
+    assert _names_uk_and_us_yields("US versus UK rates")
+    # "us" the pronoun, and a country pair with no rate word, are not.
+    assert not _names_uk_and_us_yields("Show the UK 10-year yield and tell us the date")
+    assert not _names_uk_and_us_yields("Compare UK and US inflation")
+    assert not _names_uk_and_us_yields("What is the UK 10-year gilt yield?")

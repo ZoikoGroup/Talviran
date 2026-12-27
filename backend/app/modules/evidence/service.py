@@ -4721,12 +4721,30 @@ def _comparison_window_days(text: str, today: dt.date | None = None) -> int | No
     return (today - dt.date(year, month, day)).days
 
 
+# "the UK and US 5-year yields", "UK 10-year yield vs the US 10-year": the
+# two markets named as countries, with no "gilt" or "Treasury" - that went
+# to the UK curve alone and the US side went unmentioned (2026-12-27).
+_UK_TERM = r"(?:uk|u\.k\.|british|britain)"
+_US_TERM = r"(?:us|u\.s\.|american)"
+_PAIR_JOIN = r"(?:and|vs\.?|versus|with|against|to|&)\s+(?:the\s+)?"
+_UK_US_PAIR_PATTERN = re.compile(
+    rf"\b{_UK_TERM}\b[^.?!]{{0,40}}\b{_PAIR_JOIN}{_US_TERM}\b"
+    rf"|\b{_US_TERM}\b[^.?!]{{0,40}}\b{_PAIR_JOIN}{_UK_TERM}\b",
+    re.I,
+)
+_RATE_WORD_PATTERN = re.compile(r"\b(?:yields?|rates?|curves?)\b", re.I)
+
+
+def _names_uk_and_us_yields(text: str) -> bool:
+    """Both the UK and US rate markets asked about: by gilt and Treasury, or
+    by country with a yield/rate/curve word."""
+    if _mentions_gilt(text) and _mentions_us_treasury_anywhere(text):
+        return True
+    return bool(_UK_US_PAIR_PATTERN.search(text)) and bool(_RATE_WORD_PATTERN.search(text))
+
+
 def _is_uk_us_yield_comparison(text: str) -> bool:
-    return (
-        bool(_COMPARE_PATTERN.search(text))
-        and _mentions_gilt(text)
-        and _mentions_us_treasury_anywhere(text)
-    )
+    return bool(_COMPARE_PATTERN.search(text)) and _names_uk_and_us_yields(text)
 
 
 # What a question can ask for that an answer may lack (TAL-GAP-001 G03/G06,
@@ -4902,7 +4920,7 @@ def _unanswered_parts(query_text: str, answer: ResearchAnswer) -> tuple[str, ...
             "fundamentals."
         )
 
-    if _mentions_gilt(query_text) and _mentions_us_treasury_anywhere(query_text):
+    if _names_uk_and_us_yields(query_text):
         has_uk = _answer_mentions(answer, "gilt") or _answer_mentions(answer, "Bank of England")
         has_us = _answer_mentions(answer, "Treasury")
         if has_uk and not has_us:
@@ -6197,11 +6215,42 @@ async def series_comparison_reply(
             Citation(label=s.source, meta=f"Latest {last.date.isoformat()}", pill=pill, kind="link")
         )
 
-    (lv, lu), (rv, ru) = latest[left], latest[right]
+    (_, lu), (_, ru) = latest[left], latest[right]
     if lu == ru and lu != series_service.UNIT_PRICE:
-        gap = _series_change_text(lv - rv, lu).lstrip("+")
-        rows.append((f"{left} minus {right}", gap))
-        sentences.append(f"The latest {left} minus {right} is {gap}.")
+        # The gap is taken on one day both series have, never across two
+        # different days (2.8 holdout run, 2026-12-27).
+        left_s, right_s = series[left], series[right]
+        assert left_s is not None and right_s is not None
+        left_by_date = {p.date: p for p in left_s.points}
+        right_by_date = {p.date: p for p in right_s.points}
+        shared = left_by_date.keys() & right_by_date.keys()
+        if shared:
+            day = max(shared)
+            left_p, right_p = left_by_date[day], right_by_date[day]
+            gap = _series_change_text(left_p.value - right_p.value, lu).lstrip("+")
+            cited = {
+                p.fact_id
+                for s in (left_s, right_s)
+                for p in (s.points[0], s.points[-1])
+            }
+            for gap_point in (left_p, right_p):
+                if gap_point.fact_id is not None and gap_point.fact_id not in cited:
+                    session.add(
+                        EvidenceMember(
+                            evidence_bundle_id=bundle.id, kind="FACT",
+                            accepted_fact_id=gap_point.fact_id,
+                        )
+                    )
+            rows.append((f"{left} minus {right} ({day.isoformat()})", gap))
+            sentences.append(
+                f"On {day.isoformat()}, the latest date both have, {left} minus {right} "
+                f"was {gap}."
+            )
+        else:
+            sentences.append(
+                f"{left} and {right} share no date in the last {days} days, so no gap "
+                "between them is given."
+            )
 
     answer = ResearchAnswer(
         text=" ".join(sentences),
