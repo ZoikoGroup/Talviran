@@ -43,6 +43,7 @@ import asyncio
 import logging
 import sys
 import uuid
+from collections.abc import Sequence
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -131,26 +132,77 @@ async def _process_one_job(session: AsyncSession, job: jobs_service.ResearchJob)
 async def _sweep_account(
     session: AsyncSession, *, account_id: uuid.UUID, principal_id: uuid.UUID
 ) -> int:
+    # A job a stopped worker left RUNNING goes back to the queue, or is
+    # quarantined after jobs_service.MAX_ATTEMPTS claims (V34).
+    await _recover(session, account_id=account_id, principal_id=principal_id)
     processed = 0
-    while True:
-        # Re-applied every iteration, not just once per account: each
-        # commit inside _process_one_job ends the transaction that held it
-        # (SET LOCAL is transaction-scoped), so claim_next_queued_job would
-        # otherwise run with no RLS context from the second job onward and
-        # silently find nothing - the exact bug class this codebase has
-        # already hit and fixed elsewhere (monitoring/service.py,
-        # run_monitoring_worker.py's own per-rule re-apply).
-        await apply_rls_context(session, account_id=account_id, principal_id=principal_id)
-        job = await jobs_service.claim_next_queued_job(session)
-        if job is None:
-            break
-        await session.commit()
-        await apply_rls_context(session, account_id=account_id, principal_id=principal_id)
-        await _process_one_job(session, job)
+    while await _process_next_job(session, account_id=account_id, principal_id=principal_id):
         processed += 1
     return processed + await _sweep_runs(
         session, account_id=account_id, principal_id=principal_id
     )
+
+
+async def _recover(
+    session: AsyncSession, *, account_id: uuid.UUID, principal_id: uuid.UUID
+) -> None:
+    await apply_rls_context(session, account_id=account_id, principal_id=principal_id)
+    recovered = await jobs_service.recover_stale_jobs(session)
+    await session.commit()
+    if recovered.requeued or recovered.quarantined or recovered.canceled:
+        logger.warning(
+            "account %s: requeued %d research job(s) left by a stopped worker, "
+            "quarantined %d, canceled %d",
+            account_id, recovered.requeued, recovered.quarantined, recovered.canceled,
+        )
+
+
+async def _process_next_job(
+    session: AsyncSession, *, account_id: uuid.UUID, principal_id: uuid.UUID
+) -> bool:
+    """Claims and answers this account's oldest queued job; False when it
+    has none."""
+    # Re-applied for every job, not once per account: each commit inside
+    # _process_one_job ends the transaction that held it (SET LOCAL is
+    # transaction-scoped), so claim_next_queued_job would otherwise run with
+    # no RLS context from the second job onward and silently find nothing -
+    # the exact bug class this codebase has already hit and fixed elsewhere
+    # (monitoring/service.py, run_monitoring_worker.py's own per-rule re-apply).
+    await apply_rls_context(session, account_id=account_id, principal_id=principal_id)
+    job = await jobs_service.claim_next_queued_job(session)
+    if job is None:
+        await session.commit()
+        return False
+    await session.commit()
+    await apply_rls_context(session, account_id=account_id, principal_id=principal_id)
+    await _process_one_job(session, job)
+    return True
+
+
+async def _sweep_accounts(
+    session: AsyncSession, accounts: Sequence[tuple[uuid.UUID, uuid.UUID]]
+) -> int:
+    """One sweep over every account, fairly (V36): queued jobs are taken one
+    per account per round, in rotation, so an account with a long queue
+    cannot hold back everyone else's questions. Runs are driven after."""
+    for account_id, principal_id in accounts:
+        await _recover(session, account_id=account_id, principal_id=principal_id)
+    processed = 0
+    waiting = list(accounts)
+    while waiting:
+        still_queued = []
+        for account_id, principal_id in waiting:
+            if await _process_next_job(
+                session, account_id=account_id, principal_id=principal_id
+            ):
+                processed += 1
+                still_queued.append((account_id, principal_id))
+        waiting = still_queued
+    for account_id, principal_id in accounts:
+        processed += await _sweep_runs(
+            session, account_id=account_id, principal_id=principal_id
+        )
+    return processed
 
 
 async def _sweep_runs(
@@ -205,6 +257,7 @@ async def sweep_once() -> int:
     total = 0
     async with factory() as session:
         account_ids = (await session.execute(select(Account.id))).scalars().all()
+        accounts: list[tuple[uuid.UUID, uuid.UUID]] = []
         for account_id in account_ids:
             await apply_rls_context(session, account_id=account_id, principal_id=account_id)
             principal_id = (
@@ -212,11 +265,9 @@ async def sweep_once() -> int:
                     select(Principal.id).where(Principal.account_id == account_id).limit(1)
                 )
             ).scalar_one_or_none()
-            if principal_id is None:
-                continue
-            total += await _sweep_account(
-                session, account_id=account_id, principal_id=principal_id
-            )
+            if principal_id is not None:
+                accounts.append((account_id, principal_id))
+        total += await _sweep_accounts(session, accounts)
     return total
 
 

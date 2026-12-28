@@ -15,6 +15,7 @@ from app.modules.evidence.hypothesis_question import (
     equity_hypothesis,
     equity_hypothesis_mention,
     parse_hypothesis,
+    untested_relationship,
 )
 
 
@@ -212,3 +213,26 @@ def test_a_month_ends_on_its_last_day_for_a_daily_series_too() -> None:
     assert (parsed.request.start, parsed.request.end) == (
         dt.date(2026, 11, 1), dt.date(2026, 12, 31)
     )
+
+
+def test_a_cause_about_no_one_series_is_named_untestable_not_answered_with_a_curve() -> None:
+    """2026-12-25 E2E (D3): this got today's gilt curve."""
+    q = (
+        "Did the Bank of England cause gilt yields to rise from 1 December 2026 to "
+        "17 December 2026?"
+    )
+    assert parse_hypothesis(q) is None
+    reason = untested_relationship(q)
+    assert reason is not None
+    assert reason.startswith("Talvrin has no approved method for testing a cause")
+    # "cause" with a series it holds is still a hypothesis, tested as causal.
+    named = parse_hypothesis(
+        "Did the Bank of England cause the 10-year gilt yield to rise from 1 December 2026 "
+        "to 17 December 2026?"
+    )
+    assert named is not None and named.request.analysis_type == "CAUSAL"
+    # A plain description is not refused.
+    assert untested_relationship(
+        "Did the 10-year gilt yield rise from 1 December 2026 to 17 December 2026?"
+    ) is None
+    assert untested_relationship("Did the Bank of England cause inflation?") is None

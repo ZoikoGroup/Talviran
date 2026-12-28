@@ -3948,6 +3948,142 @@
         "title": "SavedResearchDetailOut",
         "type": "object"
       },
+      "SavedResearchExportOut": {
+        "properties": {
+          "answer": {
+            "title": "Answer",
+            "type": "string"
+          },
+          "answered_at": {
+            "format": "date-time",
+            "title": "Answered At",
+            "type": "string"
+          },
+          "conversation_id": {
+            "format": "uuid",
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "corrected": {
+            "title": "Corrected",
+            "type": "boolean"
+          },
+          "correction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CorrectionNoticeOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "displayable": {
+            "title": "Displayable",
+            "type": "boolean"
+          },
+          "evidence_bundle_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Bundle Id"
+          },
+          "exported_at": {
+            "format": "date-time",
+            "title": "Exported At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "message_id": {
+            "format": "uuid",
+            "title": "Message Id",
+            "type": "string"
+          },
+          "newer_revision_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Newer Revision Id"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question"
+          },
+          "revision_of_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision Of Id"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "view": {
+            "$ref": "#/components/schemas/ViewState"
+          }
+        },
+        "required": [
+          "id",
+          "conversation_id",
+          "message_id",
+          "question",
+          "answered_at",
+          "version",
+          "revision_of_id",
+          "newer_revision_id",
+          "corrected",
+          "created_at",
+          "updated_at",
+          "answer",
+          "displayable",
+          "view",
+          "correction",
+          "evidence_bundle_id",
+          "exported_at"
+        ],
+        "title": "SavedResearchExportOut",
+        "type": "object"
+      },
       "SavedResearchOut": {
         "properties": {
           "answered_at": {
@@ -4916,6 +5052,11 @@
           },
           "is_default": {
             "title": "Is Default",
+            "type": "boolean"
+          },
+          "is_starter": {
+            "default": false,
+            "title": "Is Starter",
             "type": "boolean"
           },
           "items": {
@@ -7919,6 +8060,66 @@
         ]
       }
     },
+    "/api/v1/research/saved/{item_id}/export": {
+      "get": {
+        "description": "Everything an export of one saved item prints, bound to the version\nthe user is looking at (V38). If-Match names that version: if the item\nchanged since (a new view, a revision saved), 412 with the current\nversion and nothing exported - the user reopens and exports again, so\nan export never mixes one version's table with another's citations.\nRights to display and export are rechecked now; if a source no longer\nallows either, 403 and none of the answer is sent. Sent with no-store so\nno browser or proxy keeps a copy to hand out later.",
+        "operationId": "export_api_v1_research_saved__item_id__export_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Item Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedResearchExportOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export",
+        "tags": [
+          "saved-research"
+        ]
+      }
+    },
     "/api/v1/research/saved/{item_id}/revisions": {
       "post": {
         "operationId": "revise_api_v1_research_saved__item_id__revisions_post",
@@ -8105,7 +8306,7 @@
     },
     "/api/v1/research/{message_id}/export-permission": {
       "get": {
-        "description": "Asked at the moment a dossier is exported, never cached: every source\nbehind the answer's evidence must allow \"export\" now (G13, item 1.8).\n404 for a message that is not the caller's, as for /evidence.",
+        "description": "Asked at the moment a dossier is exported, never cached: every source\nbehind the answer's evidence must allow \"export\" now (G13, item 1.8).\n404 for a message that is not the caller's, as for /evidence.\n\nA dossier also counts against the plan's monthly dossier exports: past\nthe limit it is refused with the plan's reason, and a permitted one is\nrecorded (research.dossier_exported), which is what the count reads. A\nfacts-table CSV (purpose csv) is checked for rights only.",
         "operationId": "get_export_permission_api_v1_research__message_id__export_permission_get",
         "parameters": [
           {
@@ -8115,6 +8316,20 @@
             "schema": {
               "format": "uuid",
               "title": "Message Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "purpose",
+            "required": false,
+            "schema": {
+              "default": "dossier",
+              "enum": [
+                "dossier",
+                "csv"
+              ],
+              "title": "Purpose",
               "type": "string"
             }
           }

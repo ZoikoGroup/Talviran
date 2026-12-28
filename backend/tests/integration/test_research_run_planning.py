@@ -53,7 +53,7 @@ def _plan(identifier: str = _ISIN) -> str:
          "depends_on": ["find"]},
         {"key": "cmp", "operator": "compare_series", "version": 1,
          "inputs": {"question": _Q2, "left": "UK 10Y Gilt", "right": "US 10Y Treasury",
-                    "days": "30"},
+                    "days": "90"},
          "depends_on": []},
         {"key": "validate", "operator": "validate_publication", "version": 1,
          "inputs": {}, "depends_on": ["dv01", "cmp"]},
@@ -174,7 +174,8 @@ async def test_an_accepted_model_plan_runs_and_is_recorded_as_the_models(
     assert texts[1].startswith(f"**Part 1 of 2:** {_Q1}")
     assert "DV01 (model estimate)" in texts[1]
     assert texts[2].startswith(f"**Part 2 of 2:** {_Q2}")
-    assert "The latest UK 10Y Gilt minus US 10Y Treasury is" in texts[2]
+    # No period stated: the default 90-day window, as the deterministic plan.
+    assert "Over the last 90 days: UK 10Y Gilt was" in texts[2]
 
 
 async def test_a_rejected_plan_gets_one_repair_told_why(

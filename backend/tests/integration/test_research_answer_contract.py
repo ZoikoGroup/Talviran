@@ -25,12 +25,14 @@ async def _make_ready_bundle(
     db_session: AsyncSession, *, member_kind: str
 ) -> tuple[EvidenceBundle, EvidenceMember]:
     bundle = EvidenceBundle(
-        purpose_type="RESEARCH_ANSWER", knowledge_time=dt.datetime.now(dt.UTC), status="READY"
+        purpose_type="RESEARCH_ANSWER", knowledge_time=dt.datetime.now(dt.UTC)
     )
     db_session.add(bundle)
     await db_session.flush()
     member = EvidenceMember(evidence_bundle_id=bundle.id, kind=member_kind)
     db_session.add(member)
+    await db_session.flush()
+    bundle.status = "READY"  # members first, then sealed (migration 0056)
     await db_session.commit()
     return bundle, member
 

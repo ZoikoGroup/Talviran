@@ -17,6 +17,8 @@ from pydantic import BaseModel
 from app.core.errors import ErrorCode, TalvrinAPIError
 from app.modules.api.v1.chats import CorrectionNoticeOut, RecalculationOut
 from app.modules.api.v1.deps import DekDep, IdentityDep, SessionDep
+from app.modules.audit import service as audit_service
+from app.modules.commercial import service as commercial_service
 from app.modules.evidence import correction_notice
 from app.modules.research import crypto
 from app.modules.research import saved_research as store
@@ -105,6 +107,12 @@ def _view(raw: dict[str, Any] | None) -> store.ViewState:
         raise TalvrinAPIError(code=ErrorCode.VALIDATION_ERROR, message=str(exc)) from None
 
 
+def _undecryptable() -> TalvrinAPIError:
+    return TalvrinAPIError(
+        code=ErrorCode.DATA_UNAVAILABLE, message="This content could not be decrypted."
+    )
+
+
 async def _detail(
     db: SessionDep, item_id: uuid.UUID, dek: bytes, response: Response
 ) -> SavedResearchDetailOut:
@@ -113,9 +121,13 @@ async def _detail(
     except store.NotFound:
         raise _not_found() from None
     except crypto.DecryptionFailed:
-        raise TalvrinAPIError(
-            code=ErrorCode.DATA_UNAVAILABLE, message="This content could not be decrypted."
-        ) from None
+        raise _undecryptable() from None
+    return await _detail_out(db, detail, response)
+
+
+async def _detail_out(
+    db: SessionDep, detail: store.SavedResearchDetail, response: Response
+) -> SavedResearchDetailOut:
     notice = None
     if detail.reassessment_correction_id is not None:
         notice = (
@@ -269,3 +281,88 @@ async def remove(item_id: uuid.UUID, db: SessionDep, identity: IdentityDep) -> N
     if not await store.delete_research(db, item_id=item_id):
         raise _not_found()
     await db.commit()
+
+
+class SavedResearchExportOut(SavedResearchDetailOut):
+    #: The evidence bundle behind the answer; None if it cites none.
+    evidence_bundle_id: uuid.UUID | None
+    #: When this export was authorized (UTC). The export is the saved item
+    #: at `version`, exactly, as of this moment.
+    exported_at: dt.datetime
+
+
+@router.get("/{item_id}/export", response_model=SavedResearchExportOut)
+async def export(
+    item_id: uuid.UUID,
+    db: SessionDep,
+    identity: IdentityDep,
+    dek: DekDep,
+    response: Response,
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+) -> SavedResearchExportOut:
+    """Everything an export of one saved item prints, bound to the version
+    the user is looking at (V38). If-Match names that version: if the item
+    changed since (a new view, a revision saved), 412 with the current
+    version and nothing exported - the user reopens and exports again, so
+    an export never mixes one version's table with another's citations.
+    Rights to display and export are rechecked now; if a source no longer
+    allows either, 403 and none of the answer is sent. Sent with no-store so
+    no browser or proxy keeps a copy to hand out later."""
+    expected = _version(if_match)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        # Counted against the plan's monthly dossier exports; the success
+        # audit event below, in the same transaction, is what the count reads.
+        await commercial_service.enforce_dossier_export_quota(db, identity.account_id)
+    except commercial_service.QuotaExceededError as exc:
+        await db.commit()
+        raise TalvrinAPIError(code=ErrorCode.RIGHTS_RESTRICTED, message=str(exc)) from exc
+    try:
+        snapshot = await store.export_research(
+            db, item_id=item_id, expected_version=expected, dek=dek
+        )
+    except store.NotFound:
+        raise _not_found() from None
+    except crypto.DecryptionFailed:
+        raise _undecryptable() from None
+    except store.VersionConflict as exc:
+        raise TalvrinAPIError(
+            code=ErrorCode.PRECONDITION_FAILED,
+            message=(
+                "This saved research changed while you were exporting it, so nothing was "
+                "exported. Reopen it and export again."
+            ),
+            details={"current_version": exc.current_version},
+        ) from None
+    except store.ExportNotPermitted:
+        await audit_service.record_event(
+            db,
+            event_type="research.saved_export_denied",
+            actor_principal_id=identity.principal_id,
+            subject_type="saved_research",
+            subject_id=str(item_id),
+            payload={"version": expected, "reason": "rights"},
+        )
+        await db.commit()
+        raise TalvrinAPIError(
+            code=ErrorCode.RIGHTS_RESTRICTED,
+            message=(
+                "This answer cites a source whose licence does not allow its data to be "
+                "exported from Talvrin, so nothing was exported."
+            ),
+        ) from None
+    detail = await _detail_out(db, snapshot.detail, response)
+    await audit_service.record_event(
+        db,
+        event_type="research.saved_exported",
+        actor_principal_id=identity.principal_id,
+        subject_type="saved_research",
+        subject_id=str(item_id),
+        payload={"version": snapshot.detail.summary.version},
+    )
+    await db.commit()
+    return SavedResearchExportOut(
+        **detail.model_dump(),
+        evidence_bundle_id=snapshot.evidence_bundle_id,
+        exported_at=snapshot.exported_at,
+    )

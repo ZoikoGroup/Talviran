@@ -305,6 +305,15 @@ interface CorrectionNoticeWire {
   recalculations: CorrectionNotice['recalculations']
 }
 
+const toCorrectionNotice = (w: CorrectionNoticeWire): CorrectionNotice => ({
+  correctedAt: w.corrected_at,
+  label: w.label,
+  oldValue: w.old_value,
+  newValue: w.new_value,
+  explanation: w.explanation,
+  recalculations: w.recalculations,
+})
+
 export interface ChatMessageWire {
   id: string
   seq: number
@@ -340,16 +349,7 @@ export const getChat = (chatId: string): Promise<ChatDetail> =>
       role: m.role,
       content: m.content,
       createdAt: m.created_at,
-      correction: m.correction
-        ? {
-            correctedAt: m.correction.corrected_at,
-            label: m.correction.label,
-            oldValue: m.correction.old_value,
-            newValue: m.correction.new_value,
-            explanation: m.correction.explanation,
-            recalculations: m.correction.recalculations,
-          }
-        : null,
+      correction: m.correction ? toCorrectionNotice(m.correction) : null,
     })),
   }))
 
@@ -448,10 +448,15 @@ export interface ExportPermission {
 }
 
 /** Asked at the moment of export, never cached: a source's rights can be
- * withdrawn between the answer and the export. */
-export const getExportPermission = (messageId: string): Promise<ExportPermission> =>
+ * withdrawn between the answer and the export. A permitted dossier counts
+ * against the plan's monthly dossier exports; a facts-table CSV does not. */
+export const getExportPermission = (
+  messageId: string,
+  purpose: 'dossier' | 'csv' = 'dossier',
+): Promise<ExportPermission> =>
   apiFetch<{ permitted: boolean; reason: string | null }>(
-    `/api/v1/research/${messageId}/export-permission`
+    `/api/v1/research/${messageId}/export-permission?purpose=${purpose}`,
+    { cache: 'no-store' },
   ).then((r) => ({ permitted: r.permitted, reason: r.reason }))
 
 // ----------------------------------------------------------------- projects
@@ -671,6 +676,12 @@ export interface ResearchRun {
   state: ResearchRunState
   reasonCode: string | null
   steps: ResearchRunStep[]
+  /** The run's newest event number; a snapshot with a lower one is older. */
+  lastEventSeq: number
+  /** Once finished with a result: the chat message written for each part,
+   * in order (null where none was). Null before then, and for a FAILED run,
+   * which keeps them in its finish event instead. */
+  messageIds: (string | null)[] | null
 }
 
 interface ResearchRunWire {
@@ -686,6 +697,8 @@ interface ResearchRunWire {
     reason_code: string | null
     question: string | null
   }[]
+  last_event_seq: number
+  result: { parts?: { message_id?: string | null }[] } | null
 }
 
 function fromResearchRunWire(r: ResearchRunWire): ResearchRun {
@@ -702,6 +715,8 @@ function fromResearchRunWire(r: ResearchRunWire): ResearchRun {
       reasonCode: s.reason_code,
       question: s.question,
     })),
+    lastEventSeq: r.last_event_seq,
+    messageIds: r.result?.parts ? r.result.parts.map((p) => p.message_id ?? null) : null,
   }
 }
 
@@ -714,6 +729,30 @@ export const createResearchRun = (conversationId: string, question: string): Pro
 
 export const getResearchRun = (runId: string): Promise<ResearchRun> =>
   apiFetch<ResearchRunWire>(`/api/v1/research/runs/${runId}`).then(fromResearchRunWire)
+
+export interface ResearchRunEvent {
+  seq: number
+  kind: string
+  detail: Record<string, unknown> | null
+}
+
+export interface ResearchRunEventPage {
+  state: ResearchRunState
+  lastEventSeq: number
+  events: ResearchRunEvent[]
+}
+
+/** A run's numbered events after `after` (plan item 2.1; V20 reconnection). */
+export const listResearchRunEvents = (runId: string, after: number): Promise<ResearchRunEventPage> =>
+  apiFetch<{
+    state: ResearchRunState
+    last_event_seq: number
+    events: { seq: number; kind: string; detail: Record<string, unknown> | null }[]
+  }>(`/api/v1/research/runs/${runId}/events?after=${after}&limit=500`).then((r) => ({
+    state: r.state,
+    lastEventSeq: r.last_event_seq,
+    events: r.events.map((e) => ({ seq: e.seq, kind: e.kind, detail: e.detail })),
+  }))
 
 export const cancelResearchRun = (runId: string): Promise<ResearchRun> =>
   apiFetch<ResearchRunWire>(`/api/v1/research/runs/${runId}/cancel`, { method: 'POST' }).then(
@@ -1026,6 +1065,8 @@ export interface Watchlist {
   name: string
   description?: string | null
   isDefault: boolean
+  /** One of the lists every account is given; not counted in the plan's quota. */
+  isStarter: boolean
   createdAt: string
   updatedAt: string
   items: WatchlistItem[]
@@ -1047,6 +1088,7 @@ interface WatchlistWire {
   name: string
   description: string | null
   is_default: boolean
+  is_starter?: boolean
   created_at: string
   updated_at: string
   items: WatchlistItemWire[]
@@ -1068,6 +1110,7 @@ const toWatchlist = (w: WatchlistWire): Watchlist => ({
   name: w.name,
   description: w.description,
   isDefault: w.is_default,
+  isStarter: w.is_starter ?? false,
   createdAt: w.created_at,
   updatedAt: w.updated_at,
   items: (w.items || []).map(toWatchlistItem),
@@ -1665,6 +1708,149 @@ const toSavedHypothesis = (w: SavedHypothesisWire): SavedHypothesis => ({
 
 export const listSavedHypotheses = (): Promise<SavedHypothesis[]> =>
   apiFetch<SavedHypothesisWire[]>('/api/v1/hypotheses').then((rows) => rows.map(toSavedHypothesis))
+
+// ---------------------------------------------------------- saved research
+
+/** Plan item 2.6: how a saved answer was being looked at. A closed set - the
+ * backend refuses any other field. */
+export interface SavedResearchView {
+  panel: 'answer' | 'facts' | 'evidence'
+  sort_column?: string | null
+  sort_direction?: 'asc' | 'desc' | null
+  row_filter?: string | null
+  units?: '%' | 'bp' | null
+  comparison_start?: string | null
+  comparison_end?: string | null
+  scenario_result_id?: string | null
+}
+
+export interface SavedResearch {
+  id: string
+  conversationId: string
+  messageId: string
+  question: string | null
+  answeredAt: string
+  /** Quoted back in If-Match when changing the view or adding a revision. */
+  version: number
+  revisionOfId: string | null
+  /** A later answer saved as a revision: offered beside this one, never shown in its place. */
+  newerRevisionId: string | null
+  corrected: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SavedResearchDetail extends SavedResearch {
+  /** The saved answer exactly as stored, or the withheld text when a source no longer allows display. */
+  answer: string
+  displayable: boolean
+  view: SavedResearchView
+  correction: CorrectionNotice | null
+}
+
+interface SavedResearchWire {
+  id: string
+  conversation_id: string
+  message_id: string
+  question: string | null
+  answered_at: string
+  version: number
+  revision_of_id: string | null
+  newer_revision_id: string | null
+  corrected: boolean
+  created_at: string
+  updated_at: string
+}
+
+interface SavedResearchDetailWire extends SavedResearchWire {
+  answer: string
+  displayable: boolean
+  view: SavedResearchView
+  correction: CorrectionNoticeWire | null
+}
+
+const toSavedResearch = (w: SavedResearchWire): SavedResearch => ({
+  id: w.id,
+  conversationId: w.conversation_id,
+  messageId: w.message_id,
+  question: w.question,
+  answeredAt: w.answered_at,
+  version: w.version,
+  revisionOfId: w.revision_of_id,
+  newerRevisionId: w.newer_revision_id,
+  corrected: w.corrected,
+  createdAt: w.created_at,
+  updatedAt: w.updated_at,
+})
+
+const toSavedResearchDetail = (w: SavedResearchDetailWire): SavedResearchDetail => ({
+  ...toSavedResearch(w),
+  answer: w.answer,
+  displayable: w.displayable,
+  view: w.view,
+  correction: w.correction ? toCorrectionNotice(w.correction) : null,
+})
+
+export const listSavedResearch = (): Promise<SavedResearch[]> =>
+  apiFetch<SavedResearchWire[]>('/api/v1/research/saved').then((rows) => rows.map(toSavedResearch))
+
+/** Saving the same answer twice returns the item already saved. */
+export const saveResearch = (
+  messageId: string,
+  view: SavedResearchView = { panel: 'answer' }
+): Promise<SavedResearch> =>
+  apiFetch<SavedResearchWire>('/api/v1/research/saved', {
+    method: 'POST',
+    body: JSON.stringify({ message_id: messageId, view }),
+  }).then(toSavedResearch)
+
+export const getSavedResearch = (id: string): Promise<SavedResearchDetail> =>
+  apiFetch<SavedResearchDetailWire>(`/api/v1/research/saved/${encodeURIComponent(id)}`).then(
+    toSavedResearchDetail
+  )
+
+/** Throws ApiError with status 412 when someone changed it since `version`. */
+export const updateSavedResearchView = (
+  id: string,
+  view: SavedResearchView,
+  version: number
+): Promise<SavedResearchDetail> =>
+  apiFetch<SavedResearchDetailWire>(`/api/v1/research/saved/${encodeURIComponent(id)}/view`, {
+    method: 'PUT',
+    body: JSON.stringify(view),
+    headers: { 'If-Match': `"${version}"` },
+  }).then(toSavedResearchDetail)
+
+export interface SavedResearchExport extends SavedResearchDetail {
+  /** The evidence bundle behind the answer; null when it cites none. */
+  evidenceBundleId: string | null
+  /** When the server authorized this export (ISO-8601 UTC). */
+  exportedAt: string
+}
+
+interface SavedResearchExportWire extends SavedResearchDetailWire {
+  evidence_bundle_id: string | null
+  exported_at: string
+}
+
+/**
+ * Everything an export of one saved item prints, bound to `version` - the
+ * version on screen (V38). Rights are rechecked by the server now. Throws
+ * ApiError 412 if the item changed since (nothing is exported; reopen and
+ * export again) and 403 if a source no longer allows export. Never cached.
+ */
+export const exportSavedResearch = (id: string, version: number): Promise<SavedResearchExport> =>
+  apiFetch<SavedResearchExportWire>(`/api/v1/research/saved/${encodeURIComponent(id)}/export`, {
+    cache: 'no-store',
+    headers: { 'If-Match': `"${version}"` },
+  }).then((w) => ({
+    ...toSavedResearchDetail(w),
+    evidenceBundleId: w.evidence_bundle_id,
+    exportedAt: w.exported_at,
+  }))
+
+export const deleteSavedResearch = (id: string): Promise<void> =>
+  apiFetch<void>(`/api/v1/research/saved/${encodeURIComponent(id)}`, { method: 'DELETE' })
 
 export const saveHypothesis = (messageId: string): Promise<SavedHypothesis> =>
   apiFetch<SavedHypothesisWire>('/api/v1/hypotheses', {

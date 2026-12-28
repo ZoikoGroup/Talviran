@@ -23,6 +23,8 @@ from app.modules.market.connectors.base import (
     last_modified,
 )
 from app.modules.market.connectors.boe_yield_curve.client import (
+    ARCHIVE_ZIP_URL,
+    YIELD_CURVE_ZIP_URL,
     fetch_yield_curve_zip,
     now_utc,
 )
@@ -39,8 +41,12 @@ DATASET_CODE = "boe.gilt-nominal-spot-curve"
 class BoEYieldCurveConnector:
     dataset_code = DATASET_CODE
 
-    def __init__(self, client: httpx.AsyncClient) -> None:
+    def __init__(self, client: httpx.AsyncClient, *, archive: bool = False) -> None:
+        """archive=True reads the BoE's archive (every day to the end of
+        last month) instead of the current-month file - for back-filling
+        a missed day only, since it is a 39 MB download."""
         self._client = client
+        self._archive = archive
 
     async def discover(self) -> DatasetDescriptor:
         return DatasetDescriptor(
@@ -53,7 +59,9 @@ class BoEYieldCurveConnector:
         )
 
     async def acquire(self) -> AcquiredPayload:
-        response = await fetch_yield_curve_zip(self._client)
+        response = await fetch_yield_curve_zip(
+            self._client, url=ARCHIVE_ZIP_URL if self._archive else YIELD_CURVE_ZIP_URL
+        )
         return AcquiredPayload(
             raw_bytes=response.content,
             content_type=response.headers.get("content-type", ""),
@@ -74,7 +82,7 @@ class BoEYieldCurveConnector:
         return CheckResult(valid=not reasons, reasons=tuple(reasons))
 
     def identify_schema(self, payload: AcquiredPayload) -> CheckResult:
-        workbook_bytes = extract_nominal_workbook_bytes(payload.raw_bytes)
+        workbook_bytes = extract_nominal_workbook_bytes(payload.raw_bytes, archive=self._archive)
         if isinstance(workbook_bytes, RecordIssue):
             return CheckResult(valid=False, reasons=(workbook_bytes.reason,))
 
@@ -84,7 +92,7 @@ class BoEYieldCurveConnector:
         return CheckResult(valid=True)
 
     def parse(self, payload: AcquiredPayload) -> list[CurvePointCandidate | RecordIssue]:
-        workbook_bytes = extract_nominal_workbook_bytes(payload.raw_bytes)
+        workbook_bytes = extract_nominal_workbook_bytes(payload.raw_bytes, archive=self._archive)
         if isinstance(workbook_bytes, RecordIssue):
             return [workbook_bytes]
         return parse_spot_curve(workbook_bytes)

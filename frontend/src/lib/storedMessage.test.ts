@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { splitStored } from './storedMessage'
+import { parseStoredAnswer, splitStored } from './storedMessage'
 
 describe('splitStored', () => {
   it('drops the METADATA block and keeps its source labels', () => {
@@ -25,5 +25,30 @@ describe('splitStored', () => {
 
   it('leaves plain text alone', () => {
     expect(splitStored('Hello')).toEqual({ text: 'Hello', sources: [] })
+  })
+})
+
+describe('parseStoredAnswer', () => {
+  const meta = {
+    facts: { title: 'UK 10Y', rows: [['Yield', '4.50%']] },
+    citations: [{ label: 'Bank of England', pill: 'DELAYED', kind: 'link' }],
+    note: 'Data is delayed.',
+  }
+  it('takes text, facts, citations and note from the one stored answer', () => {
+    const parsed = parseStoredAnswer(`The 10-year yield was 4.50%.\n\n<!--METADATA\n${JSON.stringify(meta)}\n-->`)
+    expect(parsed).toEqual({
+      findings: 'The 10-year yield was 4.50%.',
+      facts: meta.facts,
+      citations: meta.citations,
+      note: 'Data is delayed.',
+    })
+  })
+  it('gives an answer with no metadata no table or sources', () => {
+    expect(parseStoredAnswer('Just text.')).toEqual({ findings: 'Just text.', facts: null, citations: [], note: null })
+  })
+  it('never prints a malformed block as raw JSON', () => {
+    const parsed = parseStoredAnswer('Text.\n<!--METADATA\n{not json\n-->')
+    expect(parsed.findings).toBe('Text.')
+    expect(parsed.facts).toBeNull()
   })
 })

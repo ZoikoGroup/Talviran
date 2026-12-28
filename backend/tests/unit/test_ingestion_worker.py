@@ -298,6 +298,9 @@ def _stub_run(
     async def check_monitoring(factory: object, *, now: dt.datetime) -> list[str]:
         return list(monitoring or [])
 
+    async def check_jobs(factory: object, *, now: dt.datetime) -> list[str]:
+        return []
+
     alerts: list[dict[str, object]] = []
 
     async def send_ops_alert(**kwargs: object) -> bool:
@@ -311,6 +314,7 @@ def _stub_run(
     monkeypatch.setattr(worker, "recheck_hypotheses", recheck_hypotheses)
     monkeypatch.setattr(worker, "check_freshness", check_freshness)
     monkeypatch.setattr(worker, "check_monitoring", check_monitoring)
+    monkeypatch.setattr(worker, "check_jobs", check_jobs)
     monkeypatch.setattr(worker, "send_ops_alert", send_ops_alert)
     return alerts
 

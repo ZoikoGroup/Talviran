@@ -209,3 +209,54 @@ async def test_canceling_an_unknown_job_is_not_found(
         await _signed_in(client)
         r = await client.post(f"/api/v1/research/jobs/{uuid.uuid4()}/cancel")
         assert r.status_code == 404
+
+
+async def test_losing_redis_fails_closed_and_the_chat_path_still_dedupes(
+    make_client: ClientFactory, db_session: AsyncSession
+) -> None:
+    """V34: Redis is lost. Sign-in (its rate limit lives in Redis) and the
+    synchronous research endpoint (its replay records do) fail closed with a
+    retryable 503 - never a generic 500, never an unlimited sign-in. The
+    chat's own path, research jobs, keeps creating and deduplicating jobs,
+    because its idempotency record is in Postgres."""
+    from app.modules.api.v1 import auth as auth_module
+
+    await _seed_pdp_prerequisites(db_session)
+    dead_redis = redis_from_url(
+        "redis://127.0.0.1:1/0", decode_responses=True,
+        socket_connect_timeout=1, socket_timeout=1,
+    )
+    try:
+        async with make_client() as client:
+            email = await _signed_in(client)
+            chat_id = await _new_chat(client)
+
+            app.dependency_overrides[get_redis] = lambda: dead_redis
+            app.dependency_overrides[auth_module._redis] = lambda: dead_redis
+
+            login = await client.post(
+                "/api/v1/auth/login", json={"email": email, "password": PASSWORD}
+            )
+            assert login.status_code == 503, login.text
+            assert login.json()["error"]["code"] == "DATA_UNAVAILABLE"
+            assert login.json()["error"]["retryable"] is True
+
+            sync = await client.post(
+                "/api/v1/research",
+                json={"conversation_id": chat_id, "query": "should I buy this gilt?"},
+                headers={"Idempotency-Key": str(uuid.uuid4())},
+            )
+            assert sync.status_code == 503, sync.text
+
+            key = str(uuid.uuid4())
+            payload = {"conversation_id": chat_id, "query": "should I buy this gilt?"}
+            first = await client.post(
+                "/api/v1/research/jobs", json=payload, headers={"Idempotency-Key": key}
+            )
+            again = await client.post(
+                "/api/v1/research/jobs", json=payload, headers={"Idempotency-Key": key}
+            )
+            assert first.status_code == 201, first.text
+            assert again.json()["job_id"] == first.json()["job_id"]
+    finally:
+        await dead_redis.aclose()

@@ -291,6 +291,8 @@ async def test_the_answer_is_labelled_conditional_and_cites_the_scenario(
     assert "Duration + convexity estimate (approximation)" in labels
     assert answer.note is not None and "not a forecast" in answer.note
     assert "model estimate from the Bank of England curve" in answer.note
+    # The chat keeps this exact wording: no model rewrites it (2026-12-25 E2E, D1).
+    assert evidence_service.is_scenario_or_hypothesis_answer(answer)
 
     members = (
         await db_session.execute(

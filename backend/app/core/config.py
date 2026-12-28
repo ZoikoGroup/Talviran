@@ -62,6 +62,13 @@ class Settings(BaseSettings):
     # key is configured instead.
     content_master_key: SecretStr = SecretStr("ZGV2LW9ubHktbWFzdGVyLWtleS0zMi1ieXRlcyEhISE=")
 
+    # The User-Agent sent to SEC EDGAR. SEC's fair-access policy asks
+    # automated clients to name a company and a contact: the requester is
+    # Zoiko Markets Inc. and the contact the shared regulatory-data mailbox
+    # (TAL-DATA-REG-003; Corporate IT confirmed control 2026-12-27). With it,
+    # www.sec.gov's filing archive answers too (403 without a contact).
+    sec_user_agent: str = "Zoiko Markets Inc. data@zoikogroup.com"
+
     # Set in production to wrap DEKs with Cloud KMS rather than a local key:
     # "projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>".
     kms_key_name: str | None = None

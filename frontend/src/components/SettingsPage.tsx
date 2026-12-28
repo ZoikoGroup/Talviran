@@ -849,7 +849,7 @@ function TeamSection({ onNavigateToBilling }: { onNavigateToBilling: () => void 
       {/* Enterprise SSO & SCIM Directory Sync Configuration */}
       <Row
         label="Single Sign-On (SSO) & SCIM"
-        hint="Federate authentication across Okta, Microsoft Entra ID, or Google Workspace with SCIM automated provisioning."
+        hint="Not self-service: single sign-on is scoped per contract for Enterprise accounts."
       >
         <div className="w-full rounded-2xl border border-border/80 bg-card p-4 shadow-sm">
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
@@ -861,25 +861,15 @@ function TeamSection({ onNavigateToBilling }: { onNavigateToBilling: () => void 
                 </span>
               </div>
               <p className="text-xs text-muted-foreground leading-relaxed max-w-xl">
-                Enforce company-wide identity governance, automated role provisioning, and centralized session revocation through your enterprise IdP.
+                Talvrin does not yet offer self-service SAML, OIDC or SCIM. Contact us to discuss single sign-on for an Enterprise contract.
               </p>
             </div>
-            {data?.plan_tier === 'enterprise' ? (
-              <button
-                type="button"
-                onClick={() => alert('Enterprise SSO configuration console is active. Contact your dedicated enterprise account engineer for tenant metadata mapping.')}
-                className="rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground hover:opacity-90 transition shrink-0"
-              >
-                Configure SAML / SCIM
-              </button>
-            ) : (
-              <a
-                href="mailto:institutional@talvrin.com?subject=Enterprise%20SSO%20and%20SCIM%20Inquiry"
-                className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3.5 py-2 text-xs font-semibold text-indigo-300 hover:bg-indigo-500/20 transition shrink-0"
-              >
-                Inquire Enterprise SSO
-              </a>
-            )}
+            <a
+              href="mailto:institutional@talvrin.com?subject=Enterprise%20SSO%20and%20SCIM%20Inquiry"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3.5 py-2 text-xs font-semibold text-indigo-300 hover:bg-indigo-500/20 transition shrink-0"
+            >
+              Inquire Enterprise SSO
+            </a>
           </div>
         </div>
       </Row>
@@ -2360,7 +2350,7 @@ function UsageSection({ stats }: Pick<SettingsPageProps, 'stats'>) {
   return (
     <Panel
       title="Plan Quotas & Server Usage"
-      description="Real-time capacity tracking against your institutional tier entitlements."
+      description="Current usage against your plan's limits."
     >
       <div className="grid gap-2.5 sm:grid-cols-2">
         {tiles.map(([label, value]) => (

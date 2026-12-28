@@ -27,7 +27,11 @@ part is answered, never WHAT is asked:
 - it ends with exactly one validate_publication step waiting on all of them;
 - an instrument identifier must appear in the question, and a series to
   compare must be a fixed benchmark or a word of the question: a model
-  can never introduce an ISIN or ticker the user did not write.
+  can never introduce an ISIN or ticker the user did not write;
+- a hypothesis step's series, dates, condition and threshold are exactly
+  what the deterministic parser reads from its part, and a comparison's
+  period is one the part states (AT07: words inside a question cannot
+  widen what a step reads).
 
 The model calls happen outside the run lock (they can take seconds); the
 plan is then stored under the lock only if the run is still RECEIVED, so
@@ -61,7 +65,11 @@ from app.modules.ai_gateway.plan_proposal import (
     RejectedProposal,
     reply_summary,
 )
-from app.modules.evidence.service import DEV_JURISDICTION, RISK_MEASURES
+from app.modules.evidence.service import (
+    DEV_JURISDICTION,
+    RISK_MEASURES,
+    comparison_window_days,
+)
 from app.modules.identity.service import apply_rls_context
 from app.modules.market import benchmark_service
 from app.modules.research import service as research_service
@@ -72,13 +80,20 @@ from app.modules.research.runs.operators import (
     CALCULATE_METRIC,
     COMPARE_SERIES,
     COMPARE_WINDOWS,
+    DEFAULT_COMPARE_DAYS,
+    EVALUATE_HYPOTHESIS,
+    EXTRACT_GRID,
     REGISTRY,
     RESOLVE_INSTRUMENT,
     RETRIEVE_EVIDENCE,
     RUN_SCENARIO,
     VALIDATE_PUBLICATION,
 )
-from app.modules.research.runs.planner import plan_question, split_question
+from app.modules.research.runs.planner import (
+    hypothesis_inputs,
+    plan_question,
+    split_question,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +133,12 @@ _PURPOSES = {
 }
 
 
+#: Registered, but not offered to the model: extract_grid's output is a grid,
+#: not an answer a chat part can show yet, and a model could only name a grid
+#: key the user never wrote. Offered once the chat can present a grid.
+NOT_OFFERED_TO_MODEL = frozenset({EXTRACT_GRID})
+
+
 def operator_cards() -> list[OperatorCard]:
     """The registered operators, described for the model. Built from the
     registry itself, so the model is never told about an operator, input or
@@ -133,6 +154,8 @@ def operator_cards() -> list[OperatorCard]:
     }
     cards = []
     for (operator_id, version), spec in sorted(REGISTRY.items()):
+        if operator_id in NOT_OFFERED_TO_MODEL:
+            continue
         cards.append(
             OperatorCard(
                 operator_id=operator_id,
@@ -194,10 +217,18 @@ def to_plan_steps(proposed: Sequence[ProposedStep]) -> list[plan_module.PlanStep
     ]
 
 
+#: "the last 3 months" is 89-92 calendar days and offered as 90; a stated
+#: window matches the fixed choice within this many days.
+_WINDOW_SLACK_DAYS = 5
+
+
 def check_faithful(question: str, steps: Sequence[plan_module.PlanStep]) -> str | None:
     """None when the plan answers exactly the question asked (module
     docstring), else why not. The reason never quotes the user's words or
     any input value: it is stored in the run's (unencrypted) events."""
+    for step in steps:
+        if step.operator_id in NOT_OFFERED_TO_MODEL:
+            return f"step {step.key!r} uses an operator a proposed plan may not use"
     parts = [_norm(p) for p in split_question(question)]
     answering = [s for s in steps if s.operator_id in ANSWER_OPERATORS]
     asked = [_norm(s.inputs.get("question", "")) for s in answering]
@@ -224,6 +255,25 @@ def check_faithful(question: str, steps: Sequence[plan_module.PlanStep]) -> str 
             if size is None or abs(size) not in _numbers(question):
                 return (
                     f"step {step.key!r} uses a size of change the question does not state"
+                )
+        if step.operator_id == EVALUATE_HYPOTHESIS:
+            # Series, dates, condition and threshold exactly as the user's
+            # own words state them (AT07, INT-01.1): never a model's choice.
+            expected = hypothesis_inputs(step.inputs.get("question", ""))
+            if expected is None or dict(step.inputs) != expected:
+                return (
+                    f"step {step.key!r} tests a hypothesis other than the one its part states"
+                )
+        if step.operator_id == COMPARE_SERIES and "days" in step.inputs:
+            # A question that states no period gets the default the
+            # deterministic plan uses, never a model-chosen one.
+            stated = comparison_window_days(step.inputs.get("question", "")) or int(
+                DEFAULT_COMPARE_DAYS
+            )
+            days = _number(step.inputs["days"])
+            if days is None or abs(days - stated) > _WINDOW_SLACK_DAYS:
+                return (
+                    f"step {step.key!r} compares over a period the question does not state"
                 )
         if step.operator_id == COMPARE_SERIES:
             for side in ("left", "right"):

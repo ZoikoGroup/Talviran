@@ -131,6 +131,24 @@ TREASURY_EOD_PRICE_POLICY = ReconciliationPolicy(
     conflict_action=CONFLICT_ACTION_FLAG,
 )
 
+# SEC filings: one source, a company's own filing; a later filing's
+# different figure for the same period is a restatement (a revision).
+SEC_FUNDAMENTALS_POLICIES = tuple(
+    ReconciliationPolicy(
+        metric_id=metric_id,
+        ordered_source_codes=("sec-edgar",),
+        tolerance=None,
+        conflict_action=CONFLICT_ACTION_FLAG,
+    )
+    for metric_id in (
+        "SEC_ANNUAL_REVENUE",
+        "SEC_ANNUAL_NET_INCOME_TO_PARENT",
+        "SEC_ANNUAL_DILUTED_EPS",
+        "SEC_ANNUAL_BASIC_EPS",
+        "SEC_YEAR_END_TOTAL_ASSETS",
+    )
+)
+
 DEFAULT_POLICIES: dict[str, ReconciliationPolicy] = {
     GILT_REFERENCE_TERMS_POLICY.metric_id: GILT_REFERENCE_TERMS_POLICY,
     UK_GILT_NOMINAL_SPOT_CURVE_POLICY.metric_id: UK_GILT_NOMINAL_SPOT_CURVE_POLICY,
@@ -142,4 +160,5 @@ DEFAULT_POLICIES: dict[str, ReconciliationPolicy] = {
     US_TREASURY_PAR_YIELD_CURVE_POLICY.metric_id: US_TREASURY_PAR_YIELD_CURVE_POLICY,
     TREASURY_SECURITY_REFERENCE_TERMS_POLICY.metric_id: TREASURY_SECURITY_REFERENCE_TERMS_POLICY,
     TREASURY_EOD_PRICE_POLICY.metric_id: TREASURY_EOD_PRICE_POLICY,
+    **{policy.metric_id: policy for policy in SEC_FUNDAMENTALS_POLICIES},
 }

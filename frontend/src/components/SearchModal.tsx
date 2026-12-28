@@ -177,7 +177,7 @@ export default function SearchModal({
       id: 'nav-markets',
       category: 'navigation',
       title: 'Markets & Technical Screener',
-      subtitle: 'Multi-asset real-time screener and institutional charts',
+      subtitle: 'Multi-asset screener and charts',
       badge: 'Page',
       icon: BarChart2,
       surface: 'markets',

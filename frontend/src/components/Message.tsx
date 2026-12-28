@@ -11,8 +11,8 @@ import {
   Tag,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { getExportPermission, getResearchEvidence, type EvidenceItem } from '@/lib/api'
-import { buildDossierHtml, sha256Hex } from '@/lib/dossier'
+import { ApiError, getExportPermission, getResearchEvidence, saveResearch, type EvidenceItem } from '@/lib/api'
+import { buildDossierHtml, openPrintableDossier, sha256Hex } from '@/lib/dossier'
 import { scenarioTarget } from '@/lib/scenario'
 import ScenarioEditor from './ScenarioEditor'
 import HypothesisView from './HypothesisView'
@@ -22,6 +22,8 @@ import {
   Copy,
   Check,
   FileDown,
+  Bookmark,
+  BookmarkCheck,
 } from 'lucide-react'
 import { useEntitlement } from '@/context/EntitlementContext'
 import { toast } from 'sonner'
@@ -229,7 +231,7 @@ function Evidence({
       >
         <ShieldCheck className="h-3.5 w-3.5" />
         Evidence
-        <span className="ml-auto flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground/70">
+        <span className="ml-auto flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
           {citations.length} source{citations.length === 1 ? '' : 's'}
           <ChevronDown
             className={cn('h-3.5 w-3.5 transition-transform', open && 'rotate-180')}
@@ -287,6 +289,14 @@ interface MessageProps extends ChatMessage {
   /** Sends a follow-up question (the scenario editor); none in read-only views. */
   onAsk?: (question: string) => void
   askDisabled?: boolean
+  /** Offers "Save" (plan item 2.6); only in the live chat, not read-only views. */
+  saveable?: boolean
+  /** A saved view's panel (plan item 2.6): the whole answer, or only its
+   * facts table or only its evidence. */
+  panel?: 'answer' | 'facts' | 'evidence'
+  /** Offers its own dossier export. Off on the Saved research page, whose
+   * export is bound to the saved version instead (V38). */
+  exportable?: boolean
 }
 
 export default function Message({
@@ -303,10 +313,14 @@ export default function Message({
   isLatestAssistant = false,
   onAsk,
   askDisabled = false,
+  saveable = false,
+  panel = 'answer',
+  exportable = true,
 }: MessageProps) {
   const { checkLimit } = useEntitlement()
   const [copied, setCopied] = useState(false)
   const [isExporting, setIsExporting] = useState(false)
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle')
   let displayContent = text
   let parsedFacts = facts
   let parsedCitations = citations || []
@@ -387,6 +401,19 @@ export default function Message({
   // sources (the advice refusal, a greeting, an error) has none to export.
   const hasEvidence = parsedFacts != null || parsedCitations.length > 0
 
+  // Plan item 2.6: keeps a reference to this stored answer, never a copy.
+  const handleSave = async () => {
+    if (!messageId || saveState !== 'idle') return
+    setSaveState('saving')
+    try {
+      await saveResearch(messageId)
+      setSaveState('saved')
+    } catch (err) {
+      setSaveState('idle')
+      toast.error(err instanceof ApiError ? err.message : "Couldn't save this answer. Please try again.")
+    }
+  }
+
   const handleCopyMarkdown = () => {
     const assetHeader = effectiveTaggedAsset ? `### TARGET ASSET: ${effectiveTaggedAsset.name} (${effectiveTaggedAsset.symbol})\n\n` : ''
     const citationFooter = parsedCitations.length > 0 ? `\n\n### SOURCES:\n` + parsedCitations.map(c => `- ${c.label} [${c.pill}]: ${c.url || c.meta || ''}`).join('\n') : ''
@@ -446,40 +473,10 @@ export default function Message({
         return
       }
       const html = await generateDossierHtml()
-      const printWindow = window.open('', '_blank')
-
-      if (printWindow) {
-        printWindow.document.open()
-        printWindow.document.write(html)
-        printWindow.document.close()
+      if (openPrintableDossier(html)) {
         toast.success('Dossier opened for printing')
       } else {
-        // Fallback: If popup was blocked by browser policy (Safari/Firefox/iOS), use hidden sandboxed iframe
-        const iframe = document.createElement('iframe')
-        iframe.style.position = 'fixed'
-        iframe.style.right = '0'
-        iframe.style.bottom = '0'
-        iframe.style.width = '0'
-        iframe.style.height = '0'
-        iframe.style.border = '0'
-        document.body.appendChild(iframe)
-
-        const doc = iframe.contentWindow?.document || iframe.contentDocument
-        if (doc && iframe.contentWindow) {
-          doc.open()
-          doc.write(html)
-          doc.close()
-          setTimeout(() => {
-            iframe.contentWindow?.focus()
-            iframe.contentWindow?.print()
-            setTimeout(() => {
-              document.body.removeChild(iframe)
-            }, 1000)
-          }, 300)
-          toast.success('Dossier opened for printing')
-        } else {
-          toast.error('Pop-up blocked. Please allow pop-ups for Talvrin to export PDF dossiers.')
-        }
+        toast.error('Pop-up blocked. Please allow pop-ups for Talvrin to export PDF dossiers.')
       }
     } catch (e) {
       console.error('Failed to export PDF dossier', e)
@@ -514,13 +511,15 @@ export default function Message({
             disabled={askDisabled}
           />
         )}
+        {panel === 'answer' && (
         <div className="whitespace-pre-wrap break-words text-[14.75px] leading-relaxed">
           <RichText>{visibleText}</RichText>
           {isTyping && <span className="typing-cursor" aria-hidden="true" />}
         </div>
+        )}
 
-        {/* Dossier export and copy toolbar */}
-        {!isTyping && (
+        {/* Dossier export, copy and save toolbar */}
+        {!isTyping && panel === 'answer' && (
           <div className="mt-2.5 flex items-center gap-1.5 pt-1.5">
             <button
               onClick={handleCopyMarkdown}
@@ -531,7 +530,7 @@ export default function Message({
               <span>{copied ? 'Copied' : 'Copy'}</span>
             </button>
 
-            {hasEvidence && (
+            {hasEvidence && exportable && (
             <button
               onClick={handleExportPDF}
               disabled={isExporting}
@@ -543,8 +542,26 @@ export default function Message({
             </button>
             )}
 
+            {saveable && messageId && (
+              <button
+                type="button"
+                onClick={handleSave}
+                // aria-disabled, not disabled: disabling the focused button
+                // would drop a keyboard user's focus to the page.
+                aria-disabled={saveState !== 'idle'}
+                title="Keep this answer, exactly as it is, under Saved research"
+                className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-secondary/40 hover:bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground transition cursor-pointer aria-disabled:cursor-default aria-disabled:opacity-80"
+              >
+                {saveState === 'saved' ? <BookmarkCheck className="h-3 w-3 text-primary" /> : <Bookmark className="h-3 w-3" />}
+                <span>{saveState === 'saved' ? 'Saved' : saveState === 'saving' ? 'Saving...' : 'Save'}</span>
+              </button>
+            )}
+            <span role="status" aria-live="polite" className="sr-only">
+              {saveState === 'saved' ? 'Answer saved to Saved research' : ''}
+            </span>
+
             {effectiveTaggedAsset && (
-              <span className="ml-auto text-[10.5px] font-mono text-muted-foreground/70 hidden sm:inline">
+              <span className="ml-auto text-[10.5px] font-mono text-muted-foreground hidden sm:inline">
                 Target: {effectiveTaggedAsset.symbol}
               </span>
             )}
@@ -552,7 +569,7 @@ export default function Message({
         )}
 
         {/* Immediate Trusted Primary Sources Link Bar */}
-        {parsedCitations.some((c) => Boolean(c.url)) && (
+        {panel !== 'facts' && parsedCitations.some((c) => Boolean(c.url)) && (
           <div className="mt-3 flex flex-wrap items-center gap-1.5 pt-2 border-t border-border/40">
             <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-emerald-400 mr-1">
               <ShieldCheck className="h-3.5 w-3.5" />
@@ -575,15 +592,26 @@ export default function Message({
           </div>
         )}
 
-        {parsedCitations.length > 0 && <Evidence citations={parsedCitations} messageId={messageId} />}
-        {parsedFacts &&
+        {panel !== 'facts' && parsedCitations.length > 0 && (
+          <Evidence citations={parsedCitations} messageId={messageId} />
+        )}
+        {panel === 'evidence' && parsedCitations.length === 0 && (
+          <p className="text-[13px] text-muted-foreground">This answer cites no sources.</p>
+        )}
+        {panel === 'facts' && !parsedFacts && (
+          <p className="text-[13px] text-muted-foreground">This answer has no facts table.</p>
+        )}
+        {panel !== 'evidence' && parsedFacts &&
           (() => {
             const hypothesis = hypothesisView(parsedFacts)
             return hypothesis ? (
               <HypothesisView view={hypothesis} messageId={messageId} />
             ) : (
               <Suspense fallback={<div className="mt-3.5 h-[280px] animate-pulse rounded-xl bg-secondary/30" />}>
-                <Facts {...parsedFacts} />
+                <Facts
+                  {...parsedFacts}
+                  checkExport={exportable && messageId ? () => getExportPermission(messageId, 'csv') : undefined}
+                />
               </Suspense>
             )
           })()}

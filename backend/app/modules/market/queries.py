@@ -124,3 +124,44 @@ async def latest_accepted_fact(
             .limit(1)
         )
     ).scalar_one_or_none()
+
+
+async def latest_shared_date_facts(
+    session: AsyncSession,
+    *,
+    left: tuple[uuid.UUID, str],
+    right: tuple[uuid.UUID, str],
+    lookback: int = 31,
+) -> tuple[AcceptedFact, AcceptedFact] | None:
+    """The ACTIVE facts of two (subject_id, metric_id) series on the latest
+    date both have a value for, among each one's newest `lookback` values;
+    None when they share no date there. A comparison of two series must
+    compare the same day: the UK and US 10Y were once subtracted across
+    17 and 24 December (2.8 holdout run, 2026-12-27)."""
+
+    async def recent(subject_id: uuid.UUID, metric_id: str) -> dict[dt.date, AcceptedFact]:
+        rows = (
+            await session.execute(
+                select(AcceptedFact)
+                .where(
+                    AcceptedFact.subject_id == subject_id,
+                    AcceptedFact.metric_id == metric_id,
+                    AcceptedFact.status == "ACTIVE",
+                )
+                .order_by(func.lower(AcceptedFact.valid_range).desc())
+                .limit(lookback)
+            )
+        ).scalars()
+        by_date: dict[dt.date, AcceptedFact] = {}
+        for fact in rows:
+            if fact.valid_range.lower is not None:
+                by_date.setdefault(fact.valid_range.lower.date(), fact)
+        return by_date
+
+    left_facts = await recent(*left)
+    right_facts = await recent(*right)
+    shared = left_facts.keys() & right_facts.keys()
+    if not shared:
+        return None
+    day = max(shared)
+    return left_facts[day], right_facts[day]

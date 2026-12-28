@@ -50,6 +50,7 @@ UK_DMO_METHODOLOGY_RIGHTS_PROFILE_CODE = "uk-dmo.methodology"
 FRANKFURTER_FX_RIGHTS_PROFILE_CODE = "frankfurter.fx"
 DBNOMICS_MACRO_RIGHTS_PROFILE_CODE = "dbnomics.macro"
 TWELVE_DATA_EQUITY_RIGHTS_PROFILE_CODE = "twelve-data.equity"
+SEC_EDGAR_RIGHTS_PROFILE_CODE = "sec.edgar"
 US_TREASURY_YIELD_CURVE_RIGHTS_PROFILE_CODE = "treasury.yield-curve"
 TREASURY_DIRECT_SECURITIES_RIGHTS_PROFILE_CODE = "treasurydirect.securities"
 #: FedInvest end-of-day security prices, also on treasurydirect.gov (see
@@ -361,6 +362,13 @@ async def seed() -> None:
             session,
             DBNOMICS_MACRO_RIGHTS_PROFILE_CODE,
             ["retrieve", "store", "display", *_SHAREABLE_ACTIONS],
+        )
+        # SEC EDGAR filings (plan item 5.1). Display only, no export or
+        # redistribution, until Legal approves the source-rights register:
+        # TAL-DATA-REG-003 §6, "public access does not make every downstream
+        # use unrestricted".
+        await _seed_rights_profile(
+            session, SEC_EDGAR_RIGHTS_PROFILE_CODE, ["retrieve", "store", "display"]
         )
         await _seed_rights_profile(
             session, TWELVE_DATA_EQUITY_RIGHTS_PROFILE_CODE, ["retrieve", "store", "display"]

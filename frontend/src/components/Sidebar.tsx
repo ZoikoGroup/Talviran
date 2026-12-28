@@ -22,6 +22,7 @@ import {
   Plus,
   Trash2,
   X,
+  Library,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useCurrentUser } from '@/data/user'
@@ -76,12 +77,14 @@ interface SidebarProps {
   onOpenMonitoring: () => void
   onOpenHome?: () => void
   onOpenWatchlists?: () => void
+  /** Saved research (plan item 2.6). */
+  onOpenSaved?: () => void
   onOpenMarkets?: () => void
   onOpenCompare?: () => void
   onOpenSearch?: () => void
   onOpenPricing?: () => void
   onOpenGuides?: (topicId?: string) => void
-  activeNav?: 'home' | 'research' | 'monitoring' | 'settings' | 'watchlists' | 'markets' | 'compare'
+  activeNav?: 'home' | 'research' | 'monitoring' | 'settings' | 'watchlists' | 'markets' | 'compare' | 'saved'
   /** Below `lg` the sidebar is an off-canvas drawer rather than a permanent
    * column — there is no room for the icon rail, so it is simply open or
    * closed. `collapsed` is a desktop-only concept and is ignored here. */
@@ -135,6 +138,7 @@ export default function Sidebar({
   onOpenMonitoring,
   onOpenHome,
   onOpenWatchlists,
+  onOpenSaved,
   onOpenMarkets,
   onOpenCompare,
   onOpenPricing: _onOpenPricing,
@@ -544,6 +548,24 @@ export default function Sidebar({
             <Bookmark className="h-[18px] w-[18px]" />
           </button>
 
+          {/* Saved research */}
+          {onOpenSaved && (
+          <button
+            onClick={onOpenSaved}
+            tabIndex={rail}
+            aria-label="Saved research"
+            title="Saved research"
+            className={cn(
+              'relative grid h-9 w-9 shrink-0 place-items-center rounded-xl transition-colors',
+              activeNav === 'saved'
+                ? 'bg-sidebar-active text-sidebar-foreground ring-1 ring-sidebar-border'
+                : 'text-sidebar-muted hover:bg-sidebar-accent hover:text-sidebar-foreground'
+            )}
+          >
+            <Library className="h-[18px] w-[18px]" />
+          </button>
+          )}
+
           {/* Alerts */}
           <button
             onClick={onOpenMonitoring}
@@ -700,7 +722,7 @@ export default function Sidebar({
                 <Home className="h-4 w-4 shrink-0 text-primary" />
                 <div className="flex flex-col">
                   <span className="font-semibold text-foreground text-[13px] leading-tight">Home</span>
-                  <span className="text-[11px] text-muted-foreground/80 leading-tight">Overview & insights</span>
+                  <span className="text-[11px] text-foreground/70 leading-tight">Overview & insights</span>
                 </div>
               </div>
             </button>
@@ -722,7 +744,7 @@ export default function Sidebar({
                 <MessageSquare className="h-4 w-4 shrink-0" />
                 <div className="flex flex-col">
                   <span className="font-medium text-foreground text-[13px] leading-tight">Research</span>
-                  <span className="text-[11px] text-muted-foreground/80 leading-tight">Ask, explore, analyze</span>
+                  <span className="text-[11px] text-foreground/70 leading-tight">Ask, explore, analyze</span>
                 </div>
               </div>
               <ChevronRight className="h-3.5 w-3.5 text-sidebar-muted/60" />
@@ -745,7 +767,7 @@ export default function Sidebar({
                 <LineChart className="h-4 w-4 shrink-0" />
                 <div className="flex flex-col">
                   <span className="font-medium text-foreground text-[13px] leading-tight">Markets</span>
-                  <span className="text-[11px] text-muted-foreground/80 leading-tight">Stocks, bonds, FX, ETFs +</span>
+                  <span className="text-[11px] text-foreground/70 leading-tight">Stocks, bonds, FX, ETFs +</span>
                 </div>
               </div>
               <ChevronRight className="h-3.5 w-3.5 text-sidebar-muted/60" />
@@ -757,7 +779,6 @@ export default function Sidebar({
                 if (onOpenWatchlists) onOpenWatchlists()
                 onMobileClose()
               }}
-              aria-label="Navigate to Watchlists"
               className={cn(
                 'flex w-full items-center justify-between rounded-xl px-3 py-2 transition-colors text-left',
                 activeNav === 'watchlists'
@@ -769,7 +790,7 @@ export default function Sidebar({
                 <Bookmark className="h-4 w-4 shrink-0" />
                 <div className="flex flex-col">
                   <span className="font-medium text-foreground text-[13px] leading-tight">Watchlists</span>
-                  <span className="text-[11px] text-muted-foreground/80 leading-tight">Track what matters</span>
+                  <span className="text-[11px] text-foreground/70 leading-tight">Track what matters</span>
                 </div>
               </div>
               <span className="rounded-full bg-sidebar-accent px-2 py-0.5 text-[10.5px] font-semibold text-sidebar-muted border border-sidebar-border">
@@ -777,13 +798,36 @@ export default function Sidebar({
               </span>
             </button>
 
+            {/* Saved research */}
+            {onOpenSaved && (
+            <button
+              onClick={() => {
+                onOpenSaved()
+                onMobileClose()
+              }}
+              className={cn(
+                'flex w-full items-center justify-between rounded-xl px-3 py-2 transition-colors text-left',
+                activeNav === 'saved'
+                  ? 'bg-sidebar-active text-sidebar-foreground ring-1 ring-sidebar-border'
+                  : 'text-sidebar-muted hover:bg-sidebar-accent hover:text-sidebar-foreground'
+              )}
+            >
+              <div className="flex items-center gap-2.5">
+                <Library className="h-4 w-4 shrink-0" />
+                <div className="flex flex-col">
+                  <span className="font-medium text-foreground text-[13px] leading-tight">Saved research</span>
+                  <span className="text-[11px] text-foreground/70 leading-tight">Answers you kept</span>
+                </div>
+              </div>
+            </button>
+            )}
+
             {/* Alerts */}
             <button
               onClick={() => {
                 onOpenMonitoring()
                 onMobileClose()
               }}
-              aria-label="Navigate to Alerts"
               className={cn(
                 'flex w-full items-center justify-between rounded-xl px-3 py-2 transition-colors text-left',
                 activeNav === 'monitoring'
@@ -795,10 +839,10 @@ export default function Sidebar({
                 <Bell className="h-4 w-4 shrink-0" />
                 <div className="flex flex-col">
                   <span className="font-medium text-foreground text-[13px] leading-tight">Alerts</span>
-                  <span className="text-[11px] text-muted-foreground/80 leading-tight">Custom notifications & triggers</span>
+                  <span className="text-[11px] text-foreground/70 leading-tight">Custom notifications & triggers</span>
                 </div>
               </div>
-              <span className="rounded-full bg-rose-500/20 px-2 py-0.5 text-[10.5px] font-bold text-rose-400 border border-rose-500/30">
+              <span className="rounded-full bg-rose-500/20 px-2 py-0.5 text-[10.5px] font-bold text-rose-800 dark:text-rose-200 border border-rose-500/30">
                 Live
               </span>
             </button>
@@ -821,7 +865,7 @@ export default function Sidebar({
                 <GitCompare className="h-4 w-4 shrink-0" />
                 <div className="flex flex-col">
                   <span className="font-medium text-foreground text-[13px] leading-tight">Compare</span>
-                  <span className="text-[11px] text-muted-foreground/80 leading-tight">Assets, sectors, indices</span>
+                  <span className="text-[11px] text-foreground/70 leading-tight">Assets, sectors, indices</span>
                 </div>
               </div>
               <ChevronRight className="h-3.5 w-3.5 text-sidebar-muted/60" />
@@ -839,7 +883,7 @@ export default function Sidebar({
                 <HelpCircle className="h-4 w-4 shrink-0" />
                 <div className="flex flex-col">
                   <span className="font-medium text-foreground text-[13px] leading-tight">Guides, FAQ's & Support</span>
-                  <span className="text-[11px] text-muted-foreground/80 leading-tight">Cookbook, FAQs, doctrine</span>
+                  <span className="text-[11px] text-foreground/70 leading-tight">Cookbook, FAQs, doctrine</span>
                 </div>
               </div>
               <ChevronRight className="h-3.5 w-3.5 text-sidebar-muted/60" />

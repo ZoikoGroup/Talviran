@@ -14,6 +14,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from redis.asyncio import from_url as redis_from_url
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
@@ -23,6 +24,7 @@ from sqlalchemy.ext.asyncio import (
 
 from app.core.config import get_settings
 from app.core.db import get_session
+from app.core.redis_client import get_redis
 from app.main import app
 from app.modules.api.v1.chats import WITHHELD_FROM_SHARE
 from app.modules.evidence.models import EvidenceBundle, EvidenceMember
@@ -60,6 +62,10 @@ async def make_client(supabase_http: AsyncClient) -> AsyncIterator[ClientFactory
     settings = get_settings()
     engine = create_async_engine(settings.test_database_url)
     factory = async_sessionmaker(engine, expire_on_commit=False)
+    # A per-test Redis, never the process singleton: that one is bound to the
+    # event loop of whichever test first used it, and a sign-in on a later
+    # test's loop then fails with "attached to a different loop".
+    redis_client = redis_from_url(settings.redis_url, decode_responses=True)
 
     async def _session_override() -> AsyncIterator[AsyncSession]:
         async with factory() as session:
@@ -68,6 +74,8 @@ async def make_client(supabase_http: AsyncClient) -> AsyncIterator[ClientFactory
     app.dependency_overrides[get_session] = _session_override
     app.dependency_overrides[deps.key_wrapper] = lambda: TEST_WRAPPER
     app.dependency_overrides[auth_module._http] = lambda: supabase_http
+    app.dependency_overrides[get_redis] = lambda: redis_client
+    app.dependency_overrides[auth_module._redis] = lambda: redis_client
 
     @asynccontextmanager
     async def _client() -> AsyncIterator[AsyncClient]:
@@ -79,6 +87,7 @@ async def make_client(supabase_http: AsyncClient) -> AsyncIterator[ClientFactory
 
     app.dependency_overrides.clear()
     await engine.dispose()
+    await redis_client.aclose()
 
 
 async def _signed_in(client: AsyncClient) -> str:
@@ -396,6 +405,49 @@ async def test_a_shared_link_withholds_an_answer_whose_source_forbids_sharing(
             "The answer.",
             WITHHELD_FROM_SHARE,
         ]
+
+
+async def test_dossier_exports_count_against_the_plan_and_csv_does_not(
+    make_client: ClientFactory, db_session: AsyncSession
+) -> None:
+    """A new account is on Explorer, which includes 2 dossier exports a month.
+    A refused export (rights) and a facts-table CSV are not counted; the third
+    dossier is refused with the plan's reason, and the usage shown is real."""
+    async with make_client() as alice:
+        await _signed_in(alice)
+        chat_id = await _new_chat(alice)
+        exportable = await _answer_citing(
+            alice, chat_id, db_session,
+            rights_actions={"display": "ALLOW", "export": "ALLOW"},
+        )
+        restricted = await _answer_citing(
+            alice, chat_id, db_session, rights_actions={"display": "ALLOW"}
+        )
+        url = f"/api/v1/research/{exportable}/export-permission"
+
+        refused = await alice.get(f"/api/v1/research/{restricted}/export-permission")
+        assert refused.json()["permitted"] is False
+        for _ in range(3):
+            csv = await alice.get(url, params={"purpose": "csv"})
+            assert csv.json() == {"permitted": True, "reason": None}
+        assert (await alice.get("/api/v1/commercial/entitlement")).json()["usage"][
+            "evidence_exports_this_month"
+        ] == 0
+
+        for _ in range(2):
+            assert (await alice.get(url)).json() == {"permitted": True, "reason": None}
+        over = (await alice.get(url)).json()
+        assert over["permitted"] is False
+        assert over["reason"] == (
+            "You have used all 2 evidence dossier exports your plan includes this month."
+            " Upgrade your plan to increase it."
+        )
+        assert (await alice.get(url, params={"purpose": "csv"})).json()["permitted"] is True
+        usage = (await alice.get("/api/v1/commercial/entitlement")).json()["usage"]
+        assert usage["evidence_exports_this_month"] == 2
+
+        bad = await alice.get(url, params={"purpose": "everything"})
+        assert bad.status_code == 422
 
 
 async def test_export_permission_is_rechecked_per_answer(

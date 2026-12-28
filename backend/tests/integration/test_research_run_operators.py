@@ -352,9 +352,12 @@ async def test_two_series_are_compared_with_every_value_cited(
     assert "UK 10Y Gilt was 4.970%" in answer["text"]
     assert "+0.170 percentage points" in answer["text"]  # 4.80 -> 4.97
     assert "US 10Y Treasury was 4.120%" in answer["text"]
-    assert "The latest UK 10Y Gilt minus US 10Y Treasury is 0.850 percentage points." in (
-        answer["text"]
-    )
+    # Taken on the latest date both series have (here the newest of each).
+    shared_day = (dt.datetime.now(dt.UTC).date() - dt.timedelta(days=1)).isoformat()
+    assert (
+        f"On {shared_day}, the latest date both have, UK 10Y Gilt minus US 10Y Treasury "
+        "was 0.850 percentage points."
+    ) in answer["text"]
     assert len(answer["citations"]) == 2
     members = (
         await db_session.execute(

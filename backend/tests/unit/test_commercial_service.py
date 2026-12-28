@@ -147,7 +147,11 @@ async def test_enforce_quota_limit() -> None:
             team_workspaces=False,
             seat_count=1,
         )
-        with pytest.raises(QuotaExceededError):
+        # Plain words, never the internal quota key (2026-12-25 E2E).
+        with pytest.raises(
+            QuotaExceededError,
+            match=r"^You have 3 active monitoring rules; your plan allows 2\. Upgrade",
+        ):
             await enforce_quota_limit(session, account_id, "active_monitoring_rules")
     finally:
         PRICE_BOOK[PlanTier.PROFESSIONAL].limits = original_limits

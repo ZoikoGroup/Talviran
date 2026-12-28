@@ -28,8 +28,9 @@ DATASET_CODE = "boe.fx-daily-spot-rates"
 class BoEFxConnector:
     dataset_code = DATASET_CODE
 
-    def __init__(self, client: httpx.AsyncClient) -> None:
+    def __init__(self, client: httpx.AsyncClient, *, lookback_days: int | None = None) -> None:
         self._client = client
+        self._lookback_days = lookback_days
 
     async def discover(self) -> DatasetDescriptor:
         return DatasetDescriptor(
@@ -42,7 +43,11 @@ class BoEFxConnector:
         )
 
     async def acquire(self) -> AcquiredPayload:
-        response = await fetch_gbp_usd_spot_rates(self._client)
+        response = (
+            await fetch_gbp_usd_spot_rates(self._client)
+            if self._lookback_days is None
+            else await fetch_gbp_usd_spot_rates(self._client, lookback_days=self._lookback_days)
+        )
         return AcquiredPayload(
             raw_bytes=response.content,
             content_type=response.headers.get("content-type", ""),

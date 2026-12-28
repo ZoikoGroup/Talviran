@@ -102,6 +102,7 @@ async def ensure_default_watchlists(
             name=preset["name"],
             description=preset["description"],
             is_default=preset["is_default"],
+            is_starter=True,
         )
         session.add(wl)
         for idx, item in enumerate(preset["items"]):
@@ -151,6 +152,9 @@ async def create_watchlist(
     principal_id: uuid.UUID,
     data: WatchlistCreateIn,
 ) -> Watchlist:
+    # The starter lists come first whatever the user opens first, so an
+    # account always has them and creating a list never depends on order.
+    await ensure_default_watchlists(session, account_id=account_id, principal_id=principal_id)
     wl_id = new_uuid7()
     wl = Watchlist(
         id=wl_id,
@@ -217,14 +221,50 @@ async def add_watchlist_item(
     account_id: uuid.UUID,
     item_in: WatchlistItemIn,
 ) -> WatchlistItem:
-    wl = await get_watchlist(session, watchlist_id=watchlist_id, account_id=account_id)
+    item, _ = await add_or_get_watchlist_item(
+        session, watchlist_id=watchlist_id, account_id=account_id, item_in=item_in
+    )
+    return item
+
+
+def _same_symbol(a: str, b: str) -> bool:
+    return " ".join(a.split()).casefold() == " ".join(b.split()).casefold()
+
+
+async def add_or_get_watchlist_item(
+    session: AsyncSession,
+    *,
+    watchlist_id: uuid.UUID,
+    account_id: uuid.UUID,
+    item_in: WatchlistItemIn,
+) -> tuple[WatchlistItem, bool]:
+    """The item, and whether it is new. A symbol the list already holds
+    (spacing and case aside) returns the entry it has - never a second
+    copy (UAT-12). The list's row is locked while checking, so two adds of
+    the same symbol at once still leave one entry."""
+    locked = (
+        await session.execute(
+            select(Watchlist.id)
+            .where(Watchlist.id == watchlist_id, Watchlist.account_id == account_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    wl = (
+        await get_watchlist(session, watchlist_id=watchlist_id, account_id=account_id)
+        if locked is not None
+        else None
+    )
     if wl is None:
         raise ValueError("Watchlist not found")
+    existing = next((i for i in wl.items if _same_symbol(i.symbol, item_in.symbol)), None)
+    if existing is not None:
+        await session.commit()
+        return existing, False
     item = WatchlistItem(
         id=new_uuid7(),
         account_id=account_id,
         watchlist_id=watchlist_id,
-        symbol=item_in.symbol,
+        symbol=" ".join(item_in.symbol.split()),
         name=item_in.name,
         asset_class=item_in.asset_class,
         instrument_id=item_in.instrument_id,
@@ -232,7 +272,7 @@ async def add_watchlist_item(
     )
     session.add(item)
     await session.commit()
-    return item
+    return item, True
 
 
 async def remove_watchlist_item(

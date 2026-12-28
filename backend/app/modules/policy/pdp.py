@@ -53,7 +53,12 @@ def _deny(*reason_codes: str) -> Decision:
 
 async def evaluate(session: AsyncSession, ctx: PolicyContext) -> Decision:
     try:
-        decision = await _evaluate_uncaught(session, ctx)
+        # A savepoint: a failed query inside the checks aborts only it, so
+        # the DENY below can still be logged and the caller's transaction
+        # stays usable - a policy-store error is a clean refusal, not an
+        # aborted request that surfaces as a 500 (V32).
+        async with session.begin_nested():
+            decision = await _evaluate_uncaught(session, ctx)
     except Exception:
         # Anything unexpected (DB unreachable, malformed row, a bug in a
         # check below) fails closed — an exception must never surface

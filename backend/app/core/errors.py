@@ -15,6 +15,7 @@ from typing import Any
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from redis.exceptions import RedisError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.request_context import get_request_id
@@ -196,6 +197,21 @@ def register_exception_handlers(app: FastAPI) -> None:
             f"Authentication service is temporarily unavailable ({exc}). Please try again later."
             if "localhost" in str(_.base_url)
             else "Authentication service is temporarily unavailable. Please try again later.",
+        )
+        return JSONResponse(status_code=ERROR_STATUS[wrapped.code], content=wrapped.to_body())
+
+    @app.exception_handler(RedisError)
+    async def _redis_unavailable(_: Request, exc: RedisError) -> JSONResponse:
+        # Redis holds only bounded technical state (sign-in rate limits, the
+        # synchronous research endpoint's replay records) - never truth. Losing
+        # it must fail those requests closed and retryable, not as a generic
+        # 500 and not by skipping the rate limit (V34). The chat's own path
+        # (research jobs and runs) keeps its dedupe in Postgres, so it is
+        # unaffected.
+        _logger.error("Redis unavailable: %s", exc)
+        wrapped = TalvrinAPIError(
+            ErrorCode.DATA_UNAVAILABLE,
+            "A supporting service is temporarily unavailable. Please try again shortly.",
         )
         return JSONResponse(status_code=ERROR_STATUS[wrapped.code], content=wrapped.to_body())
 

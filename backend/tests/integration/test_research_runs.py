@@ -243,6 +243,35 @@ async def test_a_finished_run_is_written_into_its_chat(
     assert bundle is not None
     assert bundle.research_message_id == messages[1].id
     assert bundle.status == "READY"
+    # The finish event names exactly the messages written, in part order,
+    # so the chat binds this run to them rather than to "the last N" (V20).
+    assert await _written_ids(ctx, run.id) == [str(messages[1].id), str(messages[2].id)]
+
+
+async def _written_ids(ctx: Ctx, run_id: uuid.UUID) -> list[str | None]:
+    await ctx.rls()
+    events = await runs.list_events(ctx.session, run_id=run_id)
+    await ctx.session.commit()
+    await ctx.rls()
+    finished = [e for e in events if e.kind in ("RUN_PUBLISHED", "RUN_PARTIAL", "RUN_FAILED")]
+    assert len(finished) == 1
+    return list(finished[0].detail["message_ids"])
+
+
+async def test_a_failed_run_still_names_the_messages_it_wrote(
+    db_session: AsyncSession, supabase_http: httpx.AsyncClient, script: Any
+) -> None:
+    """A FAILED run stores no result, but it still writes each part's
+    limitation into the chat; its finish event names those messages."""
+    ctx = await _setup(db_session, supabase_http)
+    script({"What is GBP/USD?": ["fail"], "What is UK inflation?": ["fail"]})
+    run = await _create(ctx, "What is GBP/USD? What is UK inflation?")
+    await _drive(ctx, run.id)
+    run, _ = await _state(ctx, run.id)
+    assert run.state == runs.FAILED and run.result(dek=ctx.dek) is None
+    messages = await _messages(ctx)
+    assert [m.role for m in messages] == ["USER", "ASSISTANT", "ASSISTANT"]
+    assert await _written_ids(ctx, run.id) == [str(messages[1].id), str(messages[2].id)]
 
 
 async def test_a_one_part_run_has_no_part_heading(

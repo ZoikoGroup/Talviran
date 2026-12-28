@@ -1,6 +1,9 @@
 /** @type {import('tailwindcss').Config} */
 export default {
-  darkMode: ['class'],
+  // The app marks the light theme with .light on <html> and dark is the
+  // default, so dark: means "not inside .light" (a 'class' strategy
+  // waited for a .dark class that is never set, and no dark: rule applied).
+  darkMode: ['variant', '&:not(.light *)'],
   content: ['./index.html', './src/**/*.{ts,tsx}'],
   theme: {
     container: { center: true, padding: '2rem', screens: { '2xl': '1400px' } },

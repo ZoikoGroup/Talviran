@@ -36,6 +36,7 @@ needs the exact same value - one shared constant, not two literals that
 could silently drift apart.
 """
 
+import calendar
 import dataclasses
 import datetime as dt
 import logging
@@ -86,6 +87,7 @@ from app.modules.evidence.hypothesis_question import (
     equity_hypothesis,
     equity_hypothesis_mention,
     parse_hypothesis,
+    untested_relationship,
 )
 from app.modules.evidence.models import (
     CitationLocator,
@@ -106,7 +108,9 @@ from app.modules.market.freshness import STATE_CURRENT, compute_freshness
 from app.modules.market.instrument_resolver import (
     EquityResolution,
     ResolutionStatus,
+    find_equities_in_text,
     find_equity_in_text,
+    resolve_equity_symbol,
 )
 from app.modules.market.models import (
     AcceptedFact,
@@ -375,7 +379,12 @@ _DECADE_PATTERN = re.compile(r"\b((?:19|20)\d0)s\b", re.I)
 _YIELD_CURVE_PATTERN = re.compile(
     r"yield curve|spot curve|interest rates?\b|bank of england|\bboe\b"
     r"|\bgilt yields?\b"
-    r"|\b\d{1,3}\s*[- ]?\s*years?\b[^.?!]{0,40}\byields?\b",
+    r"|\b\d{1,3}\s*[- ]?\s*years?\b[^.?!]{0,40}\b(?:yields?|spot\s+rates?)\b"
+    # "UK 10Y gilt spot rate on 2026-12-01" matched none of the above and
+    # was answered with one gilt's terms (2.8 holdout run, 2026-12-27).
+    # Bare "spot rate" stays out: "GBP/USD spot rate" is an FX question.
+    r"|\bgilts?\b[^.?!]{0,40}\bspot\s+rates?\b"
+    r"|\b\d{1,2}\s*y(?:rs?)?\b[^.?!]{0,40}\b(?:yields?|spot\s+rates?)\b",
     re.I,
 )
 # Requires either the unambiguous phrase "exchange rate", or BOTH a
@@ -1837,9 +1846,17 @@ async def _replay_curve_reply(
     tenor with no value on the date shown, are named with the reason -
     never filled from another date.
     """
-    subject = f"{curve.name} {'public' if mode == replay.MARKET else 'known'} by {cutoff_date}"
     if not await _display_allowed(session, curve.rights_code):
-        return _default_reply(subject)
+        # Not _default_reply: that quotes its argument back as the user's own
+        # words (2026-12-25 E2E, D4).
+        return ResearchAnswer(
+            text=f"The {curve.name} cannot be shown: its source may not be displayed here.",
+            facts=None,
+            citations=[],
+            note=None,
+            allowed_output_type=AllowedOutputType.NEUTRAL_EDUCATION,
+            evidence_bundle_id=None,
+        )
 
     cutoff = dt.datetime.combine(cutoff_date, dt.time.max, tzinfo=dt.UTC)
     left_out: list[tuple[str, str]] = []
@@ -1877,7 +1894,19 @@ async def _replay_curve_reply(
 
     if effective is None:
         if not left_out:
-            return _default_reply(subject)
+            # Never _default_reply here: it would quote a curve name back as
+            # if the user had typed it (2026-12-25 E2E, D4).
+            return ResearchAnswer(
+                text=(
+                    f"Talvrin holds no {curve.name} value for any date up to {cutoff_date}, "
+                    "so there is nothing to replay."
+                ),
+                facts=None,
+                citations=[],
+                note=None,
+                allowed_output_type=AllowedOutputType.NEUTRAL_EDUCATION,
+                evidence_bundle_id=None,
+            )
         return ResearchAnswer(
             text=(
                 f"Nothing from the {curve.name} can be shown "
@@ -2064,6 +2093,23 @@ def _replay_topic(query_text: str) -> str:
     return " ".join(_REPLAY_FRAMING_PATTERN.sub(" ", text_).split())
 
 
+#: Words that only name a sovereign curve or market, so a replay question
+#: made of nothing else asks for the curve itself.
+_REPLAY_CURVE_WORDS = re.compile(
+    r"\b(?:uk|us|u\.s\.|united|kingdom|states|british|american|government|gilts?|treasury"
+    r"|treasuries|nominal|spot|par|yields?|curves?|rates?|interest|market|markets|bank"
+    r"|england|boe|bonds?|show|me|tell|data|values?|figures?|levels?|in|for|and|a|an"
+    r"|then|that|day|date|time|which|how|much|looked|look|like|stood|stand|were|was)\b",
+    re.I,
+)
+
+
+def _replay_topic_beyond_curves(query_text: str) -> bool:
+    """True when a replay question's topic has words beyond naming a
+    curve ("formulae for calculating gilt prices" - not "UK gilts")."""
+    return bool(_REPLAY_CURVE_WORDS.sub(" ", _replay_topic(query_text)).split())
+
+
 async def _replay_chunks(
     session: AsyncSession,
     topic: str,
@@ -2233,6 +2279,15 @@ async def _historical_reply(
         if _mentions_yield_curve(query_text):
             return await _yield_curve_reply(session, query_text, on_date=on_date)
     mode = replay.MARKET if public else replay.SYSTEM
+    if _replay_topic_beyond_curves(query_text):
+        # "What was public by 1 June 2024 about formulae for calculating gilt
+        # prices from yields?" asks about a document topic that happens to
+        # name gilts - it went to the gilt curve (2026-12-25 E2E, D4).
+        document = await _document_replay_reply(
+            session, query_text, mode=mode, cutoff_date=as_of_date, http=http
+        )
+        if document is not None:
+            return document
     if _mentions_treasury(query_text):
         return await _replay_curve_reply(
             session, _us_replay_curve(), mode=mode, cutoff_date=as_of_date
@@ -3074,6 +3129,18 @@ def is_macro_answer(answer: ResearchAnswer) -> bool:
     if answer.facts is None or len(answer.facts.rows) < 2:
         return False
     return answer.facts.rows[0][0] == "Country" and answer.facts.rows[1][0] == "Indicator"
+
+
+def is_scenario_or_hypothesis_answer(answer: ResearchAnswer) -> bool:
+    """A yield-shock scenario or a hypothesis outcome. Both are exact,
+    conditional results whose sentence states the outcome; composition
+    reversed their meaning live (2026-12-25 E2E: "4.98%, which is below the
+    4.9% threshold" beside an INCONCLUSIVE outcome; the price change called
+    the duration estimate) while the number checks still passed."""
+    return any(
+        c.label.endswith("(scenario)") or c.label.endswith("hypothesis_test_v1")
+        for c in answer.citations
+    )
 
 
 #: Plural labels, in the order a reader expects (shortest term first).
@@ -4407,6 +4474,293 @@ def _clarify_equity_reply(resolution: EquityResolution) -> ResearchAnswer:
     )
 
 
+def _ticker_words(text: str) -> list[str]:
+    """Words a question uses as tickers: every cashtag, and in a plain price
+    question every bare upper-case word that is not a common abbreviation
+    (the same reading _mentioned_cashtag_ticker and _bare_price_ticker give
+    a single one)."""
+    words = [m.group(1).upper() for m in _CASHTAG_PATTERN.finditer(text)]
+    if (
+        text.upper() != text
+        and not _FUNDAMENTALS_PATTERN.search(text)
+        and _PRICE_WORDING.search(text)
+    ):
+        words += [
+            m.group(1) for m in _BARE_TICKER_PATTERN.finditer(text)
+            if m.group(1) not in _NOT_TICKERS
+        ]
+    return list(dict.fromkeys(words))
+
+
+async def _equities_price_reply(
+    session: AsyncSession, query_text: str
+) -> ResearchAnswer | None:
+    """A question naming more than one share ("AAPL and MSFT", "Apple and
+    ZZZQ"). Each is decided by the resolver Markets uses, so each gets the
+    decision Markets gives it: a covered share its latest close, an
+    uncovered or unpriced one named as such, an ambiguous one a question -
+    never dropped, never mistaken for another (V02; live 2026-12-27 "AAPL
+    and MSFT" was told AAPL is not covered, and "AAPL and ZZZQ" answered
+    AAPL with ZZZQ unmentioned). None when the question names one or none."""
+    resolutions = await find_equities_in_text(session, query_text)
+    named = {
+        token.upper()
+        for r in resolutions
+        for c in r.candidates
+        for token in (c.ticker.split(":")[-1], c.issuer_name.split()[0], c.ticker)
+    }
+    uncovered: list[str] = []
+    for word in _ticker_words(query_text):
+        if word.upper() in named:
+            continue
+        resolution = await resolve_equity_symbol(session, word)
+        if resolution.status == ResolutionStatus.UNRESOLVED:
+            uncovered.append(word)
+    if len(resolutions) + len(uncovered) < 2:
+        return None
+    if not await _display_allowed(session, "twelve-data.equity"):
+        return _default_reply("share prices")
+
+    now = dt.datetime.now(dt.UTC)
+    bundle: EvidenceBundle | None = None
+    sentences: list[str] = []
+    rows: list[tuple[str, str]] = []
+    citations: list[Citation] = []
+    notes: list[str] = []
+    for resolution in resolutions:
+        candidate = resolution.resolved
+        if candidate is None and not resolution.priced_candidates:
+            sentences.append(
+                f"“{resolution.mention}” names listings Talvrin covers, but none has a "
+                "price recorded yet."
+            )
+            continue
+        if candidate is None:
+            listed = "; ".join(f"{c.instrument.name} ({c.ticker})" for c in resolution.candidates)
+            sentences.append(
+                f"“{resolution.mention}” matches more than one listing ({listed}); ask again "
+                "with the exchange and ticker to see its price."
+            )
+            continue
+        fact = await latest_accepted_fact(
+            session, subject_id=candidate.instrument.id, metric_id=METRIC_EQUITY_EOD_PRICE
+        )
+        if fact is None:
+            sentences.append(
+                f"{candidate.instrument.name} ({candidate.ticker}) is covered, but Talvrin "
+                "has no price recorded for it yet."
+            )
+            continue
+        assert fact.knowledge_range.lower is not None  # our own rows always set this
+        knowledge_time = fact.knowledge_range.lower
+        price = f"{_format_equity_price(fact.value['close_price'])} {fact.value['currency_code']}"
+        trade_day = fact.valid_range.lower
+        on_date = f" on {trade_day.date().isoformat()}" if trade_day is not None else ""
+        sentences.append(f"{candidate.instrument.name} ({candidate.ticker}) closed at {price}{on_date}.")
+        rows.append((f"{candidate.instrument.name} ({candidate.ticker})", f"{price}{on_date}"))
+        if bundle is None:
+            bundle = EvidenceBundle(
+                purpose_type="FACTUAL_EXPLANATION", knowledge_time=now, status="ASSEMBLING"
+            )
+            session.add(bundle)
+            await session.flush()
+        session.add(
+            EvidenceMember(evidence_bundle_id=bundle.id, kind="FACT", accepted_fact_id=fact.id)
+        )
+        pill = compute_freshness(
+            metric_id=METRIC_EQUITY_EOD_PRICE, knowledge_time=knowledge_time, now=now
+        )
+        citations.append(
+            Citation(
+                label=f"Twelve Data — end-of-day price, {candidate.ticker}",
+                meta=f"As of {knowledge_time.isoformat()}",
+                pill=pill,
+                kind="link",
+                url="https://twelvedata.com/",
+            )
+        )
+        if (note := _staleness_note(pill=pill, recorded_at=knowledge_time, now=now)) is not None:
+            notes.append(f"{candidate.ticker}: {note}")
+    for word in uncovered:
+        sentences.append(
+            f"{word} is not in Talvrin's covered equities, so no price is shown for it."
+        )
+    return ResearchAnswer(
+        text=" ".join(sentences),
+        facts=FactTable(title="End-of-day share prices", rows=rows) if rows else None,
+        citations=citations,
+        note=" ".join(notes) or None,
+        allowed_output_type=(
+            AllowedOutputType.FACTUAL_EVIDENCE if rows else AllowedOutputType.NEUTRAL_EDUCATION
+        ),
+        evidence_bundle_id=bundle.id if bundle is not None else None,
+    )
+
+
+# SEC filings (plan item 5.1, G18): annual figures a covered company filed.
+# metric -> (words that ask for it, how it is named in an answer).
+_FUNDAMENTALS: dict[str, tuple[re.Pattern[str], str]] = {
+    "SEC_ANNUAL_REVENUE": (
+        re.compile(r"\b(?:revenues?|sales|turnover)\b", re.IGNORECASE), "Revenue"
+    ),
+    "SEC_ANNUAL_NET_INCOME_TO_PARENT": (
+        re.compile(r"\b(?:net\s+income|net\s+profit|profits?|net\s+earnings)\b", re.IGNORECASE),
+        "Net income attributable to shareholders",
+    ),
+    # Basic and diluted are kept apart (TAL-DATA-REG-003 §5): "basic EPS"
+    # is basic, "diluted EPS" diluted, and a plain "EPS" gets both, labelled.
+    "SEC_ANNUAL_BASIC_EPS": (
+        re.compile(
+            r"\bbasic\s+(?:eps|earnings\s+per\s+share)\b"
+            r"|(?<!diluted\s)\b(?:eps|earnings\s+per\s+share)\b(?!.*\bdiluted\b)",
+            re.IGNORECASE,
+        ),
+        "Basic earnings per share",
+    ),
+    "SEC_ANNUAL_DILUTED_EPS": (
+        re.compile(
+            r"\bdiluted\s+(?:eps|earnings\s+per\s+share)\b"
+            r"|(?<!basic\s)\b(?:eps|earnings\s+per\s+share)\b(?!.*\bbasic\b)",
+            re.IGNORECASE,
+        ),
+        "Diluted earnings per share",
+    ),
+    "SEC_YEAR_END_TOTAL_ASSETS": (
+        re.compile(r"\btotal\s+assets\b|\bassets\b", re.IGNORECASE), "Total assets"
+    ),
+}
+_FISCAL_YEAR = re.compile(r"\b(?:fy|fiscal(?:\s+year)?|year)?\s*'?(20\d{2})\b", re.IGNORECASE)
+
+
+def _fundamental_amount(value: str, unit: str) -> str:
+    amount = Decimal(value)
+    if "/" in unit:  # per share: as filed
+        return f"{amount.normalize():f} {unit.split('/')[0]} per share"
+    return f"{amount:,.0f} {unit}"
+
+
+def _filing_url(cik: str, accession: str) -> str:
+    return f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/"
+
+
+async def _fundamentals_reply(session: AsyncSession, query_text: str) -> ResearchAnswer | None:
+    """A covered company's annual figures as filed with the SEC. None
+    (fall through) unless the question names a figure and exactly one
+    covered company. The year is the fiscal year ending in it (the period's
+    end date, stated in full); a year Talvrin holds no filing for is said
+    so, never answered with another year's figure."""
+    if session is None:
+        return None
+    asked = [m for m, (pattern, _) in _FUNDAMENTALS.items() if pattern.search(query_text)]
+    if not asked:
+        return None
+    match = await _match_equity_instrument(session, query_text)
+    if match is None:
+        return None
+    if isinstance(match, EquityResolution):
+        return _clarify_equity_reply(match)
+    instrument, alias_value = match
+    if not await _display_allowed(session, "sec.edgar"):
+        return _default_reply(f"{instrument.name} filed figures")
+    year_match = _FISCAL_YEAR.search(query_text)
+    year = int(year_match.group(1)) if year_match else None
+
+    now = dt.datetime.now(dt.UTC)
+    rows: list[tuple[str, str]] = [("Company", instrument.name), ("Ticker", alias_value)]
+    sentences: list[str] = []
+    missing: list[str] = []
+    cited: list[AcceptedFact] = []
+    for metric_id in asked:
+        label = _FUNDAMENTALS[metric_id][1]
+        facts = (
+            await session.execute(
+                select(AcceptedFact).where(
+                    AcceptedFact.subject_id == instrument.id,
+                    AcceptedFact.metric_id == metric_id,
+                    AcceptedFact.status == "ACTIVE",
+                )
+            )
+        ).scalars().all()
+        chosen = [
+            f for f in facts
+            if year is None or dt.date.fromisoformat(f.value["period_end"]).year == year
+        ]
+        if not chosen:
+            missing.append(label.lower())
+            continue
+        fact = max(chosen, key=lambda f: f.value["period_end"])
+        v = fact.value
+        amount = _fundamental_amount(v["value"], v["unit"])
+        period = (
+            f"the fiscal year {v['period_start']} to {v['period_end']}" if v["period_start"]
+            else f"the year end {v['period_end']}"
+        )
+        sentences.append(
+            f"{label} {'were' if label == 'Total assets' else 'was'} {amount} for {period}, "
+            "as reported by the company in its "
+            f"{v['form']} filed on {v['filed']}."
+        )
+        rows += [
+            (label, amount),
+            (f"{label} — period", f"{v['period_start'] or '—'} to {v['period_end']}"),
+            (f"{label} — filing", f"{v['form']} {v['accession']}, filed {v['filed']}"),
+            (f"{label} — reported as", f"{v['taxonomy']}:{v['concept']}"),
+        ]
+        cited.append(fact)
+
+    if not cited:
+        when = f" for fiscal {year}" if year else ""
+        return ResearchAnswer(
+            text=(
+                f"Talvrin holds no SEC filing of {', '.join(missing)} for {instrument.name}"
+                f"{when}, so no figure is shown."
+            ),
+            facts=None,
+            citations=[],
+            note=None,
+            allowed_output_type=AllowedOutputType.NEUTRAL_EDUCATION,
+            evidence_bundle_id=None,
+        )
+
+    bundle = EvidenceBundle(
+        purpose_type="FACTUAL_EXPLANATION", knowledge_time=now, status="ASSEMBLING"
+    )
+    session.add(bundle)
+    await session.flush()
+    for fact in cited:
+        session.add(
+            EvidenceMember(evidence_bundle_id=bundle.id, kind="FACT", accepted_fact_id=fact.id)
+        )
+    text = f"{instrument.name} ({alias_value}): " + " ".join(sentences)
+    if missing:
+        when = f" for fiscal {year}" if year else ""
+        text += f" Talvrin holds no SEC filing of {', '.join(missing)}{when}."
+    newest = max(cited, key=lambda f: f.knowledge_range.lower or now)
+    known = newest.knowledge_range.lower or now
+    pill = compute_freshness(metric_id=newest.metric_id, knowledge_time=known, now=now)
+    return ResearchAnswer(
+        text=text,
+        facts=FactTable(title=f"{instrument.name} — figures as filed with the SEC", rows=rows),
+        citations=[
+            Citation(
+                label=f"SEC EDGAR — {f.value['form']} {f.value['accession']}",
+                meta=(
+                    f"Filed {f.value['filed']}"
+                    + (f", accepted {f.value['accepted_at']}" if f.value.get("accepted_at") else "")
+                    + "; figures as reported by the company"
+                ),
+                pill=pill,
+                kind="link",
+                url=f.value.get("source_url") or _filing_url(f.value["cik"], f.value["accession"]),
+            )
+            for f in {f.value["accession"]: f for f in cited}.values()
+        ],
+        note=None,
+        allowed_output_type=AllowedOutputType.FACTUAL_EVIDENCE,
+        evidence_bundle_id=bundle.id,
+    )
+
+
 async def _equity_price_reply(session: AsyncSession, query_text: str) -> ResearchAnswer | None:
     """Returns None (never a reply) when the query doesn't deterministically
     match exactly one onboarded equity - the caller falls through to the
@@ -4415,6 +4769,8 @@ async def _equity_price_reply(session: AsyncSession, query_text: str) -> Researc
     """
     if session is None:
         return None
+    if (several := await _equities_price_reply(session, query_text)) is not None:
+        return several
     match = await _match_equity_instrument(session, query_text)
     if match is None:
         return None
@@ -4611,16 +4967,81 @@ _UK_TREASURY_NAME_PATTERN = re.compile(r"\btreasury\s+(?:stock|gilt)\b", re.I)
 
 def _mentions_us_treasury_anywhere(text: str) -> bool:
     """_TREASURY_PATTERN without _mentions_treasury's "not if gilts are
-    mentioned too" guard, which is what a two-market question needs."""
-    return bool(_TREASURY_PATTERN.search(_UK_TREASURY_NAME_PATTERN.sub(" ", text)))
+    mentioned too" guard, which is what a two-market question needs. A bare
+    "10Y" does not count here: beside a gilt it is the gilt's tenor ("UK 10Y
+    gilt spot rate" was told its US side was missing, 2026-12-27)."""
+    return bool(_US_TREASURY_ANYWHERE_PATTERN.search(_UK_TREASURY_NAME_PATTERN.sub(" ", text)))
+
+
+_US_TREASURY_ANYWHERE_PATTERN = re.compile(
+    r"\bus\s*treasur(?:y|ies)\b|\btreasury\s*(?:yield|note|bill|bond)s?\b"
+    r"|\bus\s*10y\b|\bus\s*10[- ]?year\b|\bt-note\b|\bconstant maturity\b"
+    r"|\btreasuries\b|\b\d{1,2}\s*-?\s*(?:y|years?)\s+treasury\b",
+    re.I,
+)
+
+
+# "over 90 days", "over the last 3 months", "in the past 6 weeks". A
+# comparison asked over a window used to get the single-day spread with the
+# window silently dropped (2.8 holdout run, 2026-12-27).
+_COMPARISON_WINDOW_PATTERN = re.compile(
+    r"\b(?:over|in|during|for)\s+(?:the\s+)?(?:last\s+|past\s+|previous\s+)?"
+    r"(\d{1,4})\s*(days?|weeks?|months?|years?)\b",
+    re.I,
+)
+
+
+def _comparison_window_days(text: str, today: dt.date | None = None) -> int | None:
+    """The window a comparison names, in calendar days back from today; None
+    when it names none. Months and years count exact calendar days."""
+    match = _COMPARISON_WINDOW_PATTERN.search(text)
+    if match is None:
+        return None
+    count, unit = int(match.group(1)), match.group(2).lower()
+    if count < 1:
+        return None
+    if unit.startswith("day"):
+        return count
+    if unit.startswith("week"):
+        return count * 7
+    today = today or dt.datetime.now(dt.UTC).date()
+    months = count if unit.startswith("month") else count * 12
+    year, month = divmod(today.year * 12 + today.month - 1 - months, 12)
+    month += 1
+    day = min(today.day, calendar.monthrange(year, month)[1])
+    return (today - dt.date(year, month, day)).days
+
+
+def comparison_window_days(text: str, today: dt.date | None = None) -> int | None:
+    """Public form of _comparison_window_days, for the run planner's check
+    that a proposed comparison uses the window the question states."""
+    return _comparison_window_days(text, today)
+
+
+# "the UK and US 5-year yields", "UK 10-year yield vs the US 10-year": the
+# two markets named as countries, with no "gilt" or "Treasury" - that went
+# to the UK curve alone and the US side went unmentioned (2026-12-27).
+_UK_TERM = r"(?:uk|u\.k\.|british|britain)"
+_US_TERM = r"(?:us|u\.s\.|american)"
+_PAIR_JOIN = r"(?:and|vs\.?|versus|with|against|to|&)\s+(?:the\s+)?"
+_UK_US_PAIR_PATTERN = re.compile(
+    rf"\b{_UK_TERM}\b[^.?!]{{0,40}}\b{_PAIR_JOIN}{_US_TERM}\b"
+    rf"|\b{_US_TERM}\b[^.?!]{{0,40}}\b{_PAIR_JOIN}{_UK_TERM}\b",
+    re.I,
+)
+_RATE_WORD_PATTERN = re.compile(r"\b(?:yields?|rates?|curves?)\b", re.I)
+
+
+def _names_uk_and_us_yields(text: str) -> bool:
+    """Both the UK and US rate markets asked about: by gilt and Treasury, or
+    by country with a yield/rate/curve word."""
+    if _mentions_gilt(text) and _mentions_us_treasury_anywhere(text):
+        return True
+    return bool(_UK_US_PAIR_PATTERN.search(text)) and bool(_RATE_WORD_PATTERN.search(text))
 
 
 def _is_uk_us_yield_comparison(text: str) -> bool:
-    return (
-        bool(_COMPARE_PATTERN.search(text))
-        and _mentions_gilt(text)
-        and _mentions_us_treasury_anywhere(text)
-    )
+    return bool(_COMPARE_PATTERN.search(text)) and _names_uk_and_us_yields(text)
 
 
 # What a question can ask for that an answer may lack (TAL-GAP-001 G03/G06,
@@ -4740,6 +5161,9 @@ _FUNDAMENTAL_TERMS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+_FILED_FUNDAMENTALS = frozenset({"revenue", "earnings per share"})
+
+
 def _join_terms(terms: list[str]) -> str:
     """"P/E ratio", "P/E ratio and revenue", "a, b and c" - with the first
     letter capitalised, since it starts a sentence."""
@@ -4789,14 +5213,24 @@ def _unanswered_parts(query_text: str, answer: ResearchAnswer) -> tuple[str, ...
         name for name, pattern in _FUNDAMENTAL_TERMS
         if pattern.search(query_text) and not _answer_mentions(answer, name)
     ]
-    if fundamentals:
+    # Revenue and diluted EPS are held as filed with the SEC (plan item 5.1)
+    # for the covered shares; the rest are not held at all.
+    filed = [name for name in fundamentals if name in _FILED_FUNDAMENTALS]
+    unheld = [name for name in fundamentals if name not in _FILED_FUNDAMENTALS]
+    if filed:
         parts.append(
-            f"{_join_terms(fundamentals)} {'is' if len(fundamentals) == 1 else 'are'} not "
-            "available: Talvrin holds daily closing prices for equities, not company "
-            "fundamentals."
+            f"{_join_terms(filed)} {'is' if len(filed) == 1 else 'are'} not in this answer: "
+            "ask for it on its own, for example \"Apple revenue for fiscal 2026\"."
+        )
+    if unheld:
+        parts.append(
+            f"{_join_terms(unheld)} {'is' if len(unheld) == 1 else 'are'} not available: "
+            "Talvrin holds daily closing prices and, for the shares it covers, annual "
+            "revenue, net income, basic and diluted earnings per share and total assets as filed "
+            "with the SEC."
         )
 
-    if _mentions_gilt(query_text) and _mentions_us_treasury_anywhere(query_text):
+    if _names_uk_and_us_yields(query_text):
         has_uk = _answer_mentions(answer, "gilt") or _answer_mentions(answer, "Bank of England")
         has_us = _answer_mentions(answer, "Treasury")
         if has_uk and not has_us:
@@ -4809,6 +5243,23 @@ def _unanswered_parts(query_text: str, answer: ResearchAnswer) -> tuple[str, ...
                 "The UK gilt side is not in this answer, which covers the US Treasury "
                 "curve only. Ask about the UK gilt curve separately."
             )
+
+    # "What is the US 10-year par yield and what is the GBP/USD exchange
+    # rate?" is one part to the splitters (never at "and"), so one branch
+    # answered and the other half went unmentioned (2026-12-25 E2E, D5).
+    is_fx_answer = _answer_mentions(answer, "exchange rate")
+    if _mentions_fx(query_text) and not is_fx_answer:
+        parts.append(
+            "The GBP/USD exchange rate is not in this answer. Ask about it separately."
+        )
+    elif is_fx_answer and (
+        _mentions_treasury(query_text) or _mentions_gilt(query_text)
+        or _mentions_yield_curve(query_text)
+    ):
+        parts.append(
+            "Only the GBP/USD exchange rate is in this answer. Ask about the yields "
+            "separately."
+        )
     return tuple(parts)
 
 
@@ -5110,6 +5561,10 @@ async def _dispatch_answer(
         # The same, about one share's closing price: the share is resolved
         # to exactly one listing first, or the user is asked which.
         answer = equity_answer
+    elif (relationship := untested_relationship(query_text)) is not None:
+        # A cause or association over a date range, about no one series it
+        # can test: say why, never show today's figures instead (D3).
+        answer = _untested_relationship_reply(relationship)
     elif (historical_cutoff := _mentioned_historical_cutoff(query_text)) is not None:
         # Checked before every other keyword branch: a historical question
         # ("what did Talvrin know on 15 September 2026?") can still mention
@@ -5148,6 +5603,19 @@ async def _dispatch_answer(
         # The same for a named US Treasury Note or Bond, before the Treasury
         # security branch, which only shows current data.
         answer = await _chat_treasury_scenario_reply(session, query_text, shock)
+    elif (
+        _is_uk_us_yield_comparison(query_text)
+        and (window_days := _comparison_window_days(query_text)) is not None
+        and window_days <= series_service.MAX_DAYS
+        and (tenor := _requested_tenor_years(query_text)) is not None
+        and f"UK {tenor}Y Gilt" in benchmark_service.BENCHMARKS_BY_SYMBOL
+        and f"US {tenor}Y Treasury" in benchmark_service.BENCHMARKS_BY_SYMBOL
+    ):
+        # The two yields over the window the question names, not one day's
+        # spread with the window dropped.
+        answer = await series_comparison_reply(
+            session, left=f"UK {tenor}Y Gilt", right=f"US {tenor}Y Treasury", days=window_days
+        )
     elif _SPREAD_TRIGGER_PATTERN.search(query_text) and (
         _mentions_treasury(query_text) or _mentions_gilt(query_text)
     ):
@@ -5216,6 +5684,10 @@ async def _dispatch_answer(
         answer = await _fx_rate_reply(session)
     elif (macro_match := _mentioned_macro_series(query_text)) is not None:
         answer = await _macro_reply(session, *macro_match)
+    elif (fundamentals := await _fundamentals_reply(session, query_text)) is not None:
+        # Before the price branch: "Apple revenue 2026" names a covered
+        # share too, and must not be answered with a closing price.
+        answer = fundamentals
     elif (equity_answer := await _equity_price_reply(session, query_text)) is not None:
         answer = equity_answer
     elif (isin := _mentioned_isin(query_text)) is not None:
@@ -5838,6 +6310,21 @@ async def _hypothesis_reply(
     )
 
 
+def _untested_relationship_reply(reason: str) -> ResearchAnswer:
+    return ResearchAnswer(
+        text=(
+            f"Inconclusive. {reason} To see how one series moved, name it and the dates, "
+            'for example: "Did the 10-year gilt yield rise from 1 December 2026 to '
+            '17 December 2026?"'
+        ),
+        facts=None,
+        citations=[],
+        note=None,
+        allowed_output_type=AllowedOutputType.NEUTRAL_EDUCATION,
+        evidence_bundle_id=None,
+    )
+
+
 async def _equity_hypothesis_reply(
     session: AsyncSession, query_text: str, mention: str
 ) -> ResearchAnswer | None:
@@ -5977,6 +6464,14 @@ async def series_comparison_answer(
     principal_id: uuid.UUID | None,
     account_id: uuid.UUID | None,
 ) -> ResearchAnswer:
+    """series_comparison_reply, gated (the run operator compare_series)."""
+    answer = await series_comparison_reply(session, left=left, right=right, days=days)
+    return await _gated(session, answer, principal_id=principal_id, account_id=account_id)
+
+
+async def series_comparison_reply(
+    session: AsyncSession, *, left: str, right: str, days: int
+) -> ResearchAnswer:
     """Two series side by side over the last `days`: each one's latest
     value, its change over the window, and the gap between the two when
     they share a unit. Keys are what series_service accepts (a benchmark
@@ -5985,15 +6480,10 @@ async def series_comparison_answer(
     series = await series_service.get_series(session, keys=[left, right], days=days)
     missing = [k for k in (left, right) if series.get(k) is None]
     if missing:
-        return await _gated(
-            session,
-            _step_no_data(
-                "No comparison is available: no data for "
-                + " or ".join(f'"{k}"' for k in missing)
-                + f" in the last {days} days."
-            ),
-            principal_id=principal_id,
-            account_id=account_id,
+        return _step_no_data(
+            "No comparison is available: no data for "
+            + " or ".join(f'"{k}"' for k in missing)
+            + f" in the last {days} days."
         )
     now = dt.datetime.now(dt.UTC)
     bundle = EvidenceBundle(
@@ -6039,21 +6529,52 @@ async def series_comparison_answer(
             Citation(label=s.source, meta=f"Latest {last.date.isoformat()}", pill=pill, kind="link")
         )
 
-    (lv, lu), (rv, ru) = latest[left], latest[right]
+    (_, lu), (_, ru) = latest[left], latest[right]
     if lu == ru and lu != series_service.UNIT_PRICE:
-        gap = _series_change_text(lv - rv, lu).lstrip("+")
-        rows.append((f"{left} minus {right}", gap))
-        sentences.append(f"The latest {left} minus {right} is {gap}.")
+        # The gap is taken on one day both series have, never across two
+        # different days (2.8 holdout run, 2026-12-27).
+        left_s, right_s = series[left], series[right]
+        assert left_s is not None and right_s is not None
+        left_by_date = {p.date: p for p in left_s.points}
+        right_by_date = {p.date: p for p in right_s.points}
+        shared = left_by_date.keys() & right_by_date.keys()
+        if shared:
+            day = max(shared)
+            left_p, right_p = left_by_date[day], right_by_date[day]
+            gap = _series_change_text(left_p.value - right_p.value, lu).lstrip("+")
+            cited = {
+                p.fact_id
+                for s in (left_s, right_s)
+                for p in (s.points[0], s.points[-1])
+            }
+            for gap_point in (left_p, right_p):
+                if gap_point.fact_id is not None and gap_point.fact_id not in cited:
+                    session.add(
+                        EvidenceMember(
+                            evidence_bundle_id=bundle.id, kind="FACT",
+                            accepted_fact_id=gap_point.fact_id,
+                        )
+                    )
+            rows.append((f"{left} minus {right} ({day.isoformat()})", gap))
+            sentences.append(
+                f"On {day.isoformat()}, the latest date both have, {left} minus {right} "
+                f"was {gap}."
+            )
+        else:
+            sentences.append(
+                f"{left} and {right} share no date in the last {days} days, so no gap "
+                "between them is given."
+            )
 
     answer = ResearchAnswer(
-        text=" ".join(sentences),
+        text=f"Over the last {days} days: " + " ".join(sentences),
         facts=FactTable(title=f"{left} and {right}, last {days} days", rows=rows),
         citations=citations,
         note=None,
         allowed_output_type=AllowedOutputType.FACTUAL_EVIDENCE,
         evidence_bundle_id=bundle.id,
     )
-    return await _gated(session, answer, principal_id=principal_id, account_id=account_id)
+    return answer
 
 
 # ------------------------------------------------------------------ GET evidence
@@ -6390,7 +6911,7 @@ async def bundle_for_calculation(
     are checked like any answer's (a re-tested saved hypothesis)."""
     bundle = EvidenceBundle(
         purpose_type="FACTUAL_EXPLANATION", knowledge_time=dt.datetime.now(dt.UTC),
-        status="READY",
+        status="ASSEMBLING",
     )
     session.add(bundle)
     await session.flush()
@@ -6400,6 +6921,10 @@ async def bundle_for_calculation(
             calculation_result_id=calculation_result_id,
         )
     )
+    await session.flush()
+    # Sealed only once its member is in (migration 0056 refuses a member
+    # added to a READY bundle).
+    bundle.status = "READY"
     await session.flush()
     return bundle.id
 

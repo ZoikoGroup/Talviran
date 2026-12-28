@@ -142,3 +142,21 @@ async def test_with_no_stated_time_only_a_last_change_or_fetch_proves_it(
 
     earlier = await _ask(db_session, f"What was public by 4 January 2026 about {_TOPIC}?")
     assert earlier.evidence_bundle_id is None and title not in earlier.text
+
+
+async def test_a_document_topic_that_names_gilts_is_not_sent_to_the_gilt_curve(
+    db_session: AsyncSession,
+) -> None:
+    """2026-12-25 E2E (D4): the document's own title, which names gilts,
+    was answered from the gilt curve replay with the curve's name quoted
+    back as if the user had typed it."""
+    await _seed_capability_and_jurisdiction(db_session)
+    title = await _seed_document(db_session, published=_at(1, 2), fetched=_at(2, 2))
+    topic = "calculating prices for conventional gilts"  # the PDF's own heading
+
+    before = await _ask(db_session, f"What was public by 15 January 2026 about {topic}?")
+    assert "came later is left out" in before.text, before.text
+    assert "spot curve" not in before.text and f"about {topic}?\"" in before.text
+
+    after = await _ask(db_session, f"What was public by 10 February 2026 about {topic}?")
+    assert [c.label for c in after.citations] == [title]

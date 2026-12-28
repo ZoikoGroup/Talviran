@@ -6,6 +6,7 @@ import Sidebar, { type Chat, type Project } from '@/components/Sidebar'
 import Message from '@/components/Message'
 import Composer from '@/components/Composer'
 import SettingsPage from '@/components/SettingsPage'
+import SavedResearchPage from '@/components/SavedResearchPage'
 import MonitoringPage from '@/components/MonitoringPage'
 import WatchlistsPage from '@/components/WatchlistsPage'
 import MarketsPage, { GLOBAL_MARKET_ASSETS } from '@/components/MarketsPage'
@@ -30,19 +31,20 @@ import {
   getChat,
   getResearchJob,
   getResearchRun,
+  listResearchRunEvents,
   listChats,
   listProjects,
   patchChat,
   patchProject,
   postResearchJob,
   RESEARCH_RUN_ANSWER_OPERATORS,
-  RESEARCH_RUN_TERMINAL,
   type ChatMessageWire,
   type ResearchJob,
   type ResearchRun,
 } from '@/lib/api'
 import { isMultiPartQuestion } from '@/lib/questionParts'
 import RunProgress from '@/components/RunProgress'
+import { followResearchRun, writtenMessageIds, type ConnectionState } from '@/lib/runFollow'
 import { useEntitlement } from '@/context/EntitlementContext'
 import { useAlertSurveillance } from '@/hooks/useAlertSurveillance'
 import brandIcon from '@/assets/brand/talvrin-icon.svg'
@@ -98,27 +100,6 @@ async function pollResearchJobToCompletion(jobId: string): Promise<ResearchJob> 
     result: null,
     error: "This is taking longer than expected. It's still running — check back shortly.",
   }
-}
-
-const RESEARCH_RUN_POLL_INTERVAL_MS = 1200
-// A run's own deadline is 180 s; watch a little longer than that.
-const RESEARCH_RUN_MAX_POLLS = 200
-
-/** Plan item 2.1: polls a research run until it finishes, reporting each
- * state to `onUpdate` so the progress panel moves step by step. Returns
- * null if the run outlives the watch window (it keeps running server-side
- * and its answers appear in the chat when it ends). */
-async function pollResearchRun(
-  runId: string,
-  onUpdate: (run: ResearchRun) => void
-): Promise<ResearchRun | null> {
-  for (let attempt = 0; attempt < RESEARCH_RUN_MAX_POLLS; attempt++) {
-    const run = await getResearchRun(runId)
-    onUpdate(run)
-    if (RESEARCH_RUN_TERMINAL.has(run.state)) return run
-    await new Promise((resolve) => setTimeout(resolve, RESEARCH_RUN_POLL_INTERVAL_MS))
-  }
-  return null
 }
 
 /** Why a run never started: its plan was rejected before any step ran. */
@@ -196,6 +177,24 @@ export default function App() {
   // Plan item 2.1 - the in-flight research run (a multi-part question), if
   // any: drives the step-by-step progress panel and its Cancel button.
   const [activeRun, setActiveRun] = useState<ResearchRun | null>(null)
+  const [runConnection, setRunConnection] = useState<ConnectionState>('connected')
+  // Screen readers hear when research starts and when its answer is in
+  // (V37); focus lost while the view changed goes back to the composer.
+  const [announcement, setAnnouncement] = useState('')
+  const wasThinking = useRef(false)
+  useEffect(() => {
+    if (thinking && !wasThinking.current) setAnnouncement('Researching your question.')
+    if (!thinking && wasThinking.current) {
+      setAnnouncement('Answer ready, below your question.')
+      requestAnimationFrame(() => {
+        const focused = document.activeElement
+        if (!focused || focused === document.body) {
+          document.querySelector<HTMLTextAreaElement>('main textarea')?.focus()
+        }
+      })
+    }
+    wasThinking.current = thinking
+  }, [thinking])
   const [collapsed, setCollapsed] = useState(
     () => localStorage.getItem('talvrin-sidebar') === 'collapsed'
   )
@@ -213,13 +212,13 @@ export default function App() {
       // fallback
     }
   }, [])
-  type NavView = 'home' | 'markets' | 'watchlists' | 'monitoring' | 'settings' | 'research' | 'compare'
+  type NavView = 'home' | 'markets' | 'watchlists' | 'monitoring' | 'settings' | 'research' | 'compare' | 'saved'
 
   // Retrieve initial view on reload/refresh from history state, URL hash, or session storage
   const getInitialView = (): NavView => {
     if (typeof window === 'undefined') return 'home'
     const pathView = window.location.pathname.replace(/^\//, '').split('/')[0] as NavView
-    const validViews: NavView[] = ['home', 'markets', 'watchlists', 'monitoring', 'settings', 'research', 'compare']
+    const validViews: NavView[] = ['home', 'markets', 'watchlists', 'monitoring', 'settings', 'research', 'compare', 'saved']
     if (validViews.includes(pathView)) return pathView
     const hashView = window.location.hash.replace('#', '') as NavView
     if (validViews.includes(hashView)) return hashView
@@ -240,6 +239,7 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(initialView === 'settings')
   const [showMonitoring, setShowMonitoring] = useState(initialView === 'monitoring')
   const [showWatchlists, setShowWatchlists] = useState(initialView === 'watchlists')
+  const [showSaved, setShowSaved] = useState(initialView === 'saved')
   const [showMarkets, setShowMarkets] = useState(initialView === 'markets')
   const [showCompare, setShowCompare] = useState(initialView === 'compare')
   const [showHome, setShowHome] = useState(initialView === 'home')
@@ -261,6 +261,7 @@ export default function App() {
     setShowHome(nextView === 'home')
     setShowMarkets(nextView === 'markets')
     setShowWatchlists(nextView === 'watchlists')
+    setShowSaved(nextView === 'saved')
     setShowMonitoring(nextView === 'monitoring')
     setShowSettings(nextView === 'settings')
     setShowCompare(nextView === 'compare')
@@ -305,6 +306,7 @@ export default function App() {
       setShowHome(stateView === 'home')
       setShowMarkets(stateView === 'markets')
       setShowWatchlists(stateView === 'watchlists')
+      setShowSaved(stateView === 'saved')
       setShowMonitoring(stateView === 'monitoring')
       setShowSettings(stateView === 'settings')
       setShowCompare(stateView === 'compare')
@@ -507,7 +509,15 @@ export default function App() {
   ) => {
     const created = await createResearchRun(backendId, question)
     setActiveRun(created)
-    const finished = await pollResearchRun(created.runId, setActiveRun)
+    setRunConnection('connected')
+    // Followed by its numbered events: a dropped connection is retried, a
+    // missed event is recovered from a fresh snapshot, and a late, older
+    // snapshot never replaces a newer one (V20).
+    const finished = await followResearchRun(
+      created.runId,
+      { fetchRun: getResearchRun, fetchEvents: listResearchRunEvents },
+      { onUpdate: setActiveRun, onConnection: setRunConnection }
+    ).finally(() => setRunConnection('connected'))
     const note = (text: string) =>
       appendAssistantMessage(chatId, {
         role: 'assistant', model: effectiveModel, text, facts: null, citations: [], note: null,
@@ -524,9 +534,15 @@ export default function App() {
       note(planRejectedText(finished.reasonCode))
       return
     }
+    // Exactly the messages this run wrote, by id - never "the last N" of the
+    // chat, which another tab or a later answer could have added to (V20).
+    const ids =
+      writtenMessageIds(finished, []) ??
+      writtenMessageIds(finished, (await listResearchRunEvents(finished.runId, 0)).events)
     const detail = await getChat(backendId)
-    const written = detail.messages.slice(-(partCount + 1))
-    if (written.length !== partCount + 1 || written[0].role.toLowerCase() !== 'user') {
+    const byId = new Map(detail.messages.map((m) => [m.id, m]))
+    const written = ids?.map((id) => byId.get(id)) ?? []
+    if (!ids || written.length !== partCount || written.some((m) => m === undefined)) {
       note('The research run finished, but its answers could not be loaded. Reopen this chat to see them.')
       return
     }
@@ -537,7 +553,7 @@ export default function App() {
               ...c,
               messages: [
                 ...c.messages,
-                ...written.slice(1).map((m) => ({ ...toDisplayMessage(m), model: effectiveModel })),
+                ...written.map((m) => ({ ...toDisplayMessage(m!), model: effectiveModel })),
               ],
             }
           : c
@@ -944,6 +960,19 @@ export default function App() {
       {/* Painted first so the sidebar's backdrop-filter samples it. */}
       <div aria-hidden className="app-ambient" />
       
+      <a
+        href="#main-content"
+        onClick={(e) => {
+          e.preventDefault()
+          document.getElementById('main-content')?.focus()
+        }}
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-lg focus:bg-primary focus:px-3 focus:py-2 focus:text-[13px] focus:font-medium focus:text-primary-foreground"
+      >
+        Skip to main content
+      </a>
+      <div role="status" aria-live="polite" className="sr-only">
+        {announcement}
+      </div>
       <Toaster position="top-center" theme={theme === 'dark' ? 'dark' : 'light'} closeButton richColors />
       {shareChatId && (
         <ShareDialog chatId={shareChatId} onClose={() => setShareChatId(null)} />
@@ -970,6 +999,7 @@ export default function App() {
         activeNav={currentView}
         onOpenMarkets={() => navigateToView('markets')}
         onOpenWatchlists={() => navigateToView('watchlists')}
+        onOpenSaved={() => navigateToView('saved')}
         onOpenCompare={() => navigateToView('compare')}
         onOpenSettings={() => navigateToView('settings')}
         onOpenMonitoring={() => navigateToView('monitoring')}
@@ -983,7 +1013,7 @@ export default function App() {
         onMobileClose={() => setMobileNavOpen(false)}
       />
 
-      <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+      <main id="main-content" tabIndex={-1} className="relative flex min-w-0 flex-1 flex-col overflow-hidden focus:outline-none">
         {/* Mobile-only top bar: the sidebar is off-canvas below `lg`, so this
             is the only way to reach it once a chat is open. Hidden on
             desktop, where the sidebar is already a permanent column. */}
@@ -1042,6 +1072,14 @@ export default function App() {
             onOpenWatchlists={() => {
               setMarketsInitialSymbol(null)
               navigateToView('watchlists')
+            }}
+          />
+        ) : showSaved ? (
+          <SavedResearchPage
+            onBack={handleGoBack}
+            onOpenChat={(chatId) => {
+              setActiveId(chatId)
+              navigateToView('research')
             }}
           />
         ) : showWatchlists ? (
@@ -1152,6 +1190,7 @@ export default function App() {
                     isLatestAssistant={i === active.messages.length - 1 && m.role === 'assistant'}
                     onAsk={(question) => send(question)}
                     askDisabled={thinking}
+                    saveable
                   />
                 ))}
 
@@ -1162,7 +1201,14 @@ export default function App() {
                       <div className="min-w-0 flex-1 pt-0.5">
                         <div className="mb-1.5 text-[13px] font-semibold">Talvrin</div>
                         {activeRun ? (
-                          <RunProgress run={activeRun} />
+                          <>
+                            <RunProgress run={activeRun} />
+                            <p role="status" aria-live="polite" className="mt-1.5 text-[12px] text-amber-600 dark:text-amber-400">
+                              {runConnection === 'reconnecting'
+                                ? 'Connection lost - reconnecting. The research keeps running on the server.'
+                                : ''}
+                            </p>
+                          </>
                         ) : (
                         <div className="flex gap-1.5 pt-1.5">
                           {[0, 1, 2].map((i) => (

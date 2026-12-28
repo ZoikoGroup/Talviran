@@ -15,6 +15,7 @@ from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.calculation.models import (
+    STATUS_JOB_CLAIMED,
     STATUS_JOB_DONE,
     STATUS_JOB_FAILED,
     STATUS_JOB_PENDING,
@@ -27,8 +28,11 @@ from app.modules.calculation.pipeline.curve_pricing import (
     ModelImpliedPriceSkipped,
 )
 from app.modules.calculation.pipeline.job_queue import (
+    MAX_ATTEMPTS,
+    QUARANTINED_PREFIX,
     claim_next_job,
     enqueue_model_implied_price_job,
+    recover_stale_jobs,
     run_next_job,
 )
 from app.modules.market.models import AcceptedFact
@@ -250,3 +254,62 @@ async def test_full_queue_drains_to_empty(db_session: AsyncSession) -> None:
         )
     ).scalars().all()
     assert remaining == []
+
+
+async def _claim_and_lose_the_worker(session: AsyncSession, job_id: uuid.UUID) -> None:
+    """Claims the job, then the worker "dies": the claim stays, dated 20
+    minutes ago, with nothing ever finishing it."""
+    claimed = await claim_next_job(session)
+    assert claimed is not None and claimed.id == job_id
+    claimed.claimed_at = dt.datetime.now(dt.UTC) - dt.timedelta(minutes=20)
+    await session.commit()
+
+
+async def test_a_job_left_claimed_by_a_stopped_worker_is_requeued_then_quarantined(
+    db_session: AsyncSession,
+) -> None:
+    """V34: a worker killed mid-job left the job CLAIMED forever. It is
+    requeued, and after MAX_ATTEMPTS claims it is quarantined as poison."""
+    spec_id = await _seed_spec(db_session)
+    job_id = await enqueue_model_implied_price_job(
+        db_session, instrument_id=uuid.uuid4(), as_of_date=_AS_OF,
+        calculation_specification_id=spec_id,
+    )
+    await db_session.commit()
+
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        await _claim_and_lose_the_worker(db_session, job_id)
+        await recover_stale_jobs(db_session)
+        job = await db_session.get(CalculationJob, job_id)
+        assert job is not None
+        await db_session.refresh(job)
+        assert job.attempts == attempt
+        if attempt < MAX_ATTEMPTS:
+            assert job.status == STATUS_JOB_PENDING
+            assert job.claimed_at is None
+
+    assert job is not None
+    assert job.status == STATUS_JOB_FAILED
+    assert job.last_error is not None and job.last_error.startswith(QUARANTINED_PREFIX)
+    assert job.completed_at is not None
+    again = await claim_next_job(db_session)
+    assert again is None or again.id != job_id, "a quarantined job is never claimed again"
+    await db_session.rollback()
+
+
+async def test_a_job_its_worker_is_still_on_is_left_alone(db_session: AsyncSession) -> None:
+    spec_id = await _seed_spec(db_session)
+    job_id = await enqueue_model_implied_price_job(
+        db_session, instrument_id=uuid.uuid4(), as_of_date=_AS_OF,
+        calculation_specification_id=spec_id,
+    )
+    await db_session.commit()
+    claimed = await claim_next_job(db_session)
+    assert claimed is not None and claimed.id == job_id
+    await db_session.commit()
+
+    await recover_stale_jobs(db_session)
+    job = await db_session.get(CalculationJob, job_id)
+    assert job is not None
+    await db_session.refresh(job)
+    assert job.status == STATUS_JOB_CLAIMED

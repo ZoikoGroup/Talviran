@@ -119,6 +119,8 @@ async def _rechecked_result(
                 "question": part["question"],
                 "outcome": PART_WITHHELD,
                 "note": WITHHELD_FROM_DISPLAY,
+                # Only an id: the chat rechecks the message's display itself.
+                "message_id": part.get("message_id"),
             }
         parts.append(part)
     return {**result, "parts": parts}

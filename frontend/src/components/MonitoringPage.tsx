@@ -432,7 +432,7 @@ export default function MonitoringPage({ onBack, initialRuleSymbol: _initialRule
 
 
         {health && health.evaluator !== 'RUNNING' && (
-          <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-400">
+          <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-400" role="status">
             <AlertTriangle className="h-4 w-4 shrink-0" />
             <span>
               Monitoring is paused: your rules are not being checked right now
@@ -500,7 +500,7 @@ export default function MonitoringPage({ onBack, initialRuleSymbol: _initialRule
                             <span className="font-semibold text-foreground text-sm">{alert.assetSymbol}</span>
                             <span className="text-xs text-muted-foreground truncate max-w-xs">{alert.assetName}</span>
                             {alert.status === 'TRIGGERED' ? (
-                              <span className="rounded-full bg-rose-500/20 px-2 py-0.5 text-[10.5px] font-bold text-rose-400 animate-pulse">
+                              <span className="rounded-full bg-rose-500/20 px-2 py-0.5 text-[10.5px] font-bold text-rose-800 dark:text-rose-200">
                                 TRIGGERED {alert.lastTriggered ? `(${alert.lastTriggered})` : ''}
                               </span>
                             ) : (

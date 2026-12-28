@@ -2,6 +2,14 @@
  * Talvrin Commercial Estate Architecture (2026-10-23)
  * Chapter 5: Price Book & Billing Cadence
  * Chapter 7: Entitlement Engine & Feature Gating
+ *
+ * Every feature and limit line here must be true of the running product
+ * (V40): a capability that is not live is not listed. Prices and numeric
+ * limits mirror backend/app/modules/commercial/service.py PRICE_BOOK, whose
+ * included_features carry the same wording. Checked claim by claim
+ * 2026-12-27: no real-time or delayed intraday data (every source is
+ * end-of-day or daily), no filing search yet, alerts in-app/email/web push
+ * only, dossiers are a printable fingerprinted page.
  */
 
 export type BillingCycle = 'monthly' | 'annual'
@@ -51,19 +59,17 @@ export const COMMERCIAL_PLANS: CommercialPlan[] = [
       watchlists: '2 saved watchlists',
       activeRules: '3 monitoring rules',
       researchRuns: '10 verified runs / mo',
-      evidenceExports: '2 brief exports / mo',
-      filingHistory: '1 year statutory filings',
-      dataLatency: '15-min delayed quotes',
+      evidenceExports: '2 dossier exports / mo',
+      filingHistory: '1 year of filings (filing data not yet live)',
+      dataLatency: 'End-of-day prices, daily curves',
     },
     features: [
-      { label: 'Deterministic Sovereign Calculation Engine', included: true },
-      { label: 'Bitemporal Manifest Verification (Point-in-Time)', included: true },
-      { label: 'Multi-Asset Institutional Compare Dashboard', included: true },
-      { label: 'Statutory EDGAR & Companies House Search', included: true },
-      { label: 'Real-time Tick-Level Monitoring & Alerting', included: false },
-      { label: 'Audit-Grade Evidence Dossier Export (PDF/MD)', included: false },
-      { label: 'Institutional Team Workspaces & Shared Evidence', included: false },
-      { label: 'Enterprise SSO, SCIM & Dedicated SLA', included: false },
+      { label: 'Versioned, golden-tested calculation engine', included: true },
+      { label: 'Point-in-time replay (what was known, what was public)', included: true },
+      { label: 'Compare dashboard for curves, FX and covered shares', included: true },
+      { label: 'Monitoring alerts in-app, by email and web push', included: true },
+      { label: 'Evidence dossier export (printable, fingerprinted)', included: true },
+      { label: 'Team seats on one account', included: false },
     ],
     ctaText: 'Current Plan',
     ctaVariant: 'outline',
@@ -72,7 +78,7 @@ export const COMMERCIAL_PLANS: CommercialPlan[] = [
     id: 'research',
     name: 'Research',
     badge: 'Serious Private Investor',
-    tagline: 'Deep sovereign forensic analysis, expanded filings, and continuous alert monitoring.',
+    tagline: 'More research runs, monitoring rules and dossier exports for regular use.',
     seats: '1 Named Seat',
     monthlyPrice: 29,
     annualPricePerMonth: 24, // $290 / 12
@@ -83,18 +89,16 @@ export const COMMERCIAL_PLANS: CommercialPlan[] = [
       activeRules: '25 monitoring rules',
       researchRuns: '100 verified runs / mo',
       evidenceExports: '25 dossier exports / mo',
-      filingHistory: '5 years statutory filings',
-      dataLatency: 'Near real-time feeds',
+      filingHistory: '5 years of filings (filing data not yet live)',
+      dataLatency: 'End-of-day prices, daily curves',
     },
     features: [
-      { label: 'Deterministic Sovereign Calculation Engine', included: true },
-      { label: 'Bitemporal Manifest Verification (Point-in-Time)', included: true },
-      { label: 'Multi-Asset Institutional Compare Dashboard', included: true },
-      { label: 'Statutory EDGAR & Companies House Search', included: true },
-      { label: 'Real-time Alerting (Telegram, Webhook, Email)', included: true },
-      { label: 'Audit-Grade Evidence Dossier Export (PDF/MD)', included: true, highlight: true },
-      { label: 'Institutional Team Workspaces & Shared Evidence', included: false },
-      { label: 'Enterprise SSO, SCIM & Dedicated SLA', included: false },
+      { label: 'Versioned, golden-tested calculation engine', included: true },
+      { label: 'Point-in-time replay (what was known, what was public)', included: true },
+      { label: 'Compare dashboard for curves, FX and covered shares', included: true },
+      { label: 'Monitoring alerts in-app, by email and web push', included: true },
+      { label: 'Evidence dossier export (printable, fingerprinted)', included: true, highlight: true },
+      { label: 'Team seats on one account', included: false },
     ],
     ctaText: 'Upgrade to Research',
     ctaVariant: 'outline',
@@ -103,7 +107,7 @@ export const COMMERCIAL_PLANS: CommercialPlan[] = [
     id: 'professional',
     name: 'Professional',
     badge: 'Most Popular',
-    tagline: 'High-frequency institutional research, sovereign audit trails, and priority queues.',
+    tagline: 'Heavy research use, with multi-part research runs and a large monitoring allowance.',
     seats: '1 Named Seat',
     monthlyPrice: 79,
     annualPricePerMonth: 65, // $790 / 12
@@ -115,18 +119,17 @@ export const COMMERCIAL_PLANS: CommercialPlan[] = [
       activeRules: '125 monitoring rules',
       researchRuns: '400 verified runs / mo',
       evidenceExports: '125 dossier exports / mo',
-      filingHistory: '15+ years full historical corpus',
-      dataLatency: 'Real-time tick & exchange feeds',
+      filingHistory: 'Full filing history (filing data not yet live)',
+      dataLatency: 'End-of-day prices, daily curves',
     },
     features: [
-      { label: 'Deterministic Sovereign Calculation Engine', included: true },
-      { label: 'Bitemporal Manifest Verification (Point-in-Time)', included: true },
-      { label: 'Multi-Asset Institutional Compare Dashboard', included: true },
-      { label: 'Statutory EDGAR & Companies House Search', included: true },
-      { label: 'Real-time Alerting with custom condition DSL', included: true },
-      { label: 'Unlimited Audit-Grade Dossiers (PDF, MD, JSON)', included: true, highlight: true },
-      { label: 'Priority Research Execution Queue & Dedicated Node', included: true, highlight: true },
-      { label: 'Enterprise SSO, SCIM & Dedicated SLA', included: false },
+      { label: 'Versioned, golden-tested calculation engine', included: true },
+      { label: 'Point-in-time replay (what was known, what was public)', included: true },
+      { label: 'Compare dashboard for curves, FX and covered shares', included: true },
+      { label: 'Monitoring alerts in-app, by email and web push', included: true },
+      { label: 'Evidence dossier export (printable, fingerprinted)', included: true, highlight: true },
+      { label: 'Multi-part research runs with step-by-step evidence', included: true, highlight: true },
+      { label: 'Team seats on one account', included: false },
     ],
     ctaText: 'Upgrade to Professional',
     ctaVariant: 'primary',
@@ -135,7 +138,7 @@ export const COMMERCIAL_PLANS: CommercialPlan[] = [
     id: 'teams',
     name: 'Teams',
     badge: 'Multi-Seat Pod',
-    tagline: 'Shared institutional evidence archives, collaborative pods, and pooled quota capacity.',
+    tagline: 'Three seats on one account, with quotas pooled across the team.',
     seats: '3 Named Seats Included (+ $49/mo extra seat)',
     monthlyPrice: 249,
     annualPricePerMonth: 207, // $2,490 / 12
@@ -146,18 +149,15 @@ export const COMMERCIAL_PLANS: CommercialPlan[] = [
       activeRules: '400 active rules (pooled)',
       researchRuns: '1,200 verified runs / mo',
       evidenceExports: '350 dossier exports / mo',
-      filingHistory: 'Full global historical corpus',
-      dataLatency: 'Direct institutional data bridge',
+      filingHistory: 'Full filing history (filing data not yet live)',
+      dataLatency: 'End-of-day prices, daily curves',
     },
     features: [
-      { label: 'All Professional Plan Entitlements Included', included: true },
-      { label: '3 Team Seats Included with Role-Based Access Control', included: true, highlight: true },
-      { label: 'Shared Institutional Workspace & Dossier Library', included: true, highlight: true },
-      { label: 'Pooled Team Monitoring Quotas & Shared Webhooks', included: true },
-      { label: 'Audit-Grade Evidence Cryptographic Chain-of-Custody', included: true },
-      { label: 'Centralized Team Billing & Seat Management', included: true },
-      { label: 'Business-Hours Priority SLA & Onboarding Session', included: true, highlight: true },
-      { label: 'Enterprise SSO, SCIM & Dedicated SLA', included: false },
+      { label: 'All Professional plan entitlements', included: true },
+      { label: '3 team seats included on one account', included: true, highlight: true },
+      { label: 'Quotas pooled across the team account', included: true },
+      { label: 'Content-hashed sources and immutable evidence bundles', included: true },
+      { label: 'One bill for the team', included: true },
     ],
     ctaText: 'Start Teams Trial',
     ctaVariant: 'team',
@@ -166,15 +166,12 @@ export const COMMERCIAL_PLANS: CommercialPlan[] = [
 
 export const ENTERPRISE_TIER = {
   name: 'Enterprise',
-  tagline: 'Custom institutional deployments, private VPC/on-prem, SCIM SSO, and tailored SLAs.',
-  seats: 'Unlimited / Contracted Seats',
+  tagline: 'Contracted seats and capacity, scoped with our team.',
+  seats: 'Contracted seats',
   features: [
     'Custom seat volume & negotiated capacity',
-    'SAML 2.0 / Okta / Azure AD SSO & SCIM Directory Sync',
-    'Dedicated VPC or On-Premises Bitemporal Node',
-    'Custom Data Connectors (FactSet, Bloomberg, Refinitiv)',
-    '24/7 Dedicated Support Engineer & 99.99% Financial SLA',
-    'Institutional Master Services Agreement (MSA) & Invoicing',
+    'Master services agreement & invoicing',
+    'Single sign-on, deployment and data needs scoped per contract',
   ],
   ctaText: 'Contact Institutional Sales',
 }

@@ -86,3 +86,20 @@ describe('sha256Hex', () => {
     expect(await sha256Hex('abc')).toBe('BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD')
   })
 })
+
+describe('buildDossierHtml for saved research', () => {
+  it('names the one saved version printed, the question and any correction', () => {
+    const html = buildDossierHtml({
+      ...BASE,
+      saved: { version: 3, answeredAt: '2026-12-26T11:53:00Z', question: 'Tell me about the <2036> gilt' },
+      correction: 'Coupon - was 4.00%, now 4.25%',
+    })
+    expect(html).toContain('SAVED RESEARCH VERSION:</strong> 3')
+    expect(html).toContain('2026-12-26T11:53:00Z')
+    expect(html).toContain('Tell me about the &lt;2036&gt; gilt')
+    expect(html).toContain('Corrected since:</strong> Coupon - was 4.00%, now 4.25%')
+  })
+  it('prints no saved-version lines for a chat export', () => {
+    expect(buildDossierHtml(BASE)).not.toContain('SAVED RESEARCH VERSION')
+  })
+})

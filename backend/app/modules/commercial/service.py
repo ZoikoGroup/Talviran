@@ -30,7 +30,9 @@ from app.modules.commercial.models import (
 )
 from app.modules.monitoring.models import STATUS_ARMED, MonitoringRule, MonitoringRuleVersion
 
-# Official Price Book according to Chapter 5
+# Official Price Book according to Chapter 5. included_features must be true
+# of the running product (V40) and match frontend/src/data/pricing.ts; a
+# capability that is not live is not listed (claims checked 2026-12-27).
 PRICE_BOOK: dict[PlanTier, PlanDefinition] = {
     PlanTier.EXPLORER: PlanDefinition(
         id=PlanTier.EXPLORER,
@@ -53,19 +55,18 @@ PRICE_BOOK: dict[PlanTier, PlanDefinition] = {
             seat_count=1,
         ),
         included_features=[
-            "Deterministic Sovereign Calculation Engine",
-            "Bitemporal Manifest Verification (Point-in-Time)",
-            "Multi-Asset Institutional Compare Dashboard",
-            "Statutory EDGAR & Companies House Search",
+            "Versioned, golden-tested calculation engine",
+            "Point-in-time replay (what was known, what was public)",
+            "Compare dashboard for curves, FX and covered shares",
+            "Monitoring alerts in-app, by email and web push",
+            "Evidence dossier export (printable, fingerprinted)",
         ],
     ),
     PlanTier.RESEARCH: PlanDefinition(
         id=PlanTier.RESEARCH,
         name="Research",
         badge="Serious Private Investor",
-        tagline=(
-            "Deep sovereign forensic analysis, expanded filings, and continuous alert monitoring."
-        ),
+        tagline="More research runs, monitoring rules and dossier exports for regular use.",
         seats_included=1,
         monthly_price_usd=29,
         annual_price_per_month_usd=24,
@@ -82,12 +83,11 @@ PRICE_BOOK: dict[PlanTier, PlanDefinition] = {
             seat_count=1,
         ),
         included_features=[
-            "Deterministic Sovereign Calculation Engine",
-            "Bitemporal Manifest Verification (Point-in-Time)",
-            "Multi-Asset Institutional Compare Dashboard",
-            "Statutory EDGAR & Companies House Search",
-            "Real-time Alerting (Telegram, Webhook, Email)",
-            "Audit-Grade Evidence Dossier Export (PDF/MD)",
+            "Versioned, golden-tested calculation engine",
+            "Point-in-time replay (what was known, what was public)",
+            "Compare dashboard for curves, FX and covered shares",
+            "Monitoring alerts in-app, by email and web push",
+            "Evidence dossier export (printable, fingerprinted)",
         ],
     ),
     PlanTier.PROFESSIONAL: PlanDefinition(
@@ -95,7 +95,7 @@ PRICE_BOOK: dict[PlanTier, PlanDefinition] = {
         name="Professional",
         badge="Most Popular",
         tagline=(
-            "High-frequency institutional research, sovereign audit trails, and priority queues."
+            "Heavy research use, with multi-part research runs and a large monitoring allowance."
         ),
         seats_included=1,
         monthly_price_usd=79,
@@ -114,22 +114,19 @@ PRICE_BOOK: dict[PlanTier, PlanDefinition] = {
             seat_count=1,
         ),
         included_features=[
-            "Deterministic Sovereign Calculation Engine",
-            "Bitemporal Manifest Verification (Point-in-Time)",
-            "Multi-Asset Institutional Compare Dashboard",
-            "Statutory EDGAR & Companies House Search",
-            "Real-time Alerting with custom condition DSL",
-            "Unlimited Audit-Grade Dossiers (PDF, MD, JSON)",
-            "Priority Research Execution Queue & Dedicated Node",
+            "Versioned, golden-tested calculation engine",
+            "Point-in-time replay (what was known, what was public)",
+            "Compare dashboard for curves, FX and covered shares",
+            "Monitoring alerts in-app, by email and web push",
+            "Evidence dossier export (printable, fingerprinted)",
+            "Multi-part research runs with step-by-step evidence",
         ],
     ),
     PlanTier.TEAMS: PlanDefinition(
         id=PlanTier.TEAMS,
         name="Teams",
         badge="Multi-Seat Pod",
-        tagline=(
-            "Shared institutional evidence archives, collaborative pods, and pooled quota capacity."
-        ),
+        tagline="Three seats on one account, with quotas pooled across the team.",
         seats_included=3,
         monthly_price_usd=249,
         annual_price_per_month_usd=207,
@@ -146,22 +143,18 @@ PRICE_BOOK: dict[PlanTier, PlanDefinition] = {
             seat_count=3,
         ),
         included_features=[
-            "All Professional Plan Entitlements Included",
-            "3 Team Seats Included with Role-Based Access Control",
-            "Shared Institutional Workspace & Dossier Library",
-            "Pooled Team Monitoring Quotas & Shared Webhooks",
-            "Audit-Grade Evidence Cryptographic Chain-of-Custody",
-            "Centralized Team Billing & Seat Management",
-            "Business-Hours Priority SLA & Onboarding Session",
+            "All Professional plan entitlements",
+            "3 team seats included on one account",
+            "Quotas pooled across the team account",
+            "Content-hashed sources and immutable evidence bundles",
+            "One bill for the team",
         ],
     ),
     PlanTier.ENTERPRISE: PlanDefinition(
         id=PlanTier.ENTERPRISE,
         name="Enterprise",
         badge="Bespoke Institutional",
-        tagline=(
-            "Custom institutional deployments, private VPC/on-prem, SCIM SSO, and tailored SLAs."
-        ),
+        tagline="Contracted seats and capacity, scoped with our team.",
         seats_included=10,
         monthly_price_usd=0,  # Custom contracted
         annual_price_per_month_usd=0,
@@ -179,11 +172,8 @@ PRICE_BOOK: dict[PlanTier, PlanDefinition] = {
         ),
         included_features=[
             "Custom seat volume & negotiated capacity",
-            "SAML 2.0 / Okta / Azure AD SSO & SCIM Directory Sync",
-            "Dedicated VPC or On-Premises Bitemporal Node",
-            "Custom Data Connectors (FactSet, Bloomberg, Refinitiv)",
-            "24/7 Dedicated Support Engineer & 99.99% Financial SLA",
-            "Institutional Master Services Agreement (MSA) & Invoicing",
+            "Master services agreement & invoicing",
+            "Single sign-on, deployment and data needs scoped per contract",
         ],
     ),
 }
@@ -230,11 +220,28 @@ async def resolve_account_entitlement(
     )
     research_runs_count = research_runs_res.scalar() or 0
 
+    # Evidence dossiers exported this calendar month by anyone on the account:
+    # each successful export writes one audit event (DOSSIER_EXPORT_EVENTS); a
+    # refused one writes a different event and is not counted.
+    exports_res = await db.execute(
+        text(
+            "SELECT count(*) FROM audit.event_log e "
+            "JOIN identity.principal p ON p.id = e.actor_principal_id "
+            "WHERE p.account_id = :acc AND e.event_type = ANY(:types) "
+            "AND e.occurred_at >= :start"
+        ),
+        {"acc": account_id, "types": list(DOSSIER_EXPORT_EVENTS), "start": month_start},
+    )
+    exports_count = exports_res.scalar() or 0
+
     # Count saved watchlists
     watchlists_count = 0
     try:
         from app.modules.research.watchlist_models import Watchlist
-        watchlists_stmt = select(func.count(Watchlist.id)).where(Watchlist.account_id == account_id)
+        # The starter lists every account is given are not the user's own.
+        watchlists_stmt = select(func.count(Watchlist.id)).where(
+            Watchlist.account_id == account_id, Watchlist.is_starter.is_(False)
+        )
         watchlists_count = (await db.execute(watchlists_stmt)).scalar() or 0
     except Exception:
         watchlists_count = 2
@@ -301,7 +308,7 @@ async def resolve_account_entitlement(
         watchlists_count=int(watchlists_count),
         active_rules_count=int(active_rules_count),
         research_runs_this_month=int(research_runs_count),
-        evidence_exports_this_month=1,
+        evidence_exports_this_month=int(exports_count),
     )
 
     if acc_row and acc_row.current_period_end:
@@ -335,13 +342,31 @@ async def resolve_account_entitlement(
     )
 
 
+_QUOTA_REACHED = {
+    "verified_research_runs_per_month": (
+        "You have used all {limit} research questions your plan includes this month."
+    ),
+    "active_monitoring_rules": (
+        "You have {current} active monitoring rules; your plan allows {limit}."
+    ),
+    "watchlists": "You have {current} watchlists; your plan allows {limit}.",
+    "evidence_dossier_exports_per_month": (
+        "You have used all {limit} evidence dossier exports your plan includes this month."
+    ),
+}
+
+
 class QuotaExceededError(Exception):
     """Raised when an operation exceeds the account's plan entitlement quotas."""
 
     def __init__(self, quota_key: str, current: int, limit: int | str):
+        # Shown to the user as is (the chat prints it in place of an answer),
+        # so it never names the internal quota key (2026-12-25 E2E).
+        reached = _QUOTA_REACHED.get(
+            quota_key, "You have reached your plan's limit of {limit} for this."
+        )
         super().__init__(
-            f"Quota exceeded for '{quota_key}': current usage is {current}, limit is {limit}. "
-            "Please upgrade your commercial plan to increase capacity."
+            reached.format(current=current, limit=limit) + " Upgrade your plan to increase it."
         )
         self.quota_key = quota_key
         self.current = current
@@ -371,6 +396,24 @@ async def enforce_quota_limit(
 
     if isinstance(limit, int) and current >= limit:
         raise QuotaExceededError(quota_key=quota_key, current=current, limit=limit)
+
+
+#: Audit events that each record one exported evidence dossier: a chat
+#: answer's dossier (api/v1/research.py export-permission, purpose dossier)
+#: and a saved research export (api/v1/saved_research.py).
+DOSSIER_EXPORT_EVENTS = ("research.dossier_exported", "research.saved_exported")
+
+
+async def enforce_dossier_export_quota(db: AsyncSession, account_id: uuid.UUID) -> None:
+    """Fail-closed check before a dossier export. Holds a per-account lock
+    until the caller's transaction ends, so two exports at once cannot both
+    pass at the last allowed one; the caller records the export's audit
+    event in that same transaction."""
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+        {"key": f"dossier-export:{account_id}"},
+    )
+    await enforce_quota_limit(db, account_id, "evidence_dossier_exports_per_month")
 
 
 async def create_checkout_session(

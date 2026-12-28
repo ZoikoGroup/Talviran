@@ -42,6 +42,7 @@ from app.core.db import Base, CreatedAtMixin, UUIDPrimaryKeyMixin
 from app.core.uuid7 import new_uuid7
 from app.modules.research import crypto
 from app.modules.research import service as research_service
+from app.modules.rights.engine import RightsAction
 
 
 class SavedResearch(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
@@ -426,4 +427,65 @@ async def get_research(
         displayable=displayable,
         view=_open(dek, item.id, item.view_state),
         reassessment_correction_id=answer.reassessment_correction_id if displayable else None,
+    )
+
+
+class ExportNotPermitted(Exception):
+    """A source behind the saved answer does not allow its data to be
+    displayed or exported now."""
+
+
+@dataclass(frozen=True)
+class SavedResearchExport:
+    """One saved item at one version, everything an export prints: the
+    answer exactly as stored (its text, facts table and citations come from
+    that one stored message, so they cannot be mixed with another version),
+    its view, and the evidence bundle behind it."""
+
+    detail: SavedResearchDetail
+    evidence_bundle_id: uuid.UUID | None
+    exported_at: dt.datetime
+
+
+async def export_research(
+    session: AsyncSession, *, item_id: uuid.UUID, expected_version: int, dek: bytes
+) -> SavedResearchExport:
+    """The saved item exactly at the version the user is looking at,
+    reauthorized at this moment (V38, TAL-GAP-003 §§4-8).
+
+    The row is locked first, so a view change or a revision cannot land
+    between the version check and the read: the export is that one version
+    or nothing. VersionConflict if the item has moved on (the user reopens
+    and exports again), ExportNotPermitted if any source behind the answer
+    no longer allows display or export - nothing of the answer is returned
+    then. Nothing is cached: every export asks again."""
+    from app.modules.evidence import service as evidence_service
+
+    item = (
+        await session.execute(
+            select(SavedResearch).where(SavedResearch.id == item_id).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if item is None:
+        raise NotFound(str(item_id))
+    if item.version != expected_version:
+        raise VersionConflict(item.version)
+    actions: tuple[RightsAction, ...] = ("display", "export")
+    for action in actions:
+        if not (
+            await evidence_service.messages_permitting(
+                session, message_ids=[item.message_id], action=action
+            )
+        ).get(item.message_id, False):
+            raise ExportNotPermitted(str(item_id))
+    detail = await get_research(session, item_id=item_id, dek=dek)
+    if not detail.displayable:
+        raise ExportNotPermitted(str(item_id))
+    evidence = await evidence_service.get_evidence_for_message(
+        session, message_id=item.message_id
+    )
+    return SavedResearchExport(
+        detail=detail,
+        evidence_bundle_id=evidence.evidence_bundle_id if evidence is not None else None,
+        exported_at=dt.datetime.now(dt.UTC),
     )

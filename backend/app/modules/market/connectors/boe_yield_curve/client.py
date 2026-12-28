@@ -16,6 +16,15 @@ YIELD_CURVE_ZIP_URL = (
     "https://www.bankofengland.co.uk/-/media/boe/files/statistics/"
     "yield-curves/latest-yield-curve-data.zip"
 )
+#: Every day back to 1979, one workbook per span; the newest span runs to
+#: the end of the previous month (checked live 2026-12-25: 39 MB, and
+#: "GLC Nominal daily data_2025 to present.xlsx" ended 2026-11-30). The
+#: current-month file above starts where it ends. Fetched only to fill a
+#: missed day (market/backfill.py).
+ARCHIVE_ZIP_URL = (
+    "https://www.bankofengland.co.uk/-/media/boe/files/statistics/"
+    "yield-curves/glcnominalddata.zip"
+)
 
 # bankofengland.co.uk 403s the default httpx/requests User-Agent string but
 # accepts any honest, self-identifying one (verified) — this is a generic
@@ -24,10 +33,12 @@ YIELD_CURVE_ZIP_URL = (
 _USER_AGENT = "TalvrinResearchBot/1.0 (+https://zoikogroup.com)"
 
 
-async def fetch_yield_curve_zip(client: httpx.AsyncClient) -> httpx.Response:
+async def fetch_yield_curve_zip(
+    client: httpx.AsyncClient, *, url: str = YIELD_CURVE_ZIP_URL
+) -> httpx.Response:
     return await client.get(
-        YIELD_CURVE_ZIP_URL,
-        timeout=30.0,
+        url,
+        timeout=30.0 if url == YIELD_CURVE_ZIP_URL else 180.0,
         follow_redirects=True,
         headers={"User-Agent": _USER_AGENT},
     )

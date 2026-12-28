@@ -167,13 +167,15 @@ async def test_material_correction_flags_the_saved_message_that_cited_it(
     )
     bundle = EvidenceBundle(
         purpose_type="RESEARCH_ANSWER", knowledge_time=dt.datetime.now(dt.UTC),
-        status="READY", research_message_id=message.id,
+        research_message_id=message.id,
     )
     db_session.add(bundle)
     await db_session.flush()
     db_session.add(
         EvidenceMember(evidence_bundle_id=bundle.id, kind="FACT", accepted_fact_id=old_fact.id)
     )
+    await db_session.flush()
+    bundle.status = "READY"  # members first, then sealed (migration 0056)
     await db_session.flush()
 
     event = await record_correction_and_propagate(db_session, old_fact=old_fact, new_fact=new_fact)
@@ -249,7 +251,7 @@ async def test_material_correction_flags_a_message_only_citing_a_derived_calcula
 
     bundle = EvidenceBundle(
         purpose_type="RESEARCH_ANSWER", knowledge_time=dt.datetime.now(dt.UTC),
-        status="READY", research_message_id=message.id,
+        research_message_id=message.id,
     )
     db_session.add(bundle)
     await db_session.flush()
@@ -261,6 +263,8 @@ async def test_material_correction_flags_a_message_only_citing_a_derived_calcula
             calculation_result_id=calc_result.id,
         )
     )
+    await db_session.flush()
+    bundle.status = "READY"  # members first, then sealed (migration 0056)
     await db_session.flush()
 
     event = await record_correction_and_propagate(db_session, old_fact=old_fact, new_fact=new_fact)
@@ -306,13 +310,15 @@ async def test_immaterial_correction_does_not_flag_the_saved_message(
     )
     bundle = EvidenceBundle(
         purpose_type="RESEARCH_ANSWER", knowledge_time=dt.datetime.now(dt.UTC),
-        status="READY", research_message_id=message.id,
+        research_message_id=message.id,
     )
     db_session.add(bundle)
     await db_session.flush()
     db_session.add(
         EvidenceMember(evidence_bundle_id=bundle.id, kind="FACT", accepted_fact_id=old_fact.id)
     )
+    await db_session.flush()
+    bundle.status = "READY"  # members first, then sealed (migration 0056)
     await db_session.flush()
 
     await record_correction_and_propagate(db_session, old_fact=old_fact, new_fact=new_fact)
@@ -352,13 +358,15 @@ async def test_material_correction_flags_an_alert_that_cited_it(
         old_value="5.000000", new_value="5.400000",
     )
     bundle = EvidenceBundle(
-        purpose_type="MONITORING_ALERT", knowledge_time=dt.datetime.now(dt.UTC), status="READY",
+        purpose_type="MONITORING_ALERT", knowledge_time=dt.datetime.now(dt.UTC),
     )
     db_session.add(bundle)
     await db_session.flush()
     db_session.add(
         EvidenceMember(evidence_bundle_id=bundle.id, kind="FACT", accepted_fact_id=old_fact.id)
     )
+    await db_session.flush()
+    bundle.status = "READY"  # members first, then sealed (migration 0056)
     evaluation = RuleEvaluation(
         account_id=account_id, rule_version_id=rule_version.id,
         evaluation_key=f"test-{uuid.uuid4().hex}", outcome="MATCH",

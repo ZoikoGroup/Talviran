@@ -268,9 +268,13 @@ export default function WatchlistsPage({
         name: itemName.trim(),
         assetClass: itemAssetClass,
       })
+      // A symbol already on the list comes back as the entry it has
+      // (the server keeps one), so it is never shown twice.
       setWatchlists((prev) =>
         prev.map((w) =>
-          w.id === currentList.id ? { ...w, items: [...w.items, added] } : w
+          w.id === currentList.id && !w.items.some((it) => it.id === added.id)
+            ? { ...w, items: [...w.items, added] }
+            : w
         )
       )
       setItemSymbol('')
@@ -385,7 +389,7 @@ export default function WatchlistsPage({
         )}
         {loading && (
           <div className="text-[12.5px] text-muted-foreground animate-pulse">
-            Loading real-time watchlists...
+            Loading watchlists...
           </div>
         )}
         {/* Watchlist Tabs Bar */}
@@ -446,6 +450,14 @@ export default function WatchlistsPage({
                 {currentList.isDefault && (
                   <span className="rounded bg-primary/15 px-2 py-0.5 text-[10px] font-semibold text-primary">
                     DEFAULT
+                  </span>
+                )}
+                {currentList.isStarter && (
+                  <span
+                    className="rounded bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground"
+                    title="Every account starts with this list. It does not count toward your plan's watchlist limit."
+                  >
+                    STARTER
                   </span>
                 )}
               </div>
@@ -652,7 +664,7 @@ export default function WatchlistsPage({
                                 name: item.name,
                                 currentPrice: quote.last,
                               })}
-                              title="Arm Real-Time Price Breach Alert"
+                              title="Arm a price alert, checked against each new close"
                               aria-label={`Set alert rule for ${item.symbol}`}
                               className="inline-flex items-center gap-1 rounded-lg border border-primary/30 bg-primary/10 px-2 py-1 text-[11.5px] font-semibold text-primary hover:bg-primary/20 transition shadow-xs cursor-pointer"
                             >

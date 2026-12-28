@@ -470,9 +470,17 @@ async def setup_two_factor(
             code=ErrorCode.UNAUTHENTICATED, message="Not signed in."
         )
 
-    res = await service.setup_totp(
-        db, principal_id=identity.principal_id, email=identity.email
-    )
+    try:
+        res = await service.setup_totp(
+            db, principal_id=identity.principal_id, email=identity.email
+        )
+    except service.TwoFactorAlreadyEnabled as exc:
+        await db.rollback()
+        raise TalvrinAPIError(
+            code=ErrorCode.CONFLICT,
+            message="Two-factor authentication is already on. Turn it off with a current "
+            "code before setting up a new authenticator.",
+        ) from exc
     await db.commit()
     return TotpSetupOut(
         secret=res["secret"],

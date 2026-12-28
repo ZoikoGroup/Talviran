@@ -13,6 +13,7 @@ from app.modules.api.v1.research import (
 )
 from app.modules.evidence.service import (
     SEED_GILT_ISIN,
+    Citation,
     FactTable,
     ResearchAnswer,
     _bare_price_ticker,
@@ -46,6 +47,7 @@ from app.modules.evidence.service import (
     _prefers_document_explanation,
     _uncovered_price_symbol,
     is_macro_answer,
+    is_scenario_or_hypothesis_answer,
 )
 from app.modules.policy.allowed_output_type import AllowedOutputType
 
@@ -629,3 +631,78 @@ def test_macro_answers_are_recognised_so_composition_keeps_their_wording() -> No
     assert not is_macro_answer(_answer_with(None))
     fx = FactTable(title="GBP/USD", rows=[("Currency pair", "GBP/USD")])
     assert not is_macro_answer(_answer_with(fx))
+
+
+def test_only_scenario_and_hypothesis_citations_keep_their_wording() -> None:
+    def cited(label: str) -> ResearchAnswer:
+        answer = _answer_with(None)
+        answer.citations.append(Citation(label=label, meta=None, pill="SOURCE", kind="book"))
+        return answer
+
+    assert is_scenario_or_hypothesis_answer(
+        cited("Calculated by Talvrin — gilt_yield_shock_v1 (scenario)"))
+    assert is_scenario_or_hypothesis_answer(
+        cited("Calculated by Talvrin — treasury_yield_shock_v1 (scenario)"))
+    assert is_scenario_or_hypothesis_answer(cited("Tested by Talvrin - hypothesis_test_v1"))
+    assert not is_scenario_or_hypothesis_answer(
+        cited("Calculated by Talvrin — treasury_risk_metrics_v1"))
+    assert not is_scenario_or_hypothesis_answer(_answer_with(None))
+
+
+def test_a_gilt_spot_rate_with_a_tenor_is_a_curve_question() -> None:
+    # 2.8 holdout run, 2026-12-27: these went to one gilt's terms.
+    from app.modules.evidence.service import _mentions_fx, _mentions_yield_curve
+
+    for question in (
+        "What was the UK 10Y gilt spot rate on 2026-12-01?",
+        "What is the 5-year gilt spot rate?",
+        "UK gilt spot rate",
+        "What is the 10y yield on gilts?",
+    ):
+        assert _mentions_yield_curve(question), question
+    # Bare "spot rate" stays an FX question, and a coupon rate a gilt one.
+    assert not _mentions_yield_curve("What is the GBP/USD spot rate?")
+    assert _mentions_fx("What is the GBP/USD spot rate?")
+    assert not _mentions_yield_curve("What is the coupon rate on the 4¼% Treasury Stock 2036?")
+
+
+def test_a_bare_10y_beside_a_gilt_is_not_a_us_treasury() -> None:
+    from app.modules.evidence.service import _mentions_us_treasury_anywhere
+
+    assert not _mentions_us_treasury_anywhere("What was the UK 10Y gilt spot rate on 2026-12-01?")
+    assert _mentions_us_treasury_anywhere("Compare the 10Y gilt yield with the US 10Y")
+    assert _mentions_us_treasury_anywhere("Compare gilts with US10Y")
+    assert _mentions_us_treasury_anywhere("gilt vs US Treasury 10-year")
+    assert _mentions_us_treasury_anywhere("10Y gilt vs 10Y Treasury")
+    assert not _mentions_us_treasury_anywhere(
+        "Compare the 0 3/8% Treasury Gilt 2026 with 10Y gilts"
+    )
+
+
+def test_a_comparison_window_is_read_in_calendar_days() -> None:
+    import datetime as dt
+
+    from app.modules.evidence.service import _comparison_window_days
+
+    today = dt.date(2026, 12, 27)
+    assert _comparison_window_days("Compare UK and US 10Y yields over 90 days.", today) == 90
+    assert _comparison_window_days("over the last 6 weeks", today) == 42
+    assert _comparison_window_days("in the past 3 months", today) == 91  # from 2026-09-27
+    assert _comparison_window_days("over the past year", today) is None  # no count given
+    assert _comparison_window_days("over 1 year", today) == 365
+    assert _comparison_window_days("for 1 month", dt.date(2026, 3, 31)) == 31  # to 2026-02-28
+    assert _comparison_window_days("over 0 days", today) is None
+    assert _comparison_window_days("Compare UK and US 10Y yields", today) is None
+
+
+def test_uk_and_us_named_as_countries_is_a_two_market_question() -> None:
+    from app.modules.evidence.service import _is_uk_us_yield_comparison, _names_uk_and_us_yields
+
+    assert _is_uk_us_yield_comparison("Compare the UK and US 5-year yields")
+    assert _is_uk_us_yield_comparison("UK 10-year yield vs the US 10-year")
+    assert _names_uk_and_us_yields("What are the UK and US 10 year yields?")
+    assert _names_uk_and_us_yields("US versus UK rates")
+    # "us" the pronoun, and a country pair with no rate word, are not.
+    assert not _names_uk_and_us_yields("Show the UK 10-year yield and tell us the date")
+    assert not _names_uk_and_us_yields("Compare UK and US inflation")
+    assert not _names_uk_and_us_yields("What is the UK 10-year gilt yield?")

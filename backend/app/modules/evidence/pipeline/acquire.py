@@ -94,6 +94,7 @@ async def acquire_document(
     rights_profile_id: uuid.UUID,
     published_at: dt.datetime | None,
     retrieved_at: dt.datetime,
+    accepted_media_types: tuple[str, ...] = ("application/pdf",),
 ) -> AcquisitionResult | AcquisitionRejected:
     """Idempotent on (dataset, content-hash) - re-acquiring byte-identical
     content returns the existing DocumentVersion rather than creating a
@@ -108,7 +109,9 @@ async def acquire_document(
                 f"{_MIN_BYTE_LENGTH}-byte minimum, likely an error page, not the document"
             )
         )
-    if not media_type.startswith("application/pdf"):
+    # PDF unless the caller names another type it has already validated
+    # (an EDGAR statement page is text/html, parsed before it is stored).
+    if not media_type.startswith(accepted_media_types):
         return AcquisitionRejected(reason=f"unexpected media_type {media_type!r}")
 
     rights_decision = await evaluate_action(session, "store", rights_profile_id)

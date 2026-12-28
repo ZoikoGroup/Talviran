@@ -28,6 +28,12 @@ export interface DossierInput {
   contentSha256: string
   /** ISO-8601 UTC time of the export. */
   exportedAt: string
+  /** Set when the dossier is a saved research item: the one version
+   * printed, and when its answer was given (V38). */
+  saved?: { version: number; answeredAt: string; question: string | null } | null
+  /** A correction that reached the answer after it was given, stated
+   * beside it; the answer itself is printed as it was. */
+  correction?: string | null
 }
 
 export function escapeHtml(value: string): string {
@@ -167,6 +173,16 @@ export function buildDossierHtml(input: DossierInput): string {
       : ''
 
   const noteHtml = input.note ? `<div class="note">${escapeHtml(input.note)}</div>` : ''
+  const correctionHtml = input.correction
+    ? `<div class="note"><strong>Corrected since:</strong> ${escapeHtml(input.correction)}</div>`
+    : ''
+  const savedLines = input.saved
+    ? `<div><strong>SAVED RESEARCH VERSION:</strong> ${input.saved.version}</div>
+      <div><strong>ANSWERED (UTC):</strong> ${escapeHtml(input.saved.answeredAt)}</div>`
+    : ''
+  const questionHtml = input.saved?.question
+    ? `<div class="section-title">Question</div><div class="prose"><p>${escapeHtml(input.saved.question)}</p></div>`
+    : ''
 
   const badges = [
     input.subject ? `<span class="badge">Subject: ${escapeHtml(input.subject)}</span>` : '',
@@ -227,6 +243,7 @@ export function buildDossierHtml(input: DossierInput): string {
     </div>
     <div class="meta">
       ${bundleLine}
+      ${savedLines}
       <div><strong>EXPORTED (UTC):</strong> ${escapeHtml(input.exportedAt)}</div>
       <div><strong>FINDINGS SHA-256:</strong> ${escapeHtml(input.contentSha256)}</div>
     </div>
@@ -234,9 +251,11 @@ export function buildDossierHtml(input: DossierInput): string {
 
   <div class="badge-bar">${badges}</div>
 
+  ${questionHtml}
   <div class="section-title">Research findings</div>
   <div class="prose">${markdownToHtml(input.findings)}</div>
   ${noteHtml}
+  ${correctionHtml}
   ${factsHtml}
   ${citationsHtml}
 
@@ -250,4 +269,43 @@ export function buildDossierHtml(input: DossierInput): string {
   <script>window.onload = function () { window.print(); };</script>
 </body>
 </html>`
+}
+
+/**
+ * Opens the dossier in a new window for printing, or, where pop-ups are
+ * blocked (Safari/Firefox/iOS), prints it from a hidden iframe. False if
+ * neither was possible.
+ */
+export function openPrintableDossier(html: string): boolean {
+  const printWindow = window.open('', '_blank')
+  if (printWindow) {
+    printWindow.document.open()
+    printWindow.document.write(html)
+    printWindow.document.close()
+    return true
+  }
+  const iframe = document.createElement('iframe')
+  iframe.style.position = 'fixed'
+  iframe.style.right = '0'
+  iframe.style.bottom = '0'
+  iframe.style.width = '0'
+  iframe.style.height = '0'
+  iframe.style.border = '0'
+  document.body.appendChild(iframe)
+  const doc = iframe.contentWindow?.document || iframe.contentDocument
+  if (!doc || !iframe.contentWindow) {
+    document.body.removeChild(iframe)
+    return false
+  }
+  doc.open()
+  doc.write(html)
+  doc.close()
+  setTimeout(() => {
+    iframe.contentWindow?.focus()
+    iframe.contentWindow?.print()
+    setTimeout(() => {
+      document.body.removeChild(iframe)
+    }, 1000)
+  }, 300)
+  return true
 }

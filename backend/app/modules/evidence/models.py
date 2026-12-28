@@ -37,10 +37,11 @@ slice as whatever first needs to read that status back out, not before.
 
 import datetime as dt
 import uuid
+from decimal import Decimal
 from typing import Any
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Computed, ForeignKey, Integer, String
+from sqlalchemy import Boolean, Computed, Date, DateTime, ForeignKey, Integer, Numeric, String, Text
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -52,6 +53,7 @@ from app.core.db import Base, CreatedAtMixin, UUIDPrimaryKeyMixin
 # other cross-schema FK in this codebase (see market/models.py's own
 # identical comment): the module declaring the FK must guarantee its
 # target is imported somewhere in the process first.
+from app.modules.identity import models as _identity_models  # noqa: F401
 from app.modules.market import models as _market_models  # noqa: F401
 from app.modules.rights import models as _rights_models  # noqa: F401
 
@@ -74,6 +76,10 @@ STAGE_CLASSIFY = "CLASSIFY"
 STAGE_PARSE = "PARSE"
 STAGE_CHUNK = "CHUNK"
 STAGE_INDEX = "INDEX"
+
+GRID_STATUS_DRAFT = "DRAFT"
+GRID_STATUS_APPROVED = "APPROVED"
+GRID_STATUS_DEPRECATED = "DEPRECATED"
 
 
 class Document(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
@@ -272,3 +278,129 @@ class EvidenceMember(UUIDPrimaryKeyMixin, Base):
     source_artifact_id: Mapped[uuid.UUID | None] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("market.source_artifact.id"), index=True, default=None
     )
+    # kind GRID_CELL (migration 0054): an answer citing one extracted filing
+    # cell. A later filed version never rewrites the cell, so the citation
+    # keeps pointing at exactly what was read; compare_grids finds the claims
+    # a restatement affects through this column.
+    grid_cell_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("evidence.grid_cell.id"), index=True, default=None
+    )
+
+
+# ---- filing extraction grids (plan item 2.7, INT-03.2; migration 0054).
+# The pure logic is evidence/grids/; these tables only keep its output.
+
+
+class GridDefinitionRow(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """One version of a grid definition, stored whole. `fingerprint` is
+    GridDefinition.fingerprint(), so a stored extraction names exactly the
+    definition it was read under; a changed definition is a new version."""
+
+    __tablename__ = "grid_definition"
+    __table_args__ = {"schema": "evidence"}
+
+    grid_key: Mapped[str] = mapped_column(String(200))
+    version: Mapped[int] = mapped_column(Integer())
+    fingerprint: Mapped[str] = mapped_column(String(64), unique=True)
+    definition: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    # DRAFT -> APPROVED only through scripts/approve_grid_definition.py, the
+    # same discipline as calculation specs; a run step reads only APPROVED.
+    status: Mapped[str] = mapped_column(String(16), default=GRID_STATUS_DRAFT)
+    approved_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    approved_by: Mapped[str | None] = mapped_column(String(200), default=None)
+
+
+class GridExtraction(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """One reading of one filed document version under one definition and
+    parser version. A revised filing is a new extraction; the earlier one
+    stays, cells and all."""
+
+    __tablename__ = "grid_extraction"
+    __table_args__ = {"schema": "evidence"}
+
+    grid_definition_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("evidence.grid_definition.id"), index=True
+    )
+    document_version_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("evidence.document_version.id"), index=True
+    )
+    parser_version: Mapped[str] = mapped_column(String(32))
+
+
+class GridCellRow(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """One extracted cell. Never updated (a trigger refuses it): a value is
+    only ever superseded by a later extraction, never rewritten."""
+
+    __tablename__ = "grid_cell"
+    __table_args__ = {"schema": "evidence"}
+
+    grid_extraction_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("evidence.grid_extraction.id", ondelete="CASCADE"),
+        index=True,
+    )
+    row_key: Mapped[str] = mapped_column(String(200))
+    column_key: Mapped[str] = mapped_column(String(200))
+    state: Mapped[str] = mapped_column(String(32))
+    value: Mapped[Decimal | None] = mapped_column(Numeric(), default=None)
+    original_text: Mapped[str | None] = mapped_column(Text(), default=None)
+    unit: Mapped[str | None] = mapped_column(String(32), default=None)
+    source_scale: Mapped[str | None] = mapped_column(String(200), default=None)
+    multiplier: Mapped[Decimal | None] = mapped_column(Numeric(), default=None)
+    period_end: Mapped[dt.date | None] = mapped_column(Date(), default=None)
+    locator: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
+    qualifications: Mapped[list[str]] = mapped_column(JSONB, default=list)
+
+
+class GridFinding(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """A ValidationFinding, plus who reviewed it when one is required."""
+
+    __tablename__ = "grid_finding"
+    __table_args__ = {"schema": "evidence"}
+
+    grid_extraction_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("evidence.grid_extraction.id", ondelete="CASCADE"),
+        index=True,
+    )
+    row_key: Mapped[str] = mapped_column(String(200))
+    column_key: Mapped[str] = mapped_column(String(200))
+    rule: Mapped[str] = mapped_column(String(64))
+    severity: Mapped[str] = mapped_column(String(16))
+    observed: Mapped[str | None] = mapped_column(Text(), default=None)
+    expected: Mapped[str | None] = mapped_column(Text(), default=None)
+    disposition: Mapped[str] = mapped_column(Text())
+    reviewer_required: Mapped[bool] = mapped_column(Boolean(), default=False)
+    reviewed_by_principal_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("identity.principal.id"), default=None
+    )
+    reviewed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    review_outcome: Mapped[str | None] = mapped_column(Text(), default=None)
+
+
+class GridChange(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """One cell's difference between an earlier and a later extraction of the
+    same grid (compare_grids), kept with both cells so the old and new
+    readings stay side by side."""
+
+    __tablename__ = "grid_change"
+    __table_args__ = {"schema": "evidence"}
+
+    old_extraction_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("evidence.grid_extraction.id"), index=True
+    )
+    new_extraction_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("evidence.grid_extraction.id"), index=True
+    )
+    old_cell_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("evidence.grid_cell.id")
+    )
+    new_cell_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("evidence.grid_cell.id")
+    )
+    row_key: Mapped[str] = mapped_column(String(200))
+    column_key: Mapped[str] = mapped_column(String(200))
+    kinds: Mapped[list[str]] = mapped_column(JSONB)
+    material: Mapped[bool] = mapped_column(Boolean())
+    explanation: Mapped[str] = mapped_column(Text())
+    # research.message ids whose answers cited the old cell, found when the
+    # change was recorded (plain uuids: evidence.* takes no FK on research.*).
+    affected_message_ids: Mapped[list[str]] = mapped_column(JSONB, default=list)
